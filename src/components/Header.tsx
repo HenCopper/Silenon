@@ -145,7 +145,7 @@ export const Header: React.FC<HeaderProps> = ({
                 {getModeTitle()}
               </span>
               {filters && filters.subject !== 'all' && (
-                <span className="px-2 py-0.5 rounded bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border text-[11px] font-medium">
+                <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border text-[11px] font-medium">
                   {filters.subject}
                 </span>
               )}

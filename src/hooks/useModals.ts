@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { StudyMode } from '../types/question';
 
 interface UseModalsOptions {
@@ -8,6 +8,7 @@ interface UseModalsOptions {
   onNavigatePrevQuestion: () => void;
   onNavigateNextQuestion: () => void;
   onToggleBookmark: () => void;
+  onAttemptOpenAdminDebug?: () => void;
 }
 
 export function useModals({
@@ -17,6 +18,7 @@ export function useModals({
   onNavigatePrevQuestion,
   onNavigateNextQuestion,
   onToggleBookmark,
+  onAttemptOpenAdminDebug,
 }: UseModalsOptions) {
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState<boolean>(false);
@@ -26,7 +28,11 @@ export function useModals({
   const [isUserAccountModalOpen, setIsUserAccountModalOpen] = useState<boolean>(false);
   const [isBYOKModalOpen, setIsBYOKModalOpen] = useState<boolean>(false);
   const [isGlobalAssistantOpen, setIsGlobalAssistantOpen] = useState<boolean>(false);
+  const [isAdminDebugOpen, setIsAdminDebugOpen] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
+
+  const attemptAdminRef = useRef(onAttemptOpenAdminDebug);
+  attemptAdminRef.current = onAttemptOpenAdminDebug;
 
   // Trava de Scroll Centralizada para qualquer modal, menu ou pausa
   const isAnyModalOrOverlayOpen = Boolean(
@@ -38,6 +44,7 @@ export function useModals({
     isUserAccountModalOpen ||
     isBYOKModalOpen ||
     isGlobalAssistantOpen ||
+    isAdminDebugOpen ||
     isPaused
   );
 
@@ -60,7 +67,14 @@ export function useModals({
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if typing in an input, textarea, select or contenteditable element
+      // Secret Developer Debug Suite shortcut: Alt + Shift + M (gated upstream to authorized email)
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        attemptAdminRef.current?.();
+        return;
+      }
+
+      // Don't trigger navigation/general shortcuts if typing in an input, textarea, select or contenteditable element
       const target = e.target as HTMLElement;
       if (
         target.tagName === 'INPUT' ||
@@ -89,13 +103,6 @@ export function useModals({
         return;
       }
 
-      // Internal Developer shortcut: Ctrl+Shift+D or Cmd+Shift+D toggles theme diagnostic panel
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        onSelectMode(currentMode === 'kitchen_sink' ? 'practice' : 'kitchen_sink');
-        return;
-      }
-
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       // Spacebar toggles full-screen blur pause
@@ -110,15 +117,22 @@ export function useModals({
           onSelectMode('practice');
           return;
         }
+        if (isBYOKModalOpen) {
+          setIsBYOKModalOpen(false);
+          return;
+        }
+        if (isShortcutsOpen || isDatabaseManagerOpen || isUserAccountModalOpen) {
+          setIsShortcutsOpen(false);
+          setIsDatabaseManagerOpen(false);
+          setIsUserAccountModalOpen(false);
+          return;
+        }
         setIsPaused(false);
         setIsSidebarOpen(false);
-        setIsShortcutsOpen(false);
-        setIsDatabaseManagerOpen(false);
-        setIsUserAccountModalOpen(false);
         setIsXPPerformanceOpen(false);
         setIsAppInfoOpen(false);
-        setIsBYOKModalOpen(false);
         setIsGlobalAssistantOpen(false);
+        setIsAdminDebugOpen(false);
         return;
       }
 
@@ -142,7 +156,11 @@ export function useModals({
     onSelectMode, 
     onNavigateNextQuestion, 
     onNavigatePrevQuestion, 
-    onToggleBookmark
+    onToggleBookmark,
+    isBYOKModalOpen,
+    isShortcutsOpen,
+    isDatabaseManagerOpen,
+    isUserAccountModalOpen,
   ]);
 
   // Base pause state whenever screen is paused or any modal is open
@@ -155,6 +173,7 @@ export function useModals({
     isUserAccountModalOpen ||
     isBYOKModalOpen ||
     isGlobalAssistantOpen ||
+    isAdminDebugOpen ||
     currentMode === 'kitchen_sink';
 
   // Mode-specific pause states
@@ -180,6 +199,8 @@ export function useModals({
     setIsBYOKModalOpen,
     isGlobalAssistantOpen,
     setIsGlobalAssistantOpen,
+    isAdminDebugOpen,
+    setIsAdminDebugOpen,
     isPaused,
     setIsPaused,
     isBasePaused,

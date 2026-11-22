@@ -6,7 +6,6 @@ import { defineConfig } from 'vite';
 import {
   GoogleGenAI,
   GenerateContentResponse,
-  Modality,
   ThinkingLevel,
 } from '@google/genai';
 
@@ -197,193 +196,6 @@ function buildGeminiContentsAndSystemInstruction(
     contents,
     systemInstruction: baseSystemInstruction || undefined,
   };
-}
-
-function pcm16MonoToWavBuffer(pcmBuffer: Buffer, sampleRate: number = 24000): Buffer {
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = pcmBuffer.length;
-  const header = Buffer.alloc(44);
-
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + dataSize, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(numChannels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(dataSize, 40);
-
-  return Buffer.concat([header, pcmBuffer]);
-}
-
-interface TtsSynthesisAttempt {
-  model: string;
-  status: number;
-  error?: string;
-  durationMs: number;
-}
-
-function hasRiffWavHeader(buf: Buffer): boolean {
-  return (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WAVE'
-  );
-}
-
-async function synthesizeSpeechWithGeminiTts(
-  ai: GoogleGenAI,
-  textToSpeak: string
-): Promise<{
-  audioBase64: string;
-  mimeType: string;
-  modelUsed: string;
-  upstreamModelUsed: string;
-  attempts: TtsSynthesisAttempt[];
-}> {
-  const cleanText = String(textToSpeak || '').trim();
-  if (!cleanText) {
-    const emptyTextErr: any = new Error('Texto vazio para síntese de voz.');
-    emptyTextErr.status = 400;
-    emptyTextErr.attempts = [];
-    throw emptyTextErr;
-  }
-
-  const ttsCandidates = [
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-flash-native-audio-preview-12-2025',
-    'gemini-3.8-flash-lite-tts',
-  ];
-  const attempts: TtsSynthesisAttempt[] = [];
-  let lastStatus = 502;
-
-  for (const candidateModel of ttsCandidates) {
-    const attemptStart = Date.now();
-    try {
-      const response = await callWithAttemptTimeout(
-        ai.models.generateContent({
-          model: candidateModel,
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: cleanText }],
-            },
-          ],
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: 'Zephyr',
-                },
-              },
-            },
-          },
-        }),
-        20000
-      );
-
-      const parts = response.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find(
-        (p: any) => typeof p?.inlineData?.data === 'string' && p.inlineData.data.trim().length > 0
-      );
-
-      if (!audioPart?.inlineData?.data) {
-        const blockReason = (response as any)?.promptFeedback?.blockReason;
-        const finishReason = response.candidates?.[0]?.finishReason;
-        throw new Error(
-          `Nenhum áudio inlineData retornado por ${candidateModel} (finishReason=${finishReason || 'N/A'}, blockReason=${blockReason || 'N/A'}).`
-        );
-      }
-
-      const rawBase64 = String(audioPart.inlineData.data).trim();
-      const rawMime = String(audioPart.inlineData.mimeType || '').trim();
-      const lowerMime = rawMime.toLowerCase();
-      const rawBuffer = Buffer.from(rawBase64, 'base64');
-
-      if (rawBuffer.length === 0) {
-        throw new Error(`Buffer de áudio vazio retornado por ${candidateModel}.`);
-      }
-
-      let finalBase64 = rawBase64;
-      let finalMimeType = 'audio/wav';
-
-      if (hasRiffWavHeader(rawBuffer)) {
-        finalBase64 = rawBase64;
-        finalMimeType = 'audio/wav';
-      } else if (
-        lowerMime.includes('mp3') ||
-        lowerMime.includes('mpeg') ||
-        lowerMime.includes('ogg') ||
-        lowerMime.includes('webm') ||
-        lowerMime.includes('aac') ||
-        lowerMime.includes('mp4')
-      ) {
-        finalBase64 = rawBase64;
-        finalMimeType = rawMime;
-      } else {
-        const rateMatch = rawMime.match(/rate=(\d+)/i);
-        const parsedRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        const sampleRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 24000;
-        const wavBuffer = pcm16MonoToWavBuffer(rawBuffer, sampleRate);
-        finalBase64 = wavBuffer.toString('base64');
-        finalMimeType = 'audio/wav';
-      }
-
-      if (!finalBase64) {
-        throw new Error(`Falha ao codificar áudio WAV final em ${candidateModel}.`);
-      }
-
-      attempts.push({
-        model: candidateModel,
-        status: 200,
-        durationMs: Date.now() - attemptStart,
-      });
-
-      return {
-        audioBase64: finalBase64,
-        mimeType: finalMimeType,
-        modelUsed: candidateModel,
-        upstreamModelUsed: candidateModel,
-        attempts,
-      };
-    } catch (err: any) {
-      const errStatus =
-        typeof err?.status === 'number' && err.status >= 400 && err.status < 600
-          ? err.status
-          : 502;
-      lastStatus = errStatus;
-      const errMsg = err?.message || String(err);
-      attempts.push({
-        model: candidateModel,
-        status: errStatus,
-        error: errMsg,
-        durationMs: Date.now() - attemptStart,
-      });
-
-      if (errStatus === 401 || errStatus === 403) {
-        break;
-      }
-    }
-  }
-
-  const combinedErrors = attempts
-    .map((a) => `${a.model}: ${a.error || 'falha desconhecida'} (${a.durationMs}ms)`)
-    .join(' | ');
-  const finalErr: any = new Error(
-    `Falha na síntese de voz TTS em todos os candidatos: ${combinedErrors}`
-  );
-  finalErr.status = lastStatus;
-  finalErr.attempts = attempts;
-  throw finalErr;
 }
 
 export default defineConfig(() => {
@@ -840,7 +652,7 @@ export default defineConfig(() => {
             });
           });
 
-          server.middlewares.use('/api/gemini/audio-dialog', (req, res) => {
+          server.middlewares.use('/api/gemini/live-token', (req, res) => {
             if (req.method !== 'POST') {
               res.writeHead(405, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Method Not Allowed' }));
@@ -855,102 +667,51 @@ export default defineConfig(() => {
                 const headerKey = req.headers['x-gemini-api-key'];
                 const fromHeader = Array.isArray(headerKey) ? headerKey[0] : headerKey;
                 const clientApiKey = String(fromHeader || parsedBody?.apiKey || '').trim();
+                const effectiveKey = clientApiKey || String(process.env.GEMINI_API_KEY || '').trim();
 
-                if (!clientApiKey) {
+                if (!effectiveKey) {
                   res.writeHead(401, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify({ error: 'Chave Gemini (BYOK) ausente.' }));
-                  return;
-                }
-
-                const { action, audioBase64, mimeType, textToSpeak } = parsedBody;
-                const ai = new GoogleGenAI({
-                  apiKey: clientApiKey,
-                  httpOptions: {
-                    headers: { 'User-Agent': 'aistudio-build' },
-                  },
-                });
-
-                if (action === 'transcribe' && audioBase64) {
-                  const transcribeCandidates = ['gemini-3.5-transcribe', 'gemini-2.5-flash', 'gemini-flash-latest'];
-                  let lastErr: any = null;
-                  for (const m of transcribeCandidates) {
-                    try {
-                      const response = await ai.models.generateContent({
-                        model: m,
-                        contents: [
-                          {
-                            role: 'user',
-                            parts: [
-                              {
-                                inlineData: {
-                                  mimeType: mimeType || 'audio/webm',
-                                  data: audioBase64,
-                                },
-                              },
-                              {
-                                text: 'Transcreva exatamente em português o que o estudante falou, sem adicionar comentários.',
-                              },
-                            ],
-                          },
-                        ],
-                      });
-                      const transcript = (response.text || '').trim();
-                      res.writeHead(200, { 'Content-Type': 'application/json' });
-                      res.end(
-                        JSON.stringify({
-                          transcript,
-                          modelUsed: 'gemini-2.0-flash-native-audio-dialog',
-                          upstreamModelUsed: m,
-                        })
-                      );
-                      return;
-                    } catch (e: any) {
-                      lastErr = e;
-                    }
-                  }
-                  throw lastErr || new Error('Falha na transcrição via Gemini Native Audio Dialog.');
-                }
-
-                if (action === 'speak' && textToSpeak) {
-                  const ttsAudio = await synthesizeSpeechWithGeminiTts(ai, String(textToSpeak));
-                  if (!ttsAudio?.audioBase64 || !String(ttsAudio.audioBase64).trim()) {
-                    const emptyErr: any = new Error(
-                      'Gemini TTS retornou audioBase64 vazio após a síntese.'
-                    );
-                    emptyErr.status = 502;
-                    emptyErr.attempts = ttsAudio?.attempts || [];
-                    throw emptyErr;
-                  }
-                  res.writeHead(200, { 'Content-Type': 'application/json' });
                   res.end(
                     JSON.stringify({
-                      audioBase64: ttsAudio.audioBase64,
-                      mimeType: ttsAudio.mimeType,
-                      spokenText: String(textToSpeak),
-                      modelUsed: ttsAudio.modelUsed,
-                      upstreamModelUsed: ttsAudio.upstreamModelUsed,
-                      attempts: ttsAudio.attempts,
-                      debugMeta: {
-                        attempts: ttsAudio.attempts,
-                      },
+                      error: 'Chave Gemini (BYOK) ausente para gerar token efêmero da Live API.',
                     })
                   );
                   return;
                 }
 
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: 'Ação inválida em /api/gemini/audio-dialog.' }));
+                const ai = new GoogleGenAI({
+                  apiKey: effectiveKey,
+                  httpOptions: {
+                    apiVersion: 'v1alpha',
+                    headers: { 'User-Agent': 'aistudio-build' },
+                  },
+                });
+                const authToken = await ai.authTokens.create({
+                  config: {
+                    uses: 1,
+                    httpOptions: { apiVersion: 'v1alpha' },
+                  },
+                });
+
+                if (!authToken?.name) {
+                  res.writeHead(502, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ error: 'Gemini AuthTokens retornou token vazio.' }));
+                  return;
+                }
+
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(
+                  JSON.stringify({
+                    token: authToken.name,
+                    hasClientByokKey: Boolean(clientApiKey),
+                  })
+                );
               } catch (err: any) {
                 const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 502;
-                const attempts = Array.isArray(err?.attempts) ? err.attempts : [];
                 res.writeHead(status, { 'Content-Type': 'application/json' });
                 res.end(
                   JSON.stringify({
-                    error: err?.message || 'Erro no Gemini Native Audio Dialog.',
-                    attempts,
-                    debugMeta: {
-                      attempts,
-                    },
+                    error: err?.message || 'Erro ao gerar token efêmero para Gemini Live API.',
                   })
                 );
               }

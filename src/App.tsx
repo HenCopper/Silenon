@@ -8,6 +8,7 @@ import { Loader2 } from 'lucide-react';
 import { LocalStorageManager } from './lib/storage';
 import { getQuestionContentHash } from './lib/duplicateEngine';
 import { applyThemeToDOM } from './hooks/useTheme';
+import { StudyMode } from './types/question';
 
 // Custom Dedicated Hooks
 import { useTheme } from './hooks/useTheme';
@@ -32,6 +33,14 @@ import {
   syncLoadingTipSession,
   maybeReplenishLoadingTipsInBackground,
 } from './lib/loadingTipsManager';
+import { auth } from './lib/firebase';
+import {
+  isTelemetryAdminUser,
+  startTelemetryLifecycle,
+  trackTelemetryEvent,
+} from './lib/telemetry';
+import { importQuestionBankFromZip } from './lib/zipBankImporter';
+import { recordAppHealthIssue } from './lib/debugMonitor';
 
 // Lazy-loaded Secondary Views & Modals (Code Splitting)
 const loadSRSModeView = () =>
@@ -58,6 +67,10 @@ const loadBYOKModal = () =>
   import('./components/BYOKModal').then((m) => ({ default: m.BYOKModal }));
 const loadGlobalAssistantPopover = () =>
   import('./components/GlobalAssistantPopover').then((m) => ({ default: m.GlobalAssistantPopover }));
+const loadAdminDebugModal = () =>
+  import('./components/AdminDebugModal').then((m) => ({ default: m.AdminDebugModal }));
+const loadSupportPortalPage = () =>
+  import('./components/SupportPortalPage').then((m) => ({ default: m.SupportPortalPage }));
 
 const SRSModeView = React.lazy(loadSRSModeView);
 const SimuladoView = React.lazy(loadSimuladoView);
@@ -71,6 +84,8 @@ const ThemeKitchenSink = React.lazy(loadThemeKitchenSink);
 const XPPerformanceModal = React.lazy(loadXPPerformanceModal);
 const BYOKModal = React.lazy(loadBYOKModal);
 const GlobalAssistantPopover = React.lazy(loadGlobalAssistantPopover);
+const AdminDebugModal = React.lazy(loadAdminDebugModal);
+const SupportPortalPage = React.lazy(loadSupportPortalPage);
 
 export default function App() {
   // Verificação de ambiente local de desenvolvimento (sem dados pessoais ou e-mails hardcoded)
@@ -83,6 +98,21 @@ export default function App() {
   // 1. Theme Management Hook
   const { theme, setTheme, handleToggleTheme } = useTheme();
   const [pendingStriveQuote, setPendingStriveQuote] = React.useState<{ text: string; timestamp: number } | null>(null);
+  const [isSimuladoActive, setIsSimuladoActive] = React.useState<boolean>(false);
+
+  // SPA Route State (/ <-> /report without full page reload)
+  const [currentPath, setCurrentPath] = React.useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
+  );
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setCurrentPath(window.location.pathname || '/');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+  const isReportRoute = currentPath === '/report' || currentPath === '/report/';
 
   // 2. Study Carousel & Modes Navigation Hook
   const {
@@ -167,6 +197,8 @@ export default function App() {
     scrollPracticeSlideToTop();
   }, [setCurrentIndex, filteredQuestions.length, scrollPracticeSlideToTop]);
 
+  const attemptOpenAdminDebugRef = React.useRef<() => void>(() => {});
+
   // 4. Modal Windows & Keyboard Shortcuts Hook
   const {
     isSidebarOpen,
@@ -185,6 +217,8 @@ export default function App() {
     setIsBYOKModalOpen,
     isGlobalAssistantOpen,
     setIsGlobalAssistantOpen,
+    isAdminDebugOpen,
+    setIsAdminDebugOpen,
     isPaused,
     setIsPaused,
     isPracticeTimerPaused,
@@ -198,10 +232,11 @@ export default function App() {
     onNavigatePrevQuestion: handlePrevQuestion,
     onNavigateNextQuestion: handleNextQuestion,
     onToggleBookmark: () => handleToggleBookmark(),
+    onAttemptOpenAdminDebug: () => attemptOpenAdminDebugRef.current(),
   });
 
   // 5. User Account & Cloud Synchronization Hook (Progress, Databases & Encrypted Keys Vault)
-  const { userAccount, setUserAccount } = useUserAccount({
+  const { userAccount, setUserAccount, firebaseUserEmail } = useUserAccount({
     stats,
     srsItems,
     answers,
@@ -214,6 +249,199 @@ export default function App() {
       setIsBYOKModalOpen(true);
     },
   });
+
+  const effectiveFirebaseEmail = firebaseUserEmail || auth.currentUser?.email || null;
+  const isTelemetryAdmin = isTelemetryAdminUser(effectiveFirebaseEmail);
+
+  const handleAttemptOpenAdminDebug = React.useCallback(() => {
+    const emailNow = firebaseUserEmail || auth.currentUser?.email || null;
+    if (!isTelemetryAdminUser(emailNow)) return;
+    setIsAppInfoOpen(false);
+    setIsAdminDebugOpen((prev) => !prev);
+  }, [firebaseUserEmail, setIsAppInfoOpen, setIsAdminDebugOpen]);
+
+  const handleNavigateToReport = React.useCallback(() => {
+    setIsAppInfoOpen(false);
+    if (typeof window !== 'undefined') {
+      const targetUrl = `/report?mode=${encodeURIComponent(currentMode)}`;
+      window.history.pushState({}, '', targetUrl);
+      setCurrentPath('/report');
+    }
+  }, [currentMode, setIsAppInfoOpen]);
+
+  const handleReturnFromReport = React.useCallback(
+    (returnMode: StudyMode) => {
+      if (typeof window !== 'undefined') {
+        window.history.pushState({}, '', '/');
+        setCurrentPath('/');
+      }
+      handleSelectMode(returnMode);
+    },
+    [handleSelectMode]
+  );
+
+  attemptOpenAdminDebugRef.current = handleAttemptOpenAdminDebug;
+
+  // Start Firestore telemetry session + heartbeat lifecycle
+  React.useEffect(() => {
+    return startTelemetryLifecycle();
+  }, []);
+
+  // Telemetry-wrapped study action handlers
+  const handleAnswerWithTelemetry = React.useCallback(
+    (questionId: number, selectedLetter: string, timeSpentSeconds: number) => {
+      handleAnswer(questionId, selectedLetter, timeSpentSeconds);
+      void trackTelemetryEvent('question_answered', `Q#${questionId} (${selectedLetter})`);
+    },
+    [handleAnswer]
+  );
+
+  const handleRecordSRSAnswerWithTelemetry = React.useCallback(
+    (questionId: number, isCorrect: boolean, timeSpentSeconds: number) => {
+      handleRecordSRSAnswer(questionId, isCorrect, timeSpentSeconds);
+      void trackTelemetryEvent(
+        'question_answered',
+        `Fixação Q#${questionId} (${isCorrect ? 'acerto' : 'erro'})`
+      );
+    },
+    [handleRecordSRSAnswer]
+  );
+
+  const handleRecordSimuladoWithTelemetry = React.useCallback(
+    (
+      result: { questionId: number; selectedLetter: string; isCorrect: boolean; timeSpentSeconds: number }[],
+      totalDurationSeconds: number
+    ) => {
+      handleRecordSimuladoResult(result, totalDurationSeconds);
+      const correctCount = result.filter((r) => r.isCorrect).length;
+      void trackTelemetryEvent('simulado_completed', `Simulado (${correctCount}/${result.length})`);
+    },
+    [handleRecordSimuladoResult]
+  );
+
+  // Discreet Google Login Nudge (question #5, then every 20 answered: 25, 45, 65...)
+  // Never shown while a timed Simulado is actively in progress
+  const [showGoogleNudge, setShowGoogleNudge] = React.useState(false);
+  React.useEffect(() => {
+    if (userAccount.provider === 'google' || isSimuladoActive) {
+      setShowGoogleNudge(false);
+      return;
+    }
+    const answered = stats.total_answered || 0;
+    const isMilestone = answered >= 5 && (answered === 5 || (answered - 5) % 20 === 0);
+    if (!isMilestone) return;
+
+    try {
+      const storageKey = 'silenon_google_nudge_milestone_v1';
+      const lastPrompted = Number(localStorage.getItem(storageKey) || '0');
+      if (lastPrompted !== answered) {
+        localStorage.setItem(storageKey, String(answered));
+        setShowGoogleNudge(true);
+      }
+    } catch {
+      setShowGoogleNudge(true);
+    }
+  }, [userAccount.provider, stats.total_answered, isSimuladoActive]);
+
+  // PWA Share Target (/share-zip-target -> Cache -> ?shared_zip=1) & File Handlers (launchQueue)
+  const [zipImportBanner, setZipImportBanner] = React.useState<{
+    status: 'loading' | 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const handleAddDatabaseRef = React.useRef(handleAddDatabase);
+  handleAddDatabaseRef.current = handleAddDatabase;
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+
+    const importSharedZipFile = async (file: File) => {
+      if (cancelled) return;
+      setZipImportBanner({
+        status: 'loading',
+        message: `Importando pacote "${file.name}"...`,
+      });
+      try {
+        const imported = await importQuestionBankFromZip(file);
+        if (cancelled) return;
+        handleAddDatabaseRef.current(imported, true);
+        setZipImportBanner({
+          status: 'success',
+          message: `Banco "${imported.name}" (${imported.questions.length} questões) importado!`,
+        });
+        window.setTimeout(() => {
+          setZipImportBanner((curr) => (curr?.status === 'success' ? null : curr));
+        }, 4500);
+      } catch (err: any) {
+        const msg = err?.message || 'Não foi possível importar o pacote .zip.';
+        recordAppHealthIssue('zip', `Falha ao abrir .zip compartilhado (${file.name})`, err?.stack || msg);
+        if (!cancelled) {
+          setZipImportBanner({ status: 'error', message: msg });
+        }
+      }
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shared_zip') === '1') {
+      window.history.replaceState({}, document.title, window.location.pathname || '/');
+      if ('caches' in window) {
+        caches
+          .open('silenon-shared-zip-v1')
+          .then(async (cache) => {
+            const match = await cache.match('/shared-zip-payload');
+            if (!match) return;
+            const blob = await match.blob();
+            const rawHeaderName = match.headers.get('X-Shared-Filename');
+            const filename = rawHeaderName
+              ? decodeURIComponent(rawHeaderName)
+              : 'banco_compartilhado.zip';
+            await cache.delete('/shared-zip-payload');
+            const file = new File([blob], filename, { type: 'application/zip' });
+            await importSharedZipFile(file);
+          })
+          .catch((err) => {
+            recordAppHealthIssue('storage', 'Erro ao ler .zip do cache do Service Worker', String(err));
+          });
+      }
+    } else if (params.get('shared_zip_error') === '1') {
+      window.history.replaceState({}, document.title, window.location.pathname || '/');
+      recordAppHealthIssue('sw', 'Service Worker não encontrou arquivo .zip no compartilhamento.');
+      setZipImportBanner({
+        status: 'error',
+        message: 'Nenhum arquivo .zip válido foi recebido pelo compartilhamento.',
+      });
+    }
+
+    const winWithLaunchQueue = window as Window & {
+      launchQueue?: {
+        setConsumer: (cb: (launchParams: { files?: Array<{ getFile: () => Promise<File> }> }) => void) => void;
+      };
+    };
+
+    if (winWithLaunchQueue.launchQueue?.setConsumer) {
+      winWithLaunchQueue.launchQueue.setConsumer((launchParams) => {
+        const fileHandles = launchParams?.files;
+        if (!Array.isArray(fileHandles) || fileHandles.length === 0) return;
+        void (async () => {
+          for (const handle of fileHandles) {
+            try {
+              const file = await handle.getFile();
+              if (file && (file.name.toLowerCase().endsWith('.zip') || file.type.includes('zip'))) {
+                await importSharedZipFile(file);
+              }
+            } catch (err: any) {
+              recordAppHealthIssue('zip', 'Erro ao ler arquivo aberto via File Handler', err?.message || String(err));
+            }
+          }
+        })();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Synchronize sliding window media cache in Practice Mode
   React.useEffect(() => {
@@ -303,6 +531,22 @@ export default function App() {
     const timerId = window.setTimeout(prefetchChunks, 1200);
     return () => window.clearTimeout(timerId);
   }, []);
+
+  if (isReportRoute) {
+    return (
+      <React.Suspense fallback={null}>
+        <SupportPortalPage
+          onBack={handleReturnFromReport}
+          theme={theme}
+          onThemeChange={(nextTheme) => {
+            setTheme(nextTheme);
+            applyThemeToDOM(nextTheme);
+            LocalStorageManager.savePreferences({ theme: nextTheme });
+          }}
+        />
+      </React.Suspense>
+    );
+  }
 
   return (
     <div className="fixed inset-0 h-[100dvh] w-full overflow-hidden flex flex-col">
@@ -507,7 +751,7 @@ export default function App() {
                               totalFiltered={filteredQuestions.length}
                               onPrev={handlePrevQuestion}
                               onNext={handleNextQuestion}
-                              onAnswer={handleAnswer}
+                              onAnswer={handleAnswerWithTelemetry}
                               lastAnswer={lastAnswerMap[currentQuestion.sequence_id]}
                               srsItem={srsItems[currentQuestion.sequence_id]}
                               onRateSRS={handleRateSRS}
@@ -555,7 +799,7 @@ export default function App() {
                             srsItems={srsItems}
                             isPaused={isSRSTimerPaused}
                             onSaveSRS={handleSaveSRSFromView}
-                            onRecordAnswer={handleRecordSRSAnswer}
+                            onRecordAnswer={handleRecordSRSAnswerWithTelemetry}
                             streakDays={stats.streak_days}
                             onExit={() => handleSelectMode('practice')}
                           />
@@ -605,7 +849,7 @@ export default function App() {
                               scrollPracticeSlideToTop();
                             }}
                             onExit={() => handleSelectMode('practice')}
-                            onAnswerQuestion={handleAnswer}
+                            onAnswerQuestion={handleAnswerWithTelemetry}
                             srsItems={srsItems}
                             onRateSRS={handleRateSRS}
                             bookmarks={bookmarks}
@@ -647,8 +891,9 @@ export default function App() {
                             questions={activePoolQuestions}
                             lastAnswers={answers}
                             isPaused={isSimuladoTimerPaused}
-                            onRecordSimuladoResult={handleRecordSimuladoResult}
+                            onRecordSimuladoResult={handleRecordSimuladoWithTelemetry}
                             onExit={() => handleSelectMode('practice')}
+                            onActiveChange={setIsSimuladoActive}
                           />
                         </React.Suspense>
                       )}
@@ -750,6 +995,8 @@ export default function App() {
             onOpenShortcuts={() => setIsShortcutsOpen(true)}
             onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
             onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
+            onAttemptOpenAdminDebug={handleAttemptOpenAdminDebug}
+            onNavigateToReport={handleNavigateToReport}
             onOpenKitchenSink={() => {
               setIsAppInfoOpen(false);
               handleSelectMode('kitchen_sink');
@@ -800,7 +1047,81 @@ export default function App() {
             onConsumePendingQuote={() => setPendingStriveQuote(null)}
           />
         )}
+
+        {isAdminDebugOpen && isTelemetryAdmin && (
+          <AdminDebugModal
+            isOpen={isAdminDebugOpen}
+            onClose={() => setIsAdminDebugOpen(false)}
+            userEmail={effectiveFirebaseEmail}
+          />
+        )}
       </React.Suspense>
+
+      {/* Discreet Non-Blocking Google Login Nudge (never shown during active Simulado, clear of voice mic button) */}
+      {showGoogleNudge && !isSimuladoActive && userAccount.provider !== 'google' && (
+        <div
+          role="status"
+          className="fixed bottom-24 lg:bottom-24 right-3 sm:right-5 z-30 max-w-xs sm:max-w-sm p-3.5 rounded-2xl bg-surface border border-border shadow-xl flex flex-col gap-2.5 animate-in fade-in duration-200"
+        >
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-primary">
+              Salve seu progresso na nuvem
+            </div>
+            <p className="text-[11px] text-secondary leading-relaxed">
+              Conecte sua conta Google para sincronizar seus bancos, erros e ofensiva entre aparelhos.
+            </p>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGoogleNudge(false)}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+            >
+              Agora não
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowGoogleNudge(false);
+                setIsUserAccountModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-semibold theme-btn-accent cursor-pointer transition-opacity hover:opacity-90"
+            >
+              Conectar Google
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* PWA Shared / Opened .zip Status Toast */}
+      {zipImportBanner && (
+        <div
+          role="status"
+          className={`fixed bottom-20 lg:bottom-5 left-3 sm:left-5 z-30 max-w-xs sm:max-w-sm px-3.5 py-2.5 rounded-2xl border shadow-xl flex items-center justify-between gap-3 text-xs ${
+            zipImportBanner.status === 'error'
+              ? 'bg-danger-bg text-danger border-danger-border'
+              : zipImportBanner.status === 'success'
+              ? 'bg-success-bg text-success border-success-border'
+              : 'bg-surface text-primary border-border'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {zipImportBanner.status === 'loading' && (
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-accent" />
+            )}
+            <span className="font-medium truncate">{zipImportBanner.message}</span>
+          </div>
+          {zipImportBanner.status !== 'loading' && (
+            <button
+              type="button"
+              onClick={() => setZipImportBanner(null)}
+              className="text-[11px] font-bold opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              Fechar
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Floating Selection Ask Strive Popover */}
       <SelectionAskPopover

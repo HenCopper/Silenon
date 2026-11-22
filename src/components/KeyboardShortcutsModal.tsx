@@ -42,7 +42,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 backdrop-blur-xs p-4 animate-in fade-in duration-150 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/80 backdrop-blur-xs p-4 animate-in fade-in duration-150 overflow-y-auto"
     >
       <div 
         id="shortcuts-modal-card"
@@ -70,7 +70,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
           {shortcuts.map((sc, idx) => (
             <div key={idx} className="py-2.5 flex items-center justify-between text-xs gap-3">
               <span className="text-secondary theme-text-secondary font-medium leading-relaxed">{sc.desc}</span>
-              <kbd className="px-2 py-0.5 bg-surface-subtle text-primary font-mono text-[11px] rounded border border-border shrink-0 shadow-2xs">
+              <kbd className="px-2 py-0.5 bg-surface-subtle text-primary font-mono text-[11px] rounded-lg border border-border shrink-0 shadow-2xs">
                 {sc.key}
               </kbd>
             </div>

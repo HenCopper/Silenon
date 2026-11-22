@@ -80,7 +80,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
       >
         <div className="flex items-center gap-2 text-danger font-medium text-xs">
           <Trash2 className={`w-4 h-4 ${isThresholdReached ? 'scale-125' : ''} transition-transform`} />
-          <span>{isThresholdReached ? 'Solte para excluir banco' : 'Arrastar para excluir'}</span>
+          <span>{isThresholdReached ? 'Solte para excluir caderno' : 'Arrastar para excluir'}</span>
         </div>
       </div>
 
@@ -114,19 +114,19 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                     if (e.key === 'Enter') onSaveRename(db.id);
                     if (e.key === 'Escape') onCancelRename();
                   }}
-                  className="px-2 py-1 theme-input rounded text-xs text-primary flex-1"
+                  className="px-2 py-1 theme-input rounded-lg text-xs text-primary flex-1"
                   autoFocus
                 />
                 <button
                   onClick={() => onSaveRename(db.id)}
-                  className="p-1 text-success hover:bg-success-bg rounded cursor-pointer"
+                  className="p-1 text-success hover:bg-success-bg rounded-lg cursor-pointer"
                   title="Salvar nome"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={onCancelRename}
-                  className="p-1 text-muted hover:bg-surface-subtle rounded cursor-pointer"
+                  className="p-1 text-muted hover:bg-surface-subtle rounded-lg cursor-pointer"
                   title="Cancelar"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -139,7 +139,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                     {db.name}
                   </span>
                   {db.is_default && (
-                    <span className="px-1.5 py-0.2 rounded text-[9px] font-medium bg-surface-subtle text-muted border border-border">
+                    <span className="px-1.5 py-0.2 rounded-lg text-[9px] font-medium bg-surface-subtle text-muted border border-border">
                       Padrão
                     </span>
                   )}
@@ -158,8 +158,8 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
               <button
                 type="button"
                 onClick={() => onStartRename(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded transition-colors cursor-pointer"
-                title="Renomear banco"
+                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-lg transition-colors cursor-pointer"
+                title="Renomear caderno"
               >
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
@@ -167,8 +167,8 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
               <button
                 type="button"
                 onClick={() => onExport(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded transition-colors cursor-pointer"
-                title="Baixar esta prova"
+                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-lg transition-colors cursor-pointer"
+                title="Baixar este caderno"
               >
                 <Download className="w-3.5 h-3.5" />
               </button>
@@ -178,7 +178,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                 id={`switch-db-${db.id}`}
                 checked={isActive}
                 onChange={onSelect}
-                title={isActive ? `Banco "${db.name}" ativo (clique ou arraste para unificar)` : `Filtrar apenas questões de "${db.name}"`}
+                title={isActive ? `Caderno "${db.name}" ativo (clique ou arraste para unificar)` : `Filtrar apenas questões de "${db.name}"`}
               />
             </div>
           )}

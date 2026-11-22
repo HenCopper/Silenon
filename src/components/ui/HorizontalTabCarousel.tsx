@@ -4,7 +4,7 @@ import { useTrackSnapDrag } from '../../hooks/usePointerDrag';
 
 export interface HorizontalTabItem<T extends string = string> {
   id: T;
-  label: string;
+  label: React.ReactNode;
   icon?: React.ReactNode;
   badge?: React.ReactNode;
   content: React.ReactNode;
@@ -163,6 +163,15 @@ export function HorizontalTabCarousel<T extends string = string>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoHeight, tabs.length, measureSlideHeights, ...measureDeps]);
 
+  useEffect(() => {
+    if (indicatorVariant !== 'underline') return;
+    const activeBtn = buttonRefs.current[safeActiveIndex];
+    const bar = tabBarRef.current;
+    if (activeBtn && bar && bar.scrollWidth > bar.clientWidth + 2) {
+      activeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+  }, [safeActiveIndex, indicatorVariant]);
+
   const handleTabButtonClick = (idx: number) => {
     if (isTabDragging) return;
     selectIndex(idx);
@@ -211,15 +220,19 @@ export function HorizontalTabCarousel<T extends string = string>({
         aria-label={ariaLabel}
         onPointerDown={(e) => {
           e.stopPropagation();
+          const bar = tabBarRef.current;
+          if (indicatorVariant === 'underline' && bar && bar.scrollWidth > bar.clientWidth + 2) {
+            return;
+          }
           handleTabPointerDown(e);
         }}
         onPointerMove={handleTabPointerMove}
         onPointerUp={handleTabPointerUp}
         onPointerCancel={handleTabPointerCancel}
-        className={`relative flex items-center shrink-0 select-none touch-none ${
+        className={`relative flex items-center shrink-0 select-none ${
           indicatorVariant === 'pill'
-            ? 'p-1 rounded-xl theme-card-subtle'
-            : 'border-b border-border px-4 sm:px-5 text-xs font-semibold gap-4 sm:gap-6'
+            ? 'touch-none p-1 rounded-xl theme-card-subtle'
+            : 'overflow-x-auto scrollbar-none touch-pan-x border-b border-border px-4 sm:px-5 text-xs font-semibold gap-4 sm:gap-6'
         } ${tabBarClassName}`}
       >
         {pillGeometry && indicatorVariant === 'underline' && (
@@ -285,7 +298,7 @@ export function HorizontalTabCarousel<T extends string = string>({
                         ? 'text-primary theme-text-primary font-bold'
                         : 'text-secondary theme-text-secondary hover:text-primary'
                     }`
-                  : `py-3 ${
+                  : `py-3 shrink-0 ${
                       isVisualActive
                         ? 'text-accent'
                         : 'text-muted hover:text-primary'

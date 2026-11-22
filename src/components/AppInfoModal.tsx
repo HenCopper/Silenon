@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { 
   X, 
   Download, 
@@ -8,7 +8,6 @@ import {
   RefreshCw, 
   Database, 
   HardDrive, 
-  ShieldCheck,
   KeyRound,
   Keyboard,
   UserCheck,
@@ -19,7 +18,7 @@ import {
 import { StudyMode } from '../types/question';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { saveLastActiveStudyMode, LAST_ACTIVE_MODE_STORAGE_KEY } from '../hooks/useStudyCarousel';
-import { APP_VERSION, APP_BUILD_ID, checkAppUpdate, forcePurgeAndReload } from '../lib/versionManager';
+import { APP_VERSION, checkAppUpdate, forcePurgeAndReload } from '../lib/versionManager';
 import { MemorizLogo } from './MemorizLogo';
 import { ConfirmModal } from './ConfirmModal';
 import { DisableTipsModal, useTipsPreference } from './DisableTipsModal';
@@ -36,24 +35,47 @@ interface AppInfoModalProps {
   onOpenShortcuts?: () => void;
   onOpenBYOKModal?: () => void;
   onOpenAccountModal?: () => void;
+  onAttemptOpenAdminDebug?: () => void;
+  onNavigateToReport?: () => void;
 }
 
 export const AppInfoModal: React.FC<AppInfoModalProps> = ({
   isOpen,
   onClose,
-  totalQuestions = 0,
   currentMode = 'practice',
   onOpenDatabaseManager,
   onOpenShortcuts,
   onOpenBYOKModal,
   onOpenAccountModal,
+  onAttemptOpenAdminDebug,
+  onNavigateToReport,
 }) => {
-  const { isInstallable, isStandalone, isOnline, effectiveType, install } = usePWAInstall();
+  const { isInstallable, isStandalone, isOnline, install } = usePWAInstall();
   const { showTips, setShowTips } = useTipsPreference();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [isDisableTipsModalOpen, setIsDisableTipsModalOpen] = useState(false);
+
+  const versionClickCountRef = useRef(0);
+  const versionClickTimerRef = useRef<number | null>(null);
+
+  const handleVersionTap = () => {
+    versionClickCountRef.current += 1;
+    if (versionClickTimerRef.current !== null) {
+      window.clearTimeout(versionClickTimerRef.current);
+    }
+    if (versionClickCountRef.current >= 3) {
+      versionClickCountRef.current = 0;
+      versionClickTimerRef.current = null;
+      onAttemptOpenAdminDebug?.();
+      return;
+    }
+    versionClickTimerRef.current = window.setTimeout(() => {
+      versionClickCountRef.current = 0;
+      versionClickTimerRef.current = null;
+    }, 800);
+  };
 
   if (!isOpen) return null;
 
@@ -103,12 +125,15 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 <h3 className="text-base font-bold text-primary theme-text-primary leading-none">
                   Configurações do Silenon
                 </h3>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border">
+                <span
+                  onClick={handleVersionTap}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border select-none"
+                >
                   v{APP_VERSION}
                 </span>
               </div>
               <p className="text-xs text-secondary theme-text-secondary mt-1">
-                Simples no silício • Sistema e Modo Offline
+                Simples no silício
               </p>
             </div>
           </div>
@@ -129,7 +154,6 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onClose();
                 onOpenDatabaseManager?.();
               }}
               className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
@@ -139,18 +163,19 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
-                  Bancos de Questões
+                  Biblioteca
                 </div>
-                <div className="text-[11px] text-muted truncate">
-                  Arquivos de Prova
-                </div>
+                {showTips && (
+                  <div className="text-[11px] text-muted truncate">
+                    Cadernos e Provas
+                  </div>
+                )}
               </div>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                onClose();
                 onOpenBYOKModal?.();
               }}
               className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
@@ -162,16 +187,17 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 <div className="font-semibold text-primary text-xs truncate">
                   Chaves de Acesso
                 </div>
-                <div className="text-[11px] text-muted truncate">
-                  Google e Groq
-                </div>
+                {showTips && (
+                  <div className="text-[11px] text-muted truncate">
+                    Google e Groq
+                  </div>
+                )}
               </div>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                onClose();
                 onOpenShortcuts?.();
               }}
               className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
@@ -183,16 +209,17 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 <div className="font-semibold text-primary text-xs truncate">
                   Atalhos de Teclado
                 </div>
-                <div className="text-[11px] text-muted truncate font-mono">
-                  Tecla ?
-                </div>
+                {showTips && (
+                  <div className="text-[11px] text-muted truncate font-mono">
+                    Tecla ?
+                  </div>
+                )}
               </div>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                onClose();
                 onOpenAccountModal?.();
               }}
               className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
@@ -204,9 +231,11 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 <div className="font-semibold text-primary text-xs truncate">
                   Perfil e Metas
                 </div>
-                <div className="text-[11px] text-muted truncate">
-                  Conta e XP
-                </div>
+                {showTips && (
+                  <div className="text-[11px] text-muted truncate">
+                    Conta e XP
+                  </div>
+                )}
               </div>
             </button>
           </div>
@@ -232,38 +261,6 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             />
           </div>
 
-          {/* CARD DISCRETO: FEEDBACK & REPORTAR ERRO (/report) */}
-          <a
-            href={`/report?mode=${encodeURIComponent(currentMode)}`}
-            onClick={(e) => {
-              e.preventDefault();
-              saveLastActiveStudyMode(currentMode);
-              try {
-                sessionStorage.setItem(LAST_ACTIVE_MODE_STORAGE_KEY, currentMode);
-                localStorage.setItem(LAST_ACTIVE_MODE_STORAGE_KEY, currentMode);
-              } catch {
-                // Ignore storage errors
-              }
-              window.location.href = `/report?mode=${encodeURIComponent(currentMode)}`;
-            }}
-            className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer group"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <MessageSquareWarning className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="font-semibold text-primary text-xs truncate">
-                  Feedback e Reportar Erro
-                </div>
-                <div className="text-[11px] text-muted truncate">
-                  Avaliar o app, relatar problema ou falar com o criador
-                </div>
-              </div>
-            </div>
-            <ExternalLink className="w-3.5 h-3.5 text-muted group-hover:text-accent transition-colors shrink-0" />
-          </a>
-
           {/* SECTION 1: INSTALAR APLICATIVO */}
           <div className="p-4 rounded-xl border border-accent-subtle-border bg-accent-subtle/30 space-y-3">
             <div className="flex items-center justify-between">
@@ -288,14 +285,18 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             </div>
 
             {isStandalone ? (
-              <p className="text-secondary theme-text-secondary leading-relaxed text-xs">
-                O <strong>Silenon</strong> já está instalado e em execução no seu aparelho. Você desfruta de tela cheia sem barras de navegador, inicialização instantânea e suporte offline total.
-              </p>
+              showTips ? (
+                <p className="text-secondary theme-text-secondary leading-relaxed text-xs">
+                  O <strong>Silenon</strong> já está instalado e em execução no seu aparelho. Você desfruta de tela cheia sem barras de navegador, inicialização instantânea e suporte offline total.
+                </p>
+              ) : null
             ) : (
               <>
-                <p className="text-secondary theme-text-secondary leading-relaxed text-xs">
-                  Instale o Silenon na sua tela inicial para utilizá-lo como um aplicativo no celular, tablet ou computador. Abre sem a barra de endereço do navegador e funciona 100% offline.
-                </p>
+                {showTips && (
+                  <p className="text-secondary theme-text-secondary leading-relaxed text-xs">
+                    Instale o Silenon na sua tela inicial para utilizá-lo como um aplicativo no celular, tablet ou computador. Abre sem a barra de endereço do navegador e funciona 100% offline.
+                  </p>
+                )}
 
                 <button
                   id="modal-pwa-install-action-btn"
@@ -320,22 +321,24 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               {isOnline ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-success-bg text-success border border-success-border">
                   <span className="w-2 h-2 rounded-full bg-success animate-pulse"></span>
-                  Conectado {effectiveType ? `(${effectiveType})` : ''}
+                  Conectado
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-warning-bg text-warning border border-warning-border">
                   <WifiOff className="w-3.5 h-3.5" />
-                  Modo Offline Ativo
+                  Offline
                 </span>
               )}
             </div>
 
-            <p className="text-secondary theme-text-secondary leading-relaxed">
-              O Silenon salva suas provas, questões e estatísticas diretamente no seu aparelho. Quando você estiver sem internet, o aplicativo continuará abrindo e respondendo com máxima velocidade.
-            </p>
+            {showTips && (
+              <p className="text-secondary theme-text-secondary leading-relaxed">
+                O Silenon salva suas provas, questões e estatísticas diretamente no seu aparelho. Quando você estiver sem internet, o aplicativo continuará abrindo e respondendo com máxima velocidade.
+              </p>
+            )}
 
             {/* Check Update Button & Feedback */}
-            <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
               <button
                 id="check-pwa-update-btn"
                 onClick={handleCheckUpdate}
@@ -348,7 +351,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
 
               <button
                 onClick={handleManualPurge}
-                className="py-2 px-3.5 rounded-lg theme-btn-secondary hover:border-danger-border hover:bg-danger-bg hover:text-danger text-xs font-medium transition-colors cursor-pointer"
+                className="py-2 px-3.5 rounded-lg theme-btn-secondary hover:border-danger-border hover:bg-danger-bg hover:text-danger text-xs font-medium flex items-center justify-center transition-colors cursor-pointer"
                 title="Limpa arquivos temporários e recarrega a versão mais recente (requer internet)"
               >
                 Limpar Dados Temporários
@@ -363,38 +366,45 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             )}
           </div>
 
-          {/* SECTION 3: INFORMAÇÕES DE DADOS E BUILD */}
-          <div className="p-3.5 rounded-xl border border-border bg-surface-subtle grid grid-cols-2 gap-3 text-secondary theme-text-secondary">
-            <div>
-              <p className="text-[11px] font-medium text-muted theme-text-muted">Banco de Questões</p>
-              <p className="text-sm font-bold text-primary theme-text-primary mt-0.5 flex items-center gap-1">
-                <Database className="w-3.5 h-3.5 text-accent" />
-                {totalQuestions.toLocaleString('pt-BR')} questões
-              </p>
-            </div>
-
-            <div>
-              <p className="text-[11px] font-medium text-muted theme-text-muted">Assinatura de Build</p>
-              <p className="text-xs font-mono font-semibold text-primary theme-text-primary mt-1 truncate" title={APP_BUILD_ID}>
-                {APP_BUILD_ID}
-              </p>
-            </div>
-          </div>
-
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-border bg-surface-subtle flex items-center justify-between shrink-0">
-          <span className="text-[11px] text-muted theme-text-muted flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-accent" /> Silenon • Simples no silício
-          </span>
-
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg theme-btn-accent font-semibold text-xs cursor-pointer"
+          {/* CARD DISCRETO: FEEDBACK & REPORTAR ERRO (/report) */}
+          <a
+            href={`/report?mode=${encodeURIComponent(currentMode)}`}
+            onClick={(e) => {
+              e.preventDefault();
+              saveLastActiveStudyMode(currentMode);
+              try {
+                sessionStorage.setItem(LAST_ACTIVE_MODE_STORAGE_KEY, currentMode);
+                localStorage.setItem(LAST_ACTIVE_MODE_STORAGE_KEY, currentMode);
+              } catch {
+                // Ignore storage errors
+              }
+              if (onNavigateToReport) {
+                onNavigateToReport();
+              } else {
+                window.history.pushState({}, '', `/report?mode=${encodeURIComponent(currentMode)}`);
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              }
+            }}
+            className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer group"
           >
-            Fechar
-          </button>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+                <MessageSquareWarning className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-semibold text-primary text-xs truncate">
+                  Feedback e Reportar Erro
+                </div>
+                {showTips && (
+                  <div className="text-[11px] text-muted truncate">
+                    Avaliar o app, relatar problema ou falar com o criador
+                  </div>
+                )}
+              </div>
+            </div>
+            <ExternalLink className="w-3.5 h-3.5 text-muted group-hover:text-accent transition-colors shrink-0" />
+          </a>
+
         </div>
       </div>
 

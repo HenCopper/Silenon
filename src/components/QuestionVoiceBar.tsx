@@ -37,6 +37,8 @@ import {
   QuestionChatInteraction,
 } from '../lib/questionChatStorage';
 import { VoiceOnboardingModal } from './VoiceOnboardingModal';
+import { GeminiLiveTranscriber } from '../lib/geminiLiveTranscribe';
+import { trackTelemetryEvent } from '../lib/telemetry';
 
 function base64AudioToBlobUrl(base64: string, mimeType: string): string {
   const clean = base64.replace(/^data:[^;]+;base64,/i, '').trim();
@@ -50,10 +52,6 @@ function base64AudioToBlobUrl(base64: string, mimeType: string): string {
   return URL.createObjectURL(blob);
 }
 
-function normalizeForSpeechDedup(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
 function joinCleanSpeech(baseText: string, newSegment: string): string {
   const cleanBase = baseText.replace(/\s+/g, ' ').trim();
   const cleanNew = newSegment.replace(/\s+/g, ' ').trim();
@@ -61,19 +59,12 @@ function joinCleanSpeech(baseText: string, newSegment: string): string {
   if (!cleanNew) return cleanBase;
   if (!cleanBase) return cleanNew;
 
-  const normBase = normalizeForSpeechDedup(cleanBase);
-  const normNew = normalizeForSpeechDedup(cleanNew);
+  const normBase = cleanBase.toLowerCase();
+  const normNew = cleanNew.toLowerCase();
 
-  if (!normNew) return cleanBase;
   if (normBase === normNew) return cleanBase;
-
-  if (normNew.startsWith(normBase)) {
-    return cleanNew;
-  }
-
-  if (normBase.endsWith(normNew)) {
-    return cleanBase;
-  }
+  if (normNew.startsWith(normBase)) return cleanNew;
+  if (normBase.endsWith(normNew)) return cleanBase;
 
   const baseWords = cleanBase.split(' ');
   const newWords = cleanNew.split(' ');
@@ -88,90 +79,6 @@ function joinCleanSpeech(baseText: string, newSegment: string): string {
   }
 
   return `${cleanBase} ${cleanNew}`;
-}
-
-function extractCleanTranscript(
-  event: any,
-  isContinuous: boolean,
-  lastFinalIndexRef: { current: number }
-): { finalTranscript: string; interimTranscript: string; fullSessionTranscript: string } {
-  const results = event?.results;
-  if (!results || typeof results.length !== 'number') {
-    return { finalTranscript: '', interimTranscript: '', fullSessionTranscript: '' };
-  }
-
-  if (!isContinuous) {
-    let finalAccum = '';
-    let interimAccum = '';
-
-    for (let i = 0; i < results.length; i++) {
-      const res = results[i];
-      const piece = String(res?.[0]?.transcript || '').replace(/\s+/g, ' ').trim();
-      if (!piece) continue;
-
-      if (i + 1 < results.length) {
-        const nextPiece = String(results[i + 1]?.[0]?.transcript || '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (
-          nextPiece &&
-          normalizeForSpeechDedup(nextPiece).startsWith(normalizeForSpeechDedup(piece))
-        ) {
-          continue;
-        }
-      }
-
-      if (res.isFinal) {
-        finalAccum = joinCleanSpeech(finalAccum, piece);
-      } else {
-        interimAccum = joinCleanSpeech(interimAccum, piece);
-      }
-    }
-
-    const fullSessionTranscript = joinCleanSpeech(finalAccum, interimAccum);
-    let cleanInterim = interimAccum;
-    if (finalAccum && cleanInterim) {
-      const normFinal = normalizeForSpeechDedup(finalAccum);
-      const normInterim = normalizeForSpeechDedup(cleanInterim);
-      if (normInterim === normFinal || normFinal.endsWith(normInterim)) {
-        cleanInterim = '';
-      } else if (normInterim.startsWith(normFinal)) {
-        cleanInterim = cleanInterim.slice(finalAccum.length).trim();
-      }
-    }
-
-    return {
-      finalTranscript: finalAccum,
-      interimTranscript: cleanInterim,
-      fullSessionTranscript,
-    };
-  }
-
-  let newFinalChunk = '';
-  let currentInterim = '';
-  const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
-
-  for (let i = startIdx; i < results.length; i++) {
-    const res = results[i];
-    const piece = String(res?.[0]?.transcript || '').replace(/\s+/g, ' ').trim();
-    if (!piece) continue;
-
-    if (res.isFinal) {
-      if (i <= lastFinalIndexRef.current) {
-        continue;
-      }
-      lastFinalIndexRef.current = i;
-      newFinalChunk = joinCleanSpeech(newFinalChunk, piece);
-    } else {
-      currentInterim = joinCleanSpeech(currentInterim, piece);
-    }
-  }
-
-  return {
-    finalTranscript: newFinalChunk,
-    interimTranscript: currentInterim,
-    fullSessionTranscript: joinCleanSpeech(newFinalChunk, currentInterim),
-  };
 }
 
 interface QuestionVoiceBarProps {
@@ -222,15 +129,11 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Refs for continuous SpeechRecognition & Barge-in neural audio tracking
+  // Refs for Gemini Live Transcriber & Barge-in neural audio tracking
   const isRecordingRef = useRef<boolean>(false);
-  const shouldKeepListeningRef = useRef<boolean>(false);
-  const recognitionRef = useRef<any>(null);
+  const transcriberRef = useRef<GeminiLiveTranscriber | null>(null);
   const confirmedTextRef = useRef<string>('');
-  const sessionBaseConfirmedRef = useRef<string>('');
-  const sessionLatestTranscriptRef = useRef<string>('');
-  const lastFinalIndexRef = useRef<number>(-1);
-  const restartTimerRef = useRef<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const fullSpokenTextRef = useRef<string>('');
   const spokenCharIndexRef = useRef<number>(0);
@@ -279,23 +182,15 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
   const stopRecordingInternal = useCallback(() => {
     isRecordingRef.current = false;
-    shouldKeepListeningRef.current = false;
-    if (restartTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
-    }
     setIsRecording(false);
     setInterimTranscript('');
-    if (recognitionRef.current) {
+    if (transcriberRef.current) {
       try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.stop();
+        transcriberRef.current.stop();
       } catch {
         // Ignore
       }
-      recognitionRef.current = null;
+      transcriberRef.current = null;
     }
   }, []);
 
@@ -304,8 +199,6 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     setDraftTranscript('');
     setInterimTranscript('');
     confirmedTextRef.current = '';
-    sessionBaseConfirmedRef.current = '';
-    sessionLatestTranscriptRef.current = '';
     setErrorBanner(null);
   }, [stopRecordingInternal]);
 
@@ -318,8 +211,6 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     setInterimTranscript('');
     setPendingStudentText(null);
     confirmedTextRef.current = '';
-    sessionBaseConfirmedRef.current = '';
-    sessionLatestTranscriptRef.current = '';
     setErrorBanner(null);
     setIsHistoryExpanded(false);
     setUnavailableAudioIds({});
@@ -516,134 +407,66 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     return fullText.slice(0, charLimit).trim();
   };
 
-  // Start microphone recording with shouldKeepListeningRef and Android deduplication
-  const startMicrophoneSession = useCallback(() => {
+  // Start microphone recording 100% via Gemini Live API (models/gemini-3.5-transcribe-live)
+  const startMicrophoneSession = useCallback(async () => {
     setErrorBanner(null);
     setIsHistoryExpanded(true);
 
-    const SpeechRecognitionAPI =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-
-    if (!SpeechRecognitionAPI) {
-      isRecordingRef.current = false;
-      shouldKeepListeningRef.current = false;
-      setIsRecording(false);
-      setInterimTranscript('');
-      setErrorBanner(
-        'Reconhecimento de voz não disponível neste navegador. Digite seu raciocínio no campo abaixo.'
-      );
-      return;
+    if (transcriberRef.current) {
+      transcriberRef.current.stop();
+      transcriberRef.current = null;
     }
 
-    const isAndroid =
-      typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-
     isRecordingRef.current = true;
-    shouldKeepListeningRef.current = true;
     setIsRecording(true);
 
-    const createAndStartInstance = () => {
-      if (!isRecordingRef.current || !shouldKeepListeningRef.current) return;
-      try {
-        const recognition = new SpeechRecognitionAPI();
-        recognition.lang = 'pt-BR';
-        recognition.continuous = !isAndroid;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-
-        lastFinalIndexRef.current = -1;
-        sessionBaseConfirmedRef.current = confirmedTextRef.current;
-        sessionLatestTranscriptRef.current = '';
-
-        recognition.onresult = (event: any) => {
-          if (!shouldKeepListeningRef.current) return;
-
-          const { finalTranscript, interimTranscript, fullSessionTranscript } =
-            extractCleanTranscript(event, !isAndroid, lastFinalIndexRef);
-
-          if (isAndroid) {
-            sessionLatestTranscriptRef.current = fullSessionTranscript;
-            if (finalTranscript) {
-              confirmedTextRef.current = joinCleanSpeech(
-                sessionBaseConfirmedRef.current,
-                finalTranscript
-              );
-              setDraftTranscript(confirmedTextRef.current);
-            }
-            setInterimTranscript(interimTranscript);
-          } else {
-            if (finalTranscript) {
-              confirmedTextRef.current = joinCleanSpeech(
-                confirmedTextRef.current,
-                finalTranscript
-              );
-              setDraftTranscript(confirmedTextRef.current);
-            }
-            setInterimTranscript(interimTranscript);
-          }
-        };
-
-        recognition.onerror = (event: any) => {
-          const errCode = String(event?.error || '').toLowerCase();
-          if (
-            shouldKeepListeningRef.current &&
-            (errCode === 'no-speech' || errCode === 'aborted')
-          ) {
-            return;
-          }
-          if (
-            errCode === 'not-allowed' ||
-            errCode === 'service-not-allowed' ||
-            errCode === 'audio-capture'
-          ) {
-            stopRecordingInternal();
-            setErrorBanner(
-              errCode === 'audio-capture'
-                ? 'Dispositivo de microfone indisponível ou ocupado por outro programa.'
-                : 'Permissão de microfone negada no navegador. Você também pode digitar seu raciocínio abaixo.'
-            );
-          }
-        };
-
-        recognition.onend = () => {
-          if (isAndroid && sessionLatestTranscriptRef.current) {
-            confirmedTextRef.current = joinCleanSpeech(
-              sessionBaseConfirmedRef.current,
-              sessionLatestTranscriptRef.current
-            );
-            sessionLatestTranscriptRef.current = '';
-            setDraftTranscript(confirmedTextRef.current);
-            setInterimTranscript('');
-          }
-
-          if (isRecordingRef.current && shouldKeepListeningRef.current) {
-            if (restartTimerRef.current !== null && typeof window !== 'undefined') {
-              window.clearTimeout(restartTimerRef.current);
-            }
-            restartTimerRef.current = window.setTimeout(() => {
-              restartTimerRef.current = null;
-              if (isRecordingRef.current && shouldKeepListeningRef.current) {
-                createAndStartInstance();
-              }
-            }, 120);
-          } else {
-            setIsRecording(false);
-          }
-        };
-
-        recognitionRef.current = recognition;
-        recognition.start();
-      } catch {
+    const transcriber = new GeminiLiveTranscriber({
+      onTranscriptDelta: (liveDelta) => {
+        if (!isRecordingRef.current) return;
+        setInterimTranscript(liveDelta);
+      },
+      onTurnCommitted: (committed) => {
+        confirmedTextRef.current = joinCleanSpeech(confirmedTextRef.current, committed);
+        setDraftTranscript(confirmedTextRef.current);
+        setInterimTranscript('');
+      },
+      onError: (msg) => {
         stopRecordingInternal();
-        setErrorBanner(
-          'Não foi possível iniciar o microfone neste ambiente. Digite seu raciocínio no campo abaixo.'
-        );
-      }
-    };
+        const friendly = mapToStudentFriendlyError(msg);
+        setErrorBanner(friendly.displayText);
+      },
+      onClose: () => {
+        if (isRecordingRef.current) {
+          isRecordingRef.current = false;
+          setIsRecording(false);
+          setInterimTranscript('');
+        }
+      },
+    });
 
-    createAndStartInstance();
+    transcriberRef.current = transcriber;
+
+    try {
+      await transcriber.start();
+    } catch (err: any) {
+      if (transcriberRef.current === transcriber) {
+        transcriberRef.current = null;
+      }
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      setInterimTranscript('');
+      const rawErr = String(err?.name || err?.message || '').toLowerCase();
+      if (rawErr.includes('notallowed') || rawErr.includes('permission') || rawErr.includes('denied')) {
+        setErrorBanner(
+          'Permissão de microfone negada no navegador. Você também pode digitar seu raciocínio abaixo.'
+        );
+      } else {
+        const friendly = mapToStudentFriendlyError(
+          err?.message || 'Não foi possível conectar ao reconhecimento de voz via Gemini Live API.'
+        );
+        setErrorBanner(friendly.displayText);
+      }
+    }
   }, [stopRecordingInternal]);
 
   // Handle Microphone button click (including Barge-in interruption or immediate cancel when already recording)
@@ -678,17 +501,15 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       }
 
       confirmedTextRef.current = '';
-      sessionBaseConfirmedRef.current = '';
-      sessionLatestTranscriptRef.current = '';
       setDraftTranscript('');
       setInterimTranscript('');
-      startMicrophoneSession();
+      void startMicrophoneSession();
       return;
     }
 
-    // 3. If currently recording ("Ouvindo..."), cancel recording immediately and return to idle state
+    // 3. If currently recording ("Ouvindo..."), stop recording smoothly preserving draft
     if (isRecording) {
-      handleCancelRecording();
+      stopRecordingInternal();
       return;
     }
 
@@ -700,9 +521,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
     // 5. Start recording session
     confirmedTextRef.current = draftTranscript.trim();
-    sessionBaseConfirmedRef.current = confirmedTextRef.current;
-    sessionLatestTranscriptRef.current = '';
-    startMicrophoneSession();
+    void startMicrophoneSession();
   };
 
   // Pause / Resume Assistant Neural Audio
@@ -767,12 +586,12 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     setDraftTranscript('');
     setInterimTranscript('');
     confirmedTextRef.current = '';
-    sessionBaseConfirmedRef.current = '';
-    sessionLatestTranscriptRef.current = '';
     setPendingStudentText(fullStudentText);
     setIsLoadingAI(true);
     setErrorBanner(null);
     setIsHistoryExpanded(true);
+
+    void trackTelemetryEvent('quat_used', `Questão #${question.sequence_id}`);
 
     try {
       const result = await runSocraticQuestionAnalysis({
@@ -826,7 +645,6 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       setDraftTranscript(prev => {
         if (prev.trim()) return prev;
         confirmedTextRef.current = fullStudentText;
-        sessionBaseConfirmedRef.current = fullStudentText;
         return fullStudentText;
       });
       const friendly = mapToStudentFriendlyError(err);
@@ -837,6 +655,17 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   };
 
   const combinedLiveTranscript = joinCleanSpeech(draftTranscript, interimTranscript);
+
+  // Smooth auto-scroll inside 2-line textarea whenever dictation updates
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [combinedLiveTranscript]);
 
   const isFloatingPopupOpen = isHistoryExpanded || isRecording || isLoadingAI;
 
@@ -969,7 +798,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsHistoryExpanded(prev => !prev)}
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-secondary font-semibold transition-colors cursor-pointer"
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-secondary font-semibold transition-colors cursor-pointer"
                   >
                     {interactions.length} {interactions.length === 1 ? 'interação' : 'interações'}
                   </button>
@@ -1046,7 +875,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                 <span className="text-xs font-bold text-primary theme-text-primary truncate">
                   Quat
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface border border-border text-secondary font-semibold shrink-0">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-lg bg-surface border border-border text-secondary font-semibold shrink-0">
                   #{question.sequence_id}
                 </span>
               </div>
@@ -1118,7 +947,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                   <div key={item.id} className="space-y-2 text-xs">
                     {/* Student message bubble aligned right */}
                     <div className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
+                      <div className="max-w-[85%] rounded-2xl bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
                         {item.studentTranscript}
                       </div>
                     </div>
@@ -1226,7 +1055,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
               {pendingStudentText && (
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
+                    <div className="max-w-[85%] rounded-2xl bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
                       {pendingStudentText}
                     </div>
                   </div>
@@ -1264,15 +1093,14 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                 </div>
               )}
 
-              <div className="flex items-end gap-1.5">
+              <div className="flex items-stretch gap-1.5">
                 <textarea
+                  ref={textareaRef}
                   rows={2}
                   value={combinedLiveTranscript}
                   onChange={(e) => {
                     const val = e.target.value;
                     confirmedTextRef.current = val;
-                    sessionBaseConfirmedRef.current = val;
-                    sessionLatestTranscriptRef.current = '';
                     setDraftTranscript(val);
                     setInterimTranscript('');
                   }}
@@ -1285,14 +1113,14 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                     }
                   }}
                   placeholder="Digite ou fale seu raciocínio... (Enter para enviar)"
-                  className="flex-1 min-w-0 rounded-xl px-2.5 py-2 text-xs bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed"
+                  className="flex-1 min-w-0 min-h-[52px] max-h-[52px] rounded-xl px-2.5 py-2 text-xs bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed overflow-y-auto"
                 />
 
                 <button
                   type="button"
                   onClick={handleMicButtonClick}
                   disabled={isLoadingAI}
-                  className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                  className={`w-[52px] h-[52px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
                     isRecording
                       ? 'bg-danger text-danger-contrast border-danger-border'
                       : isSpeaking
@@ -1303,14 +1131,14 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                     isSpeaking
                       ? 'Interromper fala do Quat e iniciar gravação'
                       : isRecording
-                      ? 'Cancelar gravação de voz'
+                      ? 'Parar gravação de voz'
                       : 'Falar raciocínio no microfone'
                   }
                   aria-label={
                     isSpeaking
                       ? 'Interromper e falar'
                       : isRecording
-                      ? 'Cancelar gravação'
+                      ? 'Parar gravação'
                       : 'Falar no microfone'
                   }
                 >
@@ -1321,7 +1149,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                   type="button"
                   onClick={handleSubmitReasoning}
                   disabled={isLoadingAI || !combinedLiveTranscript.trim()}
-                  className="p-2.5 rounded-xl theme-btn-accent transition-all cursor-pointer shrink-0 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-[52px] h-[52px] flex items-center justify-center rounded-xl theme-btn-accent transition-all cursor-pointer shrink-0 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
                   title="Enviar raciocínio (Enter)"
                   aria-label="Enviar mensagem para o Quat"
                 >
@@ -1344,9 +1172,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         onAuthorized={() => {
           setIsOnboardingOpen(false);
           confirmedTextRef.current = draftTranscript.trim();
-          sessionBaseConfirmedRef.current = confirmedTextRef.current;
-          sessionLatestTranscriptRef.current = '';
-          startMicrophoneSession();
+          void startMicrophoneSession();
         }}
       />
     </div>

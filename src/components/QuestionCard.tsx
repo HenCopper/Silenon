@@ -114,7 +114,7 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
 
   return (
     <div 
-      className="flex items-center gap-1.5 px-2.5 py-1 rounded-md font-mono text-xs text-secondary theme-text-secondary bg-surface-subtle border border-border tabular-nums select-none"
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono text-xs text-secondary theme-text-secondary bg-surface-subtle border border-border tabular-nums select-none"
       title={isPaused ? "Cronômetro pausado (Pressione Espaço para retomar)" : "Tempo decorrido nesta questão (Pressione Espaço para pausar)"}
     >
       <Clock className="w-3.5 h-3.5 text-muted" />
@@ -199,6 +199,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 }) => {
   const [selectedLetter, setSelectedLetter] = useState<string>('');
   const [showResolution, setShowResolution] = useState<boolean>(false);
+  const [showExtraMetadata, setShowExtraMetadata] = useState<boolean>(false);
   const [isLocalBYOKOpen, setIsLocalBYOKOpen] = useState<boolean>(false);
   const [isDisableTipsModalOpen, setIsDisableTipsModalOpen] = useState<boolean>(false);
   const { showTips } = useTipsPreference();
@@ -644,95 +645,132 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   return (
     <div className="theme-card border border-border rounded-xl p-6 sm:p-8 space-y-6 shadow-xs">
       
-      {/* Harmonized Top Metadata Header & Action Bar */}
-      <div className="flex items-start sm:items-center justify-between gap-3 pb-4 border-b border-border">
-        
-        {/* Left: Clean Breadcrumb Metadata (No excessive bordered boxes) */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs min-w-0 flex-1">
-          {showQuestionNumber && (
-            <span className="font-semibold text-primary theme-text-primary bg-surface-subtle border border-border px-2.5 py-1 rounded-md">
-              {sequenceLabel || `Questão #${question.sequence_id}`}
-              {totalFiltered > 0 && (
-                <span className="text-secondary theme-text-secondary font-normal ml-1.5 opacity-90">
-                  ({currentIndex + 1} de {totalFiltered})
-                </span>
-              )}
-            </span>
-          )}
-
-          {question.database_name && (
-            <>
-              <span className="text-muted">•</span>
-              <span className="text-muted theme-text-muted">
-                Banco: <span className="font-medium text-primary theme-text-primary">{question.database_name}</span>
+      {/* Harmonized Top Metadata Header & Action Bar (Single Clean Compact Line) */}
+      <div className="space-y-2.5 pb-4 border-b border-border">
+        <div className="flex items-center justify-between gap-2">
+          {/* Left: Single Clean Compact Metadata Line */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs min-w-0 flex-1">
+            {showQuestionNumber && (
+              <span className="font-semibold text-primary theme-text-primary bg-surface-subtle border border-border px-2.5 py-1 rounded-lg whitespace-nowrap">
+                {sequenceLabel || `Questão #${question.sequence_id}`}
+                {totalFiltered > 0 && (
+                  <span className="text-secondary theme-text-secondary font-normal ml-1 opacity-90">
+                    ({currentIndex + 1}/{totalFiltered})
+                  </span>
+                )}
               </span>
-            </>
-          )}
+            )}
 
-          <span className="text-muted">•</span>
-          <span className="font-medium text-secondary theme-text-secondary">
-            {question.metadata.subject}
-          </span>
+            {question.metadata.subject && (
+              <>
+                <span className="text-muted">•</span>
+                <span className="font-medium text-secondary theme-text-secondary truncate">
+                  {question.metadata.subject}
+                </span>
+              </>
+            )}
 
-          <span className="text-muted">•</span>
-          <span className="text-muted theme-text-muted">
-            {question.metadata.exam_board} • {question.metadata.year} • Cód: {question.metadata.reference_code}
-          </span>
+            {(question.database_name || question.metadata.exam_board || question.metadata.year) && (
+              <>
+                <span className="text-muted">•</span>
+                <span className="text-muted theme-text-muted truncate">
+                  {question.database_name ||
+                    [question.metadata.exam_board, question.metadata.year].filter(Boolean).join(' ')}
+                </span>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowExtraMetadata((prev) => !prev)}
+              aria-expanded={showExtraMetadata}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none"
+              title={showExtraMetadata ? 'Ocultar detalhes da questão' : 'Ver detalhes (Banco, Cód, Origem, Área, Tópico)'}
+            >
+              <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-150 ${showExtraMetadata ? 'rotate-90' : ''}`} />
+            </button>
+          </div>
+
+          {/* Right: Standardized Timer & Bookmark */}
+          <div className="flex items-center gap-2 text-xs shrink-0 ml-auto">
+            {/* Subcomponente isolado e memoizado: zero re-renderizações da questão a cada segundo */}
+            <QuestionTimerBadge
+              isPaused={isPaused}
+              isSolved={isLockedByAnswer || showResolution}
+              initialSeconds={isLockedByAnswer ? (lastAnswer?.time_spent_seconds || 0) : (initialElapsedSeconds || 0)}
+              onTick={onUpdateElapsedSeconds}
+              timeRef={activeTimeElapsedRef}
+            />
+
+            {/* Bookmark Button */}
+            <button
+              id="toggle-bookmark-btn"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleBookmark();
+              }}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer border ${
+                isBookmarked
+                  ? 'theme-badge-accent shadow-xs font-semibold'
+                  : 'bg-surface-subtle text-muted hover:text-primary border-border'
+              }`}
+              title="Marcar questão para revisar depois (M)"
+            >
+              <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current text-accent' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        {/* Right: Standardized Timer & Bookmark */}
-        <div className="flex items-center gap-2 text-xs shrink-0 ml-auto">
-          {/* Subcomponente isolado e memoizado: zero re-renderizações da questão a cada segundo */}
-          <QuestionTimerBadge
-            isPaused={isPaused}
-            isSolved={isLockedByAnswer || showResolution}
-            initialSeconds={isLockedByAnswer ? (lastAnswer?.time_spent_seconds || 0) : (initialElapsedSeconds || 0)}
-            onTick={onUpdateElapsedSeconds}
-            timeRef={activeTimeElapsedRef}
-          />
-
-          {/* Bookmark Button */}
-          <button
-            id="toggle-bookmark-btn"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onToggleBookmark();
-            }}
-            className={`p-1.5 rounded-md transition-colors cursor-pointer border ${
-              isBookmarked
-                ? 'theme-badge-accent shadow-xs font-semibold'
-                : 'bg-surface-subtle text-muted hover:text-primary border-border'
-            }`}
-            title="Marcar questão para revisar depois (M)"
-          >
-            <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current text-accent' : ''}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Unified Secondary Metadata Row (Origem, Área/Contexto, Tópicos) */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted theme-text-muted">
-        {question.metadata.institution && (
-          <>
-            <span>
-              Origem: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.institution}</span>
-            </span>
-            <span>•</span>
-          </>
-        )}
-        {question.metadata.role && (
-          <>
-            <span>
-              Área: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.role}</span>
-            </span>
-            {question.metadata.topics?.length > 0 && <span>•</span>}
-          </>
-        )}
-        {question.metadata.topics?.length > 0 && (
-          <span>
-            Tópico: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.topics.join(' • ')}</span>
-          </span>
+        {/* Collapsible Extra Details (Banco, Cód, Origem, Área, Tópico) */}
+        {showExtraMetadata && (
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] text-muted theme-text-muted animate-in fade-in duration-150">
+            {question.database_name && (
+              <span>
+                Banco: <span className="font-medium text-secondary theme-text-secondary">{question.database_name}</span>
+              </span>
+            )}
+            {question.metadata.exam_board && (
+              <>
+                <span>•</span>
+                <span>
+                  Banca: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.exam_board} ({question.metadata.year})</span>
+                </span>
+              </>
+            )}
+            {question.metadata.reference_code && (
+              <>
+                <span>•</span>
+                <span>
+                  Cód: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.reference_code}</span>
+                </span>
+              </>
+            )}
+            {question.metadata.institution && (
+              <>
+                <span>•</span>
+                <span>
+                  Origem: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.institution}</span>
+                </span>
+              </>
+            )}
+            {question.metadata.role && (
+              <>
+                <span>•</span>
+                <span>
+                  Área: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.role}</span>
+                </span>
+              </>
+            )}
+            {question.metadata.topics?.length > 0 && (
+              <>
+                <span>•</span>
+                <span>
+                  Tópico: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.topics.join(' • ')}</span>
+                </span>
+              </>
+            )}
+          </div>
         )}
       </div>
 
@@ -874,7 +912,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               >
                 {/* Option Letter Badge */}
                 <div
-                  className={`w-6 h-6 rounded-md flex items-center justify-center font-bold text-xs shrink-0 transition-colors ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 transition-colors ${
                     isShowingOfficialResolution && isCorrectOption
                       ? 'bg-success text-success-contrast theme-badge-correct'
                       : isAttemptedWrong
@@ -920,7 +958,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 {!isInteractionLocked && (
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                     {isStriked && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded flex items-center gap-1 theme-pill-striked">
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-lg flex items-center gap-1 theme-pill-striked">
                         <span>Riscada</span>
                       </span>
                     )}
@@ -930,7 +968,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                         e.stopPropagation();
                         handleToggleStrikeOption(opt.letter);
                       }}
-                      className={`p-1 rounded transition-all cursor-pointer theme-scissors-btn ${
+                      className={`p-1 rounded-lg transition-all cursor-pointer theme-scissors-btn ${
                         isStriked
                           ? 'opacity-100 theme-scissors-active'
                           : 'opacity-0 group-hover:opacity-100 text-muted hover:text-danger'

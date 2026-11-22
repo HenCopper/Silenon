@@ -80,7 +80,7 @@ export const XPPerformanceModal: React.FC<XPPerformanceModalProps> = ({
                 <Target className="w-4 h-4 text-accent" />
                 <span>Meta Diária de XP</span>
               </div>
-              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-accent-subtle text-accent flex items-center gap-1">
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-accent-subtle text-accent flex items-center gap-1">
                 {goalPercent >= 100 ? (
                   <>
                     <span>Meta Concluída!</span>
@@ -108,7 +108,7 @@ export const XPPerformanceModal: React.FC<XPPerformanceModalProps> = ({
                   <button
                     key={goal}
                     onClick={() => onUpdateGoal(goal)}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
                       effectiveGoal === goal
                         ? 'bg-accent text-accent-contrast border-accent shadow-xs'
                         : 'bg-surface text-secondary border-border hover:bg-surface-hover'

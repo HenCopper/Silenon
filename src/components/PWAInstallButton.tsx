@@ -56,7 +56,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold theme-badge-accent hover:opacity-95 transition-all cursor-pointer shadow-xs text-left"
           title="Instalar Silenon no Aparelho"
         >
-          <div className="p-1 rounded-md bg-accent-subtle shrink-0">
+          <div className="p-1 rounded-lg bg-accent-subtle shrink-0">
             <Smartphone className="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1">

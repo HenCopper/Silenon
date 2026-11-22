@@ -96,8 +96,8 @@ export const Badge: React.FC<BadgeProps> = ({
   }[variant];
 
   const sizeClass = {
-    xs: 'text-[10px] px-1.5 py-0.5 rounded-sm',
-    sm: 'text-xs px-2 py-0.5 rounded-md',
+    xs: 'text-[10px] px-1.5 py-0.5 rounded-lg',
+    sm: 'text-xs px-2 py-0.5 rounded-lg',
     md: 'text-xs sm:text-sm px-2.5 py-1 rounded-lg',
   }[size];
 

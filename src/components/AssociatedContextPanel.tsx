@@ -55,10 +55,10 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
         </div>
 
         {/* Font & Zoom Controls */}
-        <div className="flex items-center gap-1 bg-surface px-2 py-0.5 rounded-md border border-border">
+        <div className="flex items-center gap-1 bg-surface px-2 py-0.5 rounded-lg border border-border">
           <button
             onClick={() => setFontFamily(f => (f === 'serif' ? 'sans' : 'serif'))}
-            className="px-1.5 py-0.5 text-xs font-medium rounded text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
+            className="px-1.5 py-0.5 text-xs font-medium rounded-lg text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
             title="Alternar fonte Serif / Sans"
           >
             {fontFamily === 'serif' ? 'Serif' : 'Sans'}
@@ -98,7 +98,7 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
                   href={cleanUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-1 -ml-1 rounded-md text-accent hover:text-accent-hover hover:bg-accent-subtle transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center"
+                  className="p-1 -ml-1 rounded-lg text-accent hover:text-accent-hover hover:bg-accent-subtle transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center"
                   title="Abrir link original da fonte em nova aba"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />

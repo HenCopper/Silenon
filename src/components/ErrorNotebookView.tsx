@@ -145,11 +145,11 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
                   <AlertTriangle className="w-3.5 h-3.5" />
                   Caderno de Erros
                 </span>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-surface-subtle border border-border text-primary font-semibold">
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-lg bg-surface-subtle border border-border text-primary font-semibold">
                   {safeIndex + 1} de {activeSessionList.length}
                 </span>
                 {isNowCorrect && (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-success-bg text-success border border-success-border flex items-center gap-1">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-success-bg text-success border border-success-border flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" />
                     Corrigida!
                   </span>
@@ -311,7 +311,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           <button
             onClick={() => setSelectedSubject('all')}
-            className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
+            className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
               selectedSubject === 'all'
                 ? 'bg-accent text-accent-contrast border-transparent font-semibold shadow-xs'
                 : 'bg-surface text-secondary theme-text-secondary border-border hover:bg-surface-hover'
@@ -325,7 +325,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
               <button
                 key={s}
                 onClick={() => setSelectedSubject(s)}
-                className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
                   selectedSubject === s
                     ? 'bg-accent text-accent-contrast border-transparent font-semibold shadow-xs'
                     : 'bg-surface text-secondary theme-text-secondary border-border hover:bg-surface-hover'
@@ -349,7 +349,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 bg-surface-subtle text-primary theme-text-primary border border-border font-mono font-semibold rounded">
+                  <span className="px-2 py-0.5 bg-surface-subtle text-primary theme-text-primary border border-border font-mono font-semibold rounded-lg">
                     #{q.sequence_id}
                   </span>
                   <span className="font-semibold text-primary theme-text-primary">{q.metadata.subject}</span>
@@ -357,12 +357,12 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-danger font-medium text-xs bg-danger-bg px-2.5 py-1 rounded-md border border-danger-border">
+                  <span className="text-danger font-medium text-xs bg-danger-bg px-2.5 py-1 rounded-lg border border-danger-border">
                     Sua marcação anterior: <span className="font-mono font-bold">{ans?.selected_letter || '—'}</span>
                   </span>
                   <button
                     onClick={() => handleStartSession(idx)}
-                    className="flex items-center gap-1 px-3 py-1 theme-btn-accent font-medium rounded-md text-xs transition-colors shadow-xs cursor-pointer"
+                    className="flex items-center gap-1 px-3 py-1 theme-btn-accent font-medium rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
                   >
                     <span>Resolver</span>
                     <ArrowRight className="w-3 h-3" />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Question, SimuladoResult, UserAnswerRecord } from '../types/question';
 import { deduplicateQuestions } from '../lib/duplicateEngine';
 import { useTrackSnapDrag } from '../hooks/usePointerDrag';
@@ -20,7 +20,8 @@ import {
   Hash, 
   Clock,
   Plus,
-  Minus
+  Minus,
+  ChevronDown
 } from 'lucide-react';
 
 interface SimuladoViewProps {
@@ -29,6 +30,7 @@ interface SimuladoViewProps {
   onRecordSimuladoResult: (result: SimuladoResult) => void;
   onExit: () => void;
   isPaused?: boolean;
+  onActiveChange?: (isActive: boolean) => void;
 }
 
 // Interactive Sliding Selector with direct typing support
@@ -137,8 +139,8 @@ const SliderSelector: React.FC<SliderSelectorProps> = ({
     }
   };
 
-  // Measure overflow with ResizeObserver
-  useEffect(() => {
+  // Measure overflow synchronously before paint and keep updated with ResizeObserver
+  useLayoutEffect(() => {
     const checkOverflow = () => {
       if (containerRef.current) {
         const hasOverflow = containerRef.current.scrollWidth > containerRef.current.clientWidth + 2;
@@ -210,6 +212,17 @@ const SliderSelector: React.FC<SliderSelectorProps> = ({
       buttonRefs.current[bestIdx]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     },
   });
+
+  // Recalcula offsetLeft e offsetWidth reais do botão ativo sempre que overflow, valor ou opções mudarem
+  useLayoutEffect(() => {
+    if (matchedIndex >= 0) {
+      syncGeometry(activeIndex);
+      const raf = requestAnimationFrame(() => {
+        syncGeometry(activeIndex);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [isOverflowing, activeIndex, matchedIndex, value, max, options, syncGeometry]);
 
   // Track Background Drag-to-Scroll Handlers (active only when overflowing)
   const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -329,8 +342,8 @@ const SliderSelector: React.FC<SliderSelectorProps> = ({
                   }
                   onChange(opt);
                 }}
-                className={`relative px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  isOverflowing ? 'shrink-0' : 'flex-1 text-center'
+                className={`relative inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap text-center ${
+                  isOverflowing ? 'shrink-0' : 'flex-1'
                 } ${
                   isDisabled
                     ? 'opacity-30 cursor-not-allowed pointer-events-none z-10'
@@ -404,6 +417,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
   onRecordSimuladoResult,
   onExit,
   isPaused = false,
+  onActiveChange,
 }) => {
   const [step, setStep] = useState<'setup' | 'active' | 'results'>('setup');
   
@@ -428,7 +442,11 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
     if (step !== 'active') {
       setShowFinishConfirm(false);
     }
-  }, [step]);
+    onActiveChange?.(step === 'active');
+    return () => {
+      onActiveChange?.(false);
+    };
+  }, [step, onActiveChange]);
 
   // Sincroniza o cache de mídia por janela deslizante enquanto o simulado estiver ativo
   useEffect(() => {
@@ -749,21 +767,24 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
               <label htmlFor="select-subject" className="text-xs font-semibold text-secondary block">
                 Disciplina / Área
               </label>
-              <select
-                id="select-subject"
-                value={selectedSubject}
-                onChange={(e) => setSelectedSubject(e.target.value)}
-                className="w-full p-2.5 theme-input rounded-lg text-xs font-medium"
-              >
-                <option value="all">
-                  Todas as Disciplinas ({unansweredQuestions.length} questões disponíveis)
-                </option>
-                {subjects.map(s => (
-                  <option key={s} value={s}>
-                    {s} ({unansweredQuestions.filter(q => q.metadata.subject === s).length} questões)
+              <div className="relative flex items-center">
+                <select
+                  id="select-subject"
+                  value={selectedSubject}
+                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  className="w-full p-2.5 pr-9 appearance-none theme-input rounded-lg text-xs font-medium cursor-pointer"
+                >
+                  <option value="all">
+                    Todas as Disciplinas ({unansweredQuestions.length} questões disponíveis)
                   </option>
-                ))}
-              </select>
+                  {subjects.map(s => (
+                    <option key={s} value={s}>
+                      {s} ({unansweredQuestions.filter(q => q.metadata.subject === s).length} questões)
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-secondary pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
+              </div>
             </div>
 
             {/* Question count with sliding selector & direct typing */}
@@ -796,7 +817,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                     <Gauge className="w-3.5 h-3.5 text-accent" />
                     <span>Dificuldade Estimada da Prova</span>
                   </span>
-                  <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${difficultyEstimation.levelBadgeClass}`}>
+                  <span className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${difficultyEstimation.levelBadgeClass}`}>
                     {difficultyEstimation.level}
                   </span>
                 </div>
@@ -824,10 +845,10 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                   id="btn-start-simulado"
                   onClick={handleStartSimulado}
                   disabled={availableCount === 0}
-                  className="w-full py-2.5 theme-btn-accent disabled:opacity-40 font-medium rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                  className="w-full py-2.5 theme-btn-accent disabled:opacity-40 font-medium rounded-lg text-xs sm:text-sm inline-flex items-center justify-center gap-2 leading-none cursor-pointer shadow-xs"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Iniciar Simulado ({avgSecsPerQ}s/questão)</span>
+                  <Play className="w-4 h-4 fill-current shrink-0 block" />
+                  <span className="leading-none">Iniciar Simulado ({avgSecsPerQ}s/questão)</span>
                 </button>
               );
             })()}
@@ -859,7 +880,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
-            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-mono text-xs font-semibold ${
+            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono text-xs font-semibold ${
               secondsRemaining < 180 
                 ? 'bg-danger-bg text-danger border border-danger-border' 
                 : 'bg-surface-subtle text-primary border border-border'
@@ -871,7 +892,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
             <button
               id="btn-finish-simulado"
               onClick={() => setShowFinishConfirm(true)}
-              className="px-3 py-1 bg-danger hover:opacity-90 text-danger-contrast font-medium rounded-md text-xs transition-colors cursor-pointer"
+              className="px-3 py-1 bg-danger hover:opacity-90 text-danger-contrast font-medium rounded-lg text-xs transition-colors cursor-pointer"
             >
               Finalizar Prova
             </button>
@@ -941,7 +962,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                 key={q.sequence_id}
                 id={`grid-btn-q-${idx + 1}`}
                 onClick={() => setCurrentIndex(idx)}
-                className={`w-7 h-7 rounded-md text-xs font-semibold shrink-0 transition-colors relative border cursor-pointer ${
+                className={`w-7 h-7 rounded-lg text-xs font-semibold shrink-0 transition-colors relative border cursor-pointer ${
                   isCur
                     ? 'border-accent bg-accent text-accent-contrast'
                     : hasAns
@@ -963,7 +984,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
           
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 bg-accent-subtle text-accent border border-accent/30 font-medium rounded">
+              <span className="px-2 py-0.5 bg-accent-subtle text-accent border border-accent/30 font-medium rounded-lg">
                 {currentQ.metadata.subject}
               </span>
               <span className="text-muted">
@@ -974,7 +995,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
             <button
               id="btn-flag-question"
               onClick={() => toggleFlag(currentQ.sequence_id)}
-              className={`px-2.5 py-1 rounded-md border flex items-center gap-1 text-xs transition-colors cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg border flex items-center gap-1 text-xs transition-colors cursor-pointer ${
                 isFlagged
                   ? 'bg-warning-bg border-warning-border text-warning font-medium'
                   : 'bg-surface-subtle border-border text-muted hover:text-primary'
@@ -1047,7 +1068,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                   }`}
                 >
                   <div
-                    className={`w-6 h-6 rounded-md flex items-center justify-center font-bold text-xs shrink-0 ${
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                       isSelected ? 'bg-accent text-accent-contrast' : 'bg-surface-subtle border border-border text-secondary'
                     }`}
                   >
@@ -1221,7 +1242,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                         </span>
                       )
                     ) : (
-                      <span className="text-muted bg-surface-subtle border border-border px-2 py-0.5 rounded text-xs font-medium flex items-center gap-1">
+                      <span className="text-muted bg-surface-subtle border border-border px-2 py-0.5 rounded-lg text-xs font-medium flex items-center gap-1">
                         <HelpCircle className="w-3.5 h-3.5" /> Em Branco (Não respondida)
                       </span>
                     )}
@@ -1255,7 +1276,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                   <div className="pt-1">
                     <button
                       onClick={() => setRevealedUnanswered(prev => ({ ...prev, [seqId]: true }))}
-                      className="flex items-center gap-1.5 text-xs text-accent hover:opacity-90 font-medium py-1 px-2.5 rounded-md bg-accent-subtle border border-accent/30 transition-colors cursor-pointer"
+                      className="flex items-center gap-1.5 text-xs text-accent hover:opacity-90 font-medium py-1 px-2.5 rounded-lg bg-accent-subtle border border-accent/30 transition-colors cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       <span>Ver Gabarito e Comentário desta questão</span>

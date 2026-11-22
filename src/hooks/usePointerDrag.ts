@@ -130,10 +130,10 @@ export function useTrackSnapDrag({
     }
   }, [externalProgress, activeIndex, itemCount, syncGeometry]);
 
-  // ResizeObserver para manter ancoragem perfeita durante redimensionamento
+  // ResizeObserver no container e nos botões filhos para manter ancoragem exata mesmo quando classes internas mudam
   useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
     const container = containerRef?.current;
-    if (!container) return;
 
     const observer = new ResizeObserver(() => {
       if (!isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
@@ -141,9 +141,30 @@ export function useTrackSnapDrag({
       }
     });
 
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [containerRef, activeIndex, syncGeometry, externalProgress]);
+    if (container) {
+      observer.observe(container);
+    }
+    for (let i = 0; i < itemCount; i++) {
+      const btn = getItemElementRef.current(i);
+      if (btn) {
+        observer.observe(btn);
+      }
+    }
+
+    let cancelled = false;
+    if (typeof document !== 'undefined' && (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready) {
+      (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts!.ready!.then(() => {
+        if (!cancelled && !isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
+          syncGeometry(activeIndex);
+        }
+      }).catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [containerRef, activeIndex, itemCount, syncGeometry, externalProgress]);
 
   // Window resize fallback
   useEffect(() => {

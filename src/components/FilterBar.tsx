@@ -1,6 +1,7 @@
 import React from 'react';
 import { Search, Filter, RotateCcw, Tag, Calendar, Building2, CheckCircle2, XCircle, Bookmark, Clock, Sparkles } from 'lucide-react';
 import { FilterState } from '../types/question';
+import { useTipsPreference } from './DisableTipsModal';
 
 interface FilterBarProps {
   filters: FilterState;
@@ -34,6 +35,8 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   totalFiltered,
   totalAll,
 }) => {
+  const { showTips } = useTipsPreference();
+
   const handleReset = () => {
     onChangeFilters({
       subject: 'all',
@@ -54,7 +57,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     filters.searchQuery.trim().length > 0;
 
   return (
-    <div className="theme-card rounded-3xl p-5 shadow-sm space-y-4">
+    <div className="theme-card rounded-2xl p-5 shadow-sm space-y-4">
       {/* Top Search and Status Filter Row */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
         {/* Search Bar */}
@@ -65,7 +68,12 @@ export const FilterBar: React.FC<FilterBarProps> = ({
             type="text"
             value={filters.searchQuery}
             onChange={(e) => onChangeFilters({ ...filters, searchQuery: e.target.value })}
-            placeholder="Buscar por termo, lei, assertiva ou código (ex: 'Q3950352', 'crase', 'art. 37')..."
+            aria-label="Buscar questões por termo ou código"
+            placeholder={
+              showTips
+                ? "Buscar por termo, lei, assertiva ou código (ex: 'Q3950352', 'crase', 'art. 37')..."
+                : ""
+            }
             className="w-full pl-11 pr-4 py-2.5 theme-input rounded-2xl text-sm font-semibold"
           />
           {filters.searchQuery && (

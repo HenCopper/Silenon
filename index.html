@@ -71,9 +71,73 @@
         } catch (e) {}
       })();
 
+      window.__preloaderStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      window.__logoBounceFinished = false;
+      window.__preloaderDismissed = false;
+
       window.__signalReady = function(onComplete) {
-        if (onComplete) {
-          onComplete();
+        if (window.__preloaderDismissed) {
+          if (onComplete) onComplete();
+          return;
+        }
+        window.__preloaderDismissed = true;
+
+        var preloader = document.getElementById('app-preloader');
+        if (!preloader) {
+          if (onComplete) onComplete();
+          return;
+        }
+
+        // 1. Revela o app imediatamente atrás do logo: desvanece apenas fundo, pontinhos e micro-dica em 100ms
+        preloader.setAttribute('data-app-ready', 'true');
+        preloader.style.setProperty('pointer-events', 'none', 'important');
+        preloader.style.setProperty('background-color', 'transparent', 'important');
+
+        var fadeTargets = preloader.querySelectorAll('#preloader-backdrop, #preloader-tip, .preloader-dots');
+        for (var i = 0; i < fadeTargets.length; i++) {
+          var el = fadeTargets[i];
+          el.style.setProperty('transition', 'opacity 100ms ease', 'important');
+          el.style.setProperty('opacity', '0', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
+        }
+
+        // 2. Mantém somente o SVG do logo centralizado até a animação de lançamento/quique (1200ms) terminar por completo
+        var logoEl = document.getElementById('preloader-logo');
+        var finishLogoAndRemove = function() {
+          if (!preloader.parentNode) {
+            if (onComplete) onComplete();
+            return;
+          }
+          if (logoEl) {
+            logoEl.style.setProperty('transition', 'opacity 220ms ease', 'important');
+            logoEl.style.setProperty('opacity', '0', 'important');
+          }
+          setTimeout(function() {
+            if (preloader.parentNode) {
+              preloader.parentNode.removeChild(preloader);
+            }
+            if (onComplete) onComplete();
+          }, 230);
+        };
+
+        var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        var elapsed = Math.max(0, now - (window.__preloaderStart || 0));
+        var totalAnimMs = 1220; // 180ms delay + 1020ms duration of si-emerge-i-dot + 20ms buffer
+
+        if (window.__logoBounceFinished || elapsed >= totalAnimMs) {
+          finishLogoAndRemove();
+        } else {
+          var doneCalled = false;
+          var triggerOnce = function() {
+            if (doneCalled) return;
+            doneCalled = true;
+            finishLogoAndRemove();
+          };
+          var dotPiece = preloader.querySelector('.si-slit-i-dot');
+          if (dotPiece) {
+            dotPiece.addEventListener('animationend', triggerOnce, { once: true });
+          }
+          setTimeout(triggerOnce, Math.max(100, totalAnimMs - elapsed));
         }
       };
     </script>
@@ -93,19 +157,17 @@
         color: var(--theme-text-primary, #ff7733);
         overflow-x: hidden;
       }
-      html:has(#app-preloader),
-      body:has(#app-preloader) {
+      html:has(#app-preloader:not([data-app-ready="true"])),
+      body:has(#app-preloader:not([data-app-ready="true"])) {
         overflow: hidden !important;
         height: 100% !important;
       }
       #app-preloader {
-        opacity: 1 !important;
-        background-color: var(--theme-bg, var(--theme-app-bg, #100300)) !important;
+        opacity: 1;
       }
       #app-preloader,
       #app-preloader * {
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        transition: none !important;
       }
       html[data-theme="night"] #app-preloader img,
       html[data-theme="amber"] #app-preloader img,
@@ -128,62 +190,73 @@
       </filter>
     </svg>
 
-    <div id="root">
-      <!-- Lightweight, zero-flash pre-mount loading shell consuming inline theme variables -->
-      <div 
-        id="app-preloader" 
-        style="position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; margin: 0; padding: 24px; box-sizing: border-box; text-align: center; opacity: 1; background-color: var(--theme-bg, var(--theme-app-bg)); color: var(--theme-text-primary); z-index: 99999;"
-      >
+    <div id="root"></div>
 
-        <!-- Marca limpa centralizada com lançamento e quique exclusivo na abertura (#app-preloader) -->
-        <div style="position: relative; width: 88px; height: 88px; margin-bottom: 22px;">
-          <svg 
-            viewBox="0 0 512 512" 
-            width="88" 
-            height="88" 
-            style="width: 88px; height: 88px; display: block; border-radius: 20px; overflow: visible;"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <defs>
-              <clipPath id="silenon-slit-cut-preloader">
-                <rect x="-250" y="-250" width="1012" height="626" />
-              </clipPath>
-            </defs>
-            <rect class="silenon-mark-rect" width="512" height="512" rx="112" fill="var(--silenon-mark-bg, #080b12)" stroke="var(--theme-border-strong)" />
-            <g clip-path="url(#silenon-slit-cut-preloader)">
-              <path 
-                class="si-slit-piece si-slit-s-bottom"
-                d="M 124 292 L 328 244 V 376 H 124 V 328 H 276 V 304 L 124 340 Z" 
-                fill="var(--silenon-mark-fg, #ffffff)" 
-              />
-              <path 
-                class="si-slit-piece si-slit-i-stem"
-                d="M 368 235 L 420 223 V 376 H 368 Z" 
-                fill="var(--silenon-mark-fg, #ffffff)" 
-              />
-              <path 
-                class="si-slit-piece si-slit-s-top"
-                d="M 328 136 H 124 V 264 L 328 216 V 168 L 176 204 V 184 H 328 Z" 
-                fill="var(--silenon-mark-fg, #ffffff)" 
-              />
-              <path 
-                class="si-slit-piece si-slit-i-dot"
-                d="M 382 136 H 434 L 420 195 L 368 207 Z" 
-                fill="var(--silenon-mark-dot, #ff2b00)" 
-              />
-            </g>
-          </svg>
-        </div>
+    <!-- Lightweight, zero-flash pre-mount loading shell consuming inline theme variables -->
+    <div 
+      id="app-preloader" 
+      style="position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; margin: 0; padding: 24px; box-sizing: border-box; text-align: center; opacity: 1; background-color: transparent; color: var(--theme-text-primary); z-index: 99999;"
+    >
+      <div
+        id="preloader-backdrop"
+        style="position: absolute; inset: 0; background-color: var(--theme-bg, var(--theme-app-bg)); opacity: 1; z-index: 0;"
+      ></div>
 
-        <!-- Micro-dica discreta lida diretamente do localStorage (ou curada padrão) -->
-        <p
-          id="preloader-tip"
-          style="font-size: 13px; line-height: 1.5; font-weight: 400; opacity: 0.72; max-width: 340px; margin: 0 auto; text-align: center;"
-        >Quando a escala de uma maquete dobra, comprimentos dobram (×2), áreas quadruplicam (×2²) e volumes multiplicam por oito (×2³), porque cada dimensão cresce junto.</p>
+      <!-- Marca limpa centralizada com lançamento e quique exclusivo na abertura (#app-preloader) -->
+      <div id="preloader-logo" style="position: relative; z-index: 1; width: 88px; height: 88px; margin-bottom: 22px; pointer-events: none;">
+        <svg 
+          viewBox="0 0 512 512" 
+          width="88" 
+          height="88" 
+          style="width: 88px; height: 88px; display: block; border-radius: 20px; overflow: visible;"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <defs>
+            <clipPath id="silenon-slit-cut-preloader">
+              <rect x="-250" y="-250" width="1012" height="626" />
+            </clipPath>
+          </defs>
+          <rect class="silenon-mark-rect" width="512" height="512" rx="112" fill="var(--silenon-mark-bg, #080b12)" stroke="var(--theme-border-strong)" />
+          <g clip-path="url(#silenon-slit-cut-preloader)">
+            <path 
+              class="si-slit-piece si-slit-s-bottom"
+              d="M 124 292 L 328 244 V 376 H 124 V 328 H 276 V 304 L 124 340 Z" 
+              fill="var(--silenon-mark-fg, #ffffff)" 
+            />
+            <path 
+              class="si-slit-piece si-slit-i-stem"
+              d="M 368 235 L 420 223 V 376 H 368 Z" 
+              fill="var(--silenon-mark-fg, #ffffff)" 
+            />
+            <path 
+              class="si-slit-piece si-slit-s-top"
+              d="M 328 136 H 124 V 264 L 328 216 V 168 L 176 204 V 184 H 328 Z" 
+              fill="var(--silenon-mark-fg, #ffffff)" 
+            />
+            <path 
+              class="si-slit-piece si-slit-i-dot"
+              d="M 382 136 H 434 L 420 195 L 368 207 Z" 
+              fill="var(--silenon-mark-dot, #ff2b00)" 
+            />
+          </g>
+        </svg>
+      </div>
+
+      <!-- Micro-dica discreta lida diretamente do localStorage (ou curada padrão) -->
+      <p
+        id="preloader-tip"
+        style="position: relative; z-index: 1; font-size: 13px; line-height: 1.5; font-weight: 400; opacity: 0.72; max-width: 340px; margin: 0 auto; text-align: center;"
+      >Quando a escala de uma maquete dobra, comprimentos dobram (×2), áreas quadruplicam (×2²) e volumes multiplicam por oito (×2³), porque cada dimensão cresce junto.</p>
 
         <script>
           (function() {
             try {
+              var dotEl = document.querySelector('#app-preloader .si-slit-i-dot');
+              if (dotEl) {
+                dotEl.addEventListener('animationend', function() {
+                  window.__logoBounceFinished = true;
+                }, { once: true });
+              }
               var tipEl = document.getElementById('preloader-tip');
               if (!tipEl) return;
               var raw = localStorage.getItem('silenon_next_loading_tip');
@@ -271,7 +344,6 @@
             100% { transform: translateY(0px) rotate(0deg); }
           }
         </style>
-      </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

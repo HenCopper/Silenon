@@ -20,11 +20,19 @@ import { ThemeMode, StudyMode } from '../types/question';
 import { MemorizLogo } from './MemorizLogo';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { fetchWithTimeout } from '../lib/aiOrchestrator';
+import { applyThemeToDOM } from '../hooks/useTheme';
+import { APP_BUILD_ID, APP_VERSION } from '../lib/versionManager';
 import {
   LAST_ACTIVE_MODE_STORAGE_KEY,
   parseSavedStudyMode,
   saveLastActiveStudyMode,
 } from '../hooks/useStudyCarousel';
+
+interface SupportPortalPageProps {
+  onBack?: (returnMode: StudyMode) => void;
+  theme?: ThemeMode;
+  onThemeChange?: (nextTheme: ThemeMode) => void;
+}
 
 export const OFFICIAL_INSTAGRAM_URL =
   (import.meta as any).env?.VITE_OFFICIAL_INSTAGRAM_URL || 'https://www.instagram.com/silenon.app/';
@@ -67,15 +75,7 @@ function readSavedTheme(): ThemeMode {
 }
 
 function applyAndSaveTheme(nextTheme: ThemeMode) {
-  if (typeof document === 'undefined') return;
-  const htmlEl = document.documentElement;
-  htmlEl.setAttribute('data-theme', nextTheme);
-  if (nextTheme === 'dark') {
-    htmlEl.classList.add('dark');
-  } else {
-    htmlEl.classList.remove('dark');
-  }
-
+  applyThemeToDOM(nextTheme);
   try {
     const raw = localStorage.getItem('memoriz_prefs_v1');
     let prefsObj: Record<string, any> = {};
@@ -89,8 +89,13 @@ function applyAndSaveTheme(nextTheme: ThemeMode) {
   }
 }
 
-export const SupportPortalPage: React.FC = () => {
-  const [theme, setTheme] = useState<ThemeMode>(() => readSavedTheme());
+export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
+  onBack,
+  theme: controlledTheme,
+  onThemeChange,
+}) => {
+  const [internalTheme, setInternalTheme] = useState<ThemeMode>(() => controlledTheme ?? readSavedTheme());
+  const theme = controlledTheme ?? internalTheme;
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
   const [activeAction, setActiveAction] = useState<ReportActionType>(null);
   const [returnMode] = useState<StudyMode>(() => {
@@ -118,10 +123,22 @@ export const SupportPortalPage: React.FC = () => {
 
   const returnHref = `/?mode=${encodeURIComponent(returnMode)}`;
 
+  const handleSelectTheme = (nextTheme: ThemeMode) => {
+    setInternalTheme(nextTheme);
+    applyAndSaveTheme(nextTheme);
+    onThemeChange?.(nextTheme);
+    setIsThemeMenuOpen(false);
+  };
+
   const handleBackToApp = (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
     saveLastActiveStudyMode(returnMode);
-    window.location.href = returnHref;
+    if (onBack) {
+      onBack(returnMode);
+      return;
+    }
+    window.history.pushState({}, '', returnHref);
+    window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
   // Form states
@@ -137,10 +154,6 @@ export const SupportPortalPage: React.FC = () => {
 
   useEffect(() => {
     applyAndSaveTheme(theme);
-    const preloader = document.getElementById('app-preloader');
-    if (preloader) {
-      preloader.remove();
-    }
   }, [theme]);
 
   useEffect(() => {
@@ -244,7 +257,7 @@ export const SupportPortalPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-[100vh] min-h-[100dvh] w-full bg-canvas theme-bg-canvas text-primary theme-text-primary flex flex-col p-4 sm:p-6 relative select-none">
+    <div className="fixed inset-0 h-[100dvh] w-full overflow-y-auto overflow-x-hidden bg-canvas theme-bg-canvas text-primary theme-text-primary flex flex-col p-4 sm:p-6 select-none">
       {/* Top Bar with Brand, Voltar ao Silenon & Top-Right Gear Theme Switcher */}
       <header className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl mx-auto flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5">
@@ -289,10 +302,7 @@ export const SupportPortalPage: React.FC = () => {
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => {
-                        setTheme(opt.id);
-                        setIsThemeMenuOpen(false);
-                      }}
+                      onClick={() => handleSelectTheme(opt.id)}
                       className={`w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-accent text-accent-contrast font-semibold'
@@ -547,6 +557,23 @@ export const SupportPortalPage: React.FC = () => {
               )}
             </form>
           )}
+          </div>
+          {/* Technical Build Info */}
+          <div className="mt-4 p-3.5 rounded-xl border border-border bg-surface flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] font-medium text-muted theme-text-muted">
+                Assinatura de Build:
+              </span>
+              <span
+                className="font-mono font-semibold text-primary theme-text-primary truncate"
+                title={APP_BUILD_ID}
+              >
+                {APP_BUILD_ID}
+              </span>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border shrink-0">
+              v{APP_VERSION}
+            </span>
           </div>
         </main>
       </div>

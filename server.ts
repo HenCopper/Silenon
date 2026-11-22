@@ -6,7 +6,6 @@ import { createServer as createViteServer } from 'vite';
 import {
   GoogleGenAI,
   GenerateContentResponse,
-  Modality,
   ThinkingLevel,
 } from '@google/genai';
 
@@ -79,15 +78,9 @@ function normalizeGeminiModelName(requestedModel?: string): string {
   return raw;
 }
 
-const PER_ATTEMPT_SDK_TIMEOUT_MS = 28000;
+const PER_ATTEMPT_SDK_TIMEOUT_MS = 25000;
 
 function getUpstreamModelCandidates(resolvedModel: string): string[] {
-  if (resolvedModel === 'gemini-4-hydrogen') {
-    return ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
-  }
-  if (resolvedModel === 'gemini-3.8-flash') {
-    return ['gemini-3.8-flash', 'gemini-3.6-flash'];
-  }
   return [resolvedModel];
 }
 
@@ -216,193 +209,6 @@ function buildGeminiContentsAndSystemInstruction(
     contents,
     systemInstruction: baseSystemInstruction || undefined,
   };
-}
-
-function pcm16MonoToWavBuffer(pcmBuffer: Buffer, sampleRate: number = 24000): Buffer {
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = pcmBuffer.length;
-  const header = Buffer.alloc(44);
-
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + dataSize, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16); // Subchunk1Size (PCM)
-  header.writeUInt16LE(1, 20); // AudioFormat (1 = PCM)
-  header.writeUInt16LE(numChannels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(dataSize, 40);
-
-  return Buffer.concat([header, pcmBuffer]);
-}
-
-interface TtsSynthesisAttempt {
-  model: string;
-  status: number;
-  error?: string;
-  durationMs: number;
-}
-
-function hasRiffWavHeader(buf: Buffer): boolean {
-  return (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WAVE'
-  );
-}
-
-async function synthesizeSpeechWithGeminiTts(
-  ai: GoogleGenAI,
-  textToSpeak: string
-): Promise<{
-  audioBase64: string;
-  mimeType: string;
-  modelUsed: string;
-  upstreamModelUsed: string;
-  attempts: TtsSynthesisAttempt[];
-}> {
-  const cleanText = String(textToSpeak || '').trim();
-  if (!cleanText) {
-    const emptyTextErr: any = new Error('Texto vazio para síntese de voz.');
-    emptyTextErr.status = 400;
-    emptyTextErr.attempts = [];
-    throw emptyTextErr;
-  }
-
-  const ttsCandidates = [
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-flash-native-audio-preview-12-2025',
-    'gemini-3.8-flash-lite-tts',
-  ];
-  const attempts: TtsSynthesisAttempt[] = [];
-  let lastStatus = 502;
-
-  for (const candidateModel of ttsCandidates) {
-    const attemptStart = Date.now();
-    try {
-      const response = await callWithAttemptTimeout(
-        ai.models.generateContent({
-          model: candidateModel,
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: cleanText }],
-            },
-          ],
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: 'Zephyr',
-                },
-              },
-            },
-          },
-        }),
-        20000
-      );
-
-      const parts = response.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find(
-        (p: any) => typeof p?.inlineData?.data === 'string' && p.inlineData.data.trim().length > 0
-      );
-
-      if (!audioPart?.inlineData?.data) {
-        const blockReason = (response as any)?.promptFeedback?.blockReason;
-        const finishReason = response.candidates?.[0]?.finishReason;
-        throw new Error(
-          `Nenhum áudio inlineData retornado por ${candidateModel} (finishReason=${finishReason || 'N/A'}, blockReason=${blockReason || 'N/A'}).`
-        );
-      }
-
-      const rawBase64 = String(audioPart.inlineData.data).trim();
-      const rawMime = String(audioPart.inlineData.mimeType || '').trim();
-      const lowerMime = rawMime.toLowerCase();
-      const rawBuffer = Buffer.from(rawBase64, 'base64');
-
-      if (rawBuffer.length === 0) {
-        throw new Error(`Buffer de áudio vazio retornado por ${candidateModel}.`);
-      }
-
-      let finalBase64 = rawBase64;
-      let finalMimeType = 'audio/wav';
-
-      if (hasRiffWavHeader(rawBuffer)) {
-        finalBase64 = rawBase64;
-        finalMimeType = 'audio/wav';
-      } else if (
-        lowerMime.includes('mp3') ||
-        lowerMime.includes('mpeg') ||
-        lowerMime.includes('ogg') ||
-        lowerMime.includes('webm') ||
-        lowerMime.includes('aac') ||
-        lowerMime.includes('mp4')
-      ) {
-        finalBase64 = rawBase64;
-        finalMimeType = rawMime;
-      } else {
-        const rateMatch = rawMime.match(/rate=(\d+)/i);
-        const parsedRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        const sampleRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 24000;
-        const wavBuffer = pcm16MonoToWavBuffer(rawBuffer, sampleRate);
-        finalBase64 = wavBuffer.toString('base64');
-        finalMimeType = 'audio/wav';
-      }
-
-      if (!finalBase64) {
-        throw new Error(`Falha ao codificar áudio WAV final em ${candidateModel}.`);
-      }
-
-      attempts.push({
-        model: candidateModel,
-        status: 200,
-        durationMs: Date.now() - attemptStart,
-      });
-
-      return {
-        audioBase64: finalBase64,
-        mimeType: finalMimeType,
-        modelUsed: candidateModel,
-        upstreamModelUsed: candidateModel,
-        attempts,
-      };
-    } catch (err: any) {
-      const errStatus =
-        typeof err?.status === 'number' && err.status >= 400 && err.status < 600
-          ? err.status
-          : 502;
-      lastStatus = errStatus;
-      const errMsg = err?.message || String(err);
-      attempts.push({
-        model: candidateModel,
-        status: errStatus,
-        error: errMsg,
-        durationMs: Date.now() - attemptStart,
-      });
-
-      if (errStatus === 401 || errStatus === 403) {
-        break;
-      }
-    }
-  }
-
-  const combinedErrors = attempts
-    .map((a) => `${a.model}: ${a.error || 'falha desconhecida'} (${a.durationMs}ms)`)
-    .join(' | ');
-  const finalErr: any = new Error(
-    `Falha na síntese de voz TTS em todos os candidatos: ${combinedErrors}`
-  );
-  finalErr.status = lastStatus;
-  finalErr.attempts = attempts;
-  throw finalErr;
 }
 
 async function startServer() {
@@ -638,9 +444,12 @@ async function startServer() {
               break;
             }
 
-            // On 503/502/504/429/500/timeout/thinking error, do NOT abort on the first attempt:
-            // advance to next thinkingLevel or next candidateModel
-            continue;
+            // Only retry without thinkingConfig on the same model if the error was an invalid thinking argument (400).
+            // On timeout, 429, 502, 503, 504, break immediately so the cascade advances to the next model.
+            if (currentThinking && isThinkingRejectedError(attemptErr)) {
+              continue;
+            }
+            break;
           }
         }
 
@@ -775,103 +584,47 @@ async function startServer() {
     }
   });
 
-  // Server-side Gemini Native Audio Dialog endpoint for Quat (Transcription & Voice Dialog)
-  app.post('/api/gemini/audio-dialog', async (req, res) => {
+  // Ephemeral Auth Token endpoint for Gemini Live API WebSocket sessions
+  app.post('/api/gemini/live-token', async (req, res) => {
     const clientApiKey = extractClientByokKey(req);
-    if (!clientApiKey) {
+    const effectiveKey = clientApiKey || String(process.env.GEMINI_API_KEY || '').trim();
+    if (!effectiveKey) {
       res.status(401).json({
-        error: 'Chave Gemini (BYOK) ausente.',
+        error: 'Chave Gemini (BYOK) ausente para gerar token efêmero da Live API.',
       });
       return;
     }
 
-    const { action, audioBase64, mimeType, textToSpeak } = req.body || {};
-    const ai = createByokGenAIClient(clientApiKey);
-
     try {
-      if (action === 'transcribe' && audioBase64) {
-        const transcribeCandidates = ['gemini-3.5-transcribe', 'gemini-2.5-flash', 'gemini-flash-latest'];
-        let lastErr: any = null;
-        for (const m of transcribeCandidates) {
-          try {
-            const response = await ai.models.generateContent({
-              model: m,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType: mimeType || 'audio/webm',
-                        data: audioBase64,
-                      },
-                    },
-                    {
-                      text: 'Transcreva exatamente em português o que o estudante falou, sem adicionar comentários.',
-                    },
-                  ],
-                },
-              ],
-            });
-            const transcript = (response.text || '').trim();
-            res.status(200).json({
-              transcript,
-              modelUsed: 'gemini-2.0-flash-native-audio-dialog',
-              upstreamModelUsed: m,
-            });
-            return;
-          } catch (e: any) {
-            lastErr = e;
-          }
-        }
-        throw lastErr || new Error('Falha na transcrição via Gemini Native Audio Dialog.');
-      }
-
-      if (action === 'speak' && textToSpeak) {
-        const textLen = String(textToSpeak).length;
-        console.log(`[audio-dialog:speak] Recebido textToSpeak (${textLen} chars)`);
-        const ttsAudio = await synthesizeSpeechWithGeminiTts(ai, String(textToSpeak));
-        if (!ttsAudio?.audioBase64 || !String(ttsAudio.audioBase64).trim()) {
-          const emptyErr: any = new Error(
-            'Gemini TTS retornou audioBase64 vazio após a síntese.'
-          );
-          emptyErr.status = 502;
-          emptyErr.attempts = ttsAudio?.attempts || [];
-          throw emptyErr;
-        }
-        const audioKb = Math.max(1, Math.round((ttsAudio.audioBase64.length * 3) / 4 / 1024));
-        console.log(
-          `[audio-dialog:speak] Sucesso model=${ttsAudio.upstreamModelUsed} mime=${ttsAudio.mimeType} audio=${audioKb}KB`
-        );
-        res.status(200).json({
-          audioBase64: ttsAudio.audioBase64,
-          mimeType: ttsAudio.mimeType,
-          spokenText: String(textToSpeak),
-          modelUsed: ttsAudio.modelUsed,
-          upstreamModelUsed: ttsAudio.upstreamModelUsed,
-          attempts: ttsAudio.attempts,
-          debugMeta: {
-            attempts: ttsAudio.attempts,
+      const ai = new GoogleGenAI({
+        apiKey: effectiveKey,
+        httpOptions: {
+          apiVersion: 'v1alpha',
+          headers: {
+            'User-Agent': 'aistudio-build',
           },
+        },
+      });
+      const authToken = await ai.authTokens.create({
+        config: {
+          uses: 1,
+          httpOptions: { apiVersion: 'v1alpha' },
+        },
+      });
+      if (!authToken?.name) {
+        res.status(502).json({
+          error: 'Gemini AuthTokens retornou token vazio.',
         });
         return;
       }
-
-      res.status(400).json({ error: 'Ação inválida em /api/gemini/audio-dialog.' });
+      res.status(200).json({
+        token: authToken.name,
+        hasClientByokKey: Boolean(clientApiKey),
+      });
     } catch (err: any) {
       const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 502;
-      const attempts = Array.isArray(err?.attempts) ? err.attempts : [];
-      if (action === 'speak') {
-        console.error(
-          `[audio-dialog:speak] Erro HTTP ${status}: ${err?.message || 'Erro desconhecido'}`
-        );
-      }
       res.status(status).json({
-        error: err?.message || 'Erro no Gemini Native Audio Dialog.',
-        attempts,
-        debugMeta: {
-          attempts,
-        },
+        error: err?.message || 'Erro ao gerar token efêmero para Gemini Live API.',
       });
     }
   });
@@ -886,40 +639,254 @@ async function startServer() {
       return;
     }
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    const { model, messages, attachments, jsonMode, thinkingLevel } = req.body || {};
+    const resolvedModel = normalizeGeminiModelName(model);
+    const { contents, systemInstruction } = buildGeminiContentsAndSystemInstruction(
+      messages,
+      attachments
+    );
+    const thinkingEnum = resolveThinkingLevelEnum(thinkingLevel);
+    const isGemmaModel = resolvedModel.toLowerCase().startsWith('gemma-');
+    const thinkingSequence: Array<ThinkingLevel | undefined> =
+      isGemmaModel
+        ? [undefined]
+        : thinkingEnum
+        ? [thinkingEnum, undefined]
+        : [undefined];
+
+    const attempts: GeminiAttemptLog[] = [];
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    // Immediate real SSE event upon HTTP 200 stream establishment so client enters "Pensando (model)..."
+    res.write(
+      `data: ${JSON.stringify({
+        phase: 'thinking',
+        thought: true,
+        modelUsed: resolvedModel,
+        upstreamModelUsed: resolvedModel,
+      })}\n\n`
+    );
 
     try {
-      const { model, messages, attachments, jsonMode } = req.body || {};
-      const resolvedModel = normalizeGeminiModelName(model);
-      const { contents, systemInstruction } = buildGeminiContentsAndSystemInstruction(
-        messages,
-        attachments
-      );
-
       const ai = createByokGenAIClient(clientApiKey);
-      const streamResponse = await ai.models.generateContentStream({
-        model: resolvedModel,
-        contents,
-        config: {
-          ...(systemInstruction ? { systemInstruction } : {}),
-          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-        },
-      });
+      const baseConfig: Record<string, any> = {
+        ...(systemInstruction ? { systemInstruction } : {}),
+        ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+      };
+      delete baseConfig.maxOutputTokens;
 
-      for await (const chunk of streamResponse) {
-        const c = chunk as GenerateContentResponse;
-        const textChunk = c.text || '';
-        if (textChunk) {
-          res.write(`data: ${JSON.stringify({ text: textChunk, modelUsed: resolvedModel })}\n\n`);
+      let streamResponse: AsyncGenerator<GenerateContentResponse, any, unknown> | null = null;
+      let chosenThinkingLabel = 'NONE';
+      let tAttemptStart = Date.now();
+      let lastOpenError: any = null;
+
+      for (const currentThinking of thinkingSequence) {
+        tAttemptStart = Date.now();
+        chosenThinkingLabel = currentThinking ? String(currentThinking) : 'NONE';
+        try {
+          const reqConfig: Record<string, any> = currentThinking
+            ? {
+                ...baseConfig,
+                thinkingConfig: { thinkingLevel: currentThinking },
+              }
+            : { ...baseConfig };
+          delete reqConfig.maxOutputTokens;
+
+          let attemptContents = contents;
+          if (isGemmaModel) {
+            delete reqConfig.responseMimeType;
+            if (reqConfig.systemInstruction) {
+              const sysText = String(reqConfig.systemInstruction);
+              delete reqConfig.systemInstruction;
+              const firstParts = Array.isArray(contents?.[0]?.parts) ? contents[0].parts : [];
+              attemptContents = [
+                {
+                  role: 'user',
+                  parts: [{ text: `${sysText}\n\n` }, ...firstParts],
+                },
+              ];
+            }
+          }
+
+          streamResponse = await callWithAttemptTimeout(
+            ai.models.generateContentStream({
+              model: resolvedModel,
+              contents: attemptContents,
+              config: reqConfig,
+            }),
+            PER_ATTEMPT_SDK_TIMEOUT_MS
+          );
+          break;
+        } catch (openErr: any) {
+          lastOpenError = openErr;
+          const errStatus = typeof openErr?.status === 'number' ? openErr.status : 500;
+          const rawErrMessage = openErr?.message || String(openErr);
+          attempts.push({
+            model: resolvedModel,
+            thinkingLevel: chosenThinkingLabel,
+            status: errStatus,
+            error: rawErrMessage,
+            durationMs: Date.now() - tAttemptStart,
+          });
+
+          if (currentThinking && isThinkingRejectedError(openErr)) {
+            continue;
+          }
+          break;
         }
       }
 
+      if (!streamResponse) {
+        const errStatus =
+          typeof lastOpenError?.status === 'number' &&
+          lastOpenError.status >= 400 &&
+          lastOpenError.status < 600
+            ? lastOpenError.status
+            : 502;
+        const rawErrMessage =
+          lastOpenError?.message || String(lastOpenError) || 'Erro ao iniciar stream do Gemini.';
+        res.write(
+          `data: ${JSON.stringify({
+            error: `HTTP ${errStatus} | Gemini [${resolvedModel}]: ${rawErrMessage}`,
+            rawError: rawErrMessage,
+            status: errStatus,
+            attempts,
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      let totalVisibleText = '';
+      let lastFinishReason = 'STOP';
+
+      for await (const chunk of streamResponse) {
+        const c = chunk as GenerateContentResponse;
+        const candReason = c.candidates?.[0]?.finishReason;
+        if (candReason) {
+          lastFinishReason = String(candReason);
+        }
+
+        const parts = (c.candidates?.[0]?.content?.parts || []) as any[];
+        let visibleChunkText = '';
+        let hasThoughtPart = false;
+
+        if (parts.length > 0) {
+          for (const p of parts) {
+            if (p?.thought) {
+              hasThoughtPart = true;
+            } else if (typeof p?.text === 'string' && p.text.length > 0) {
+              visibleChunkText += p.text;
+            }
+          }
+        } else {
+          try {
+            const direct = c.text || '';
+            if (direct) {
+              visibleChunkText = direct;
+            }
+          } catch {
+            // Ignore getter error when chunk has no text part
+          }
+        }
+
+        if (hasThoughtPart && !visibleChunkText) {
+          res.write(
+            `data: ${JSON.stringify({
+              thought: true,
+              phase: 'thinking',
+              modelUsed: resolvedModel,
+              upstreamModelUsed: resolvedModel,
+            })}\n\n`
+          );
+        }
+
+        if (visibleChunkText) {
+          totalVisibleText += visibleChunkText;
+          res.write(
+            `data: ${JSON.stringify({
+              text: visibleChunkText,
+              phase: 'responding',
+              modelUsed: resolvedModel,
+              upstreamModelUsed: resolvedModel,
+            })}\n\n`
+          );
+        }
+      }
+
+      if (!totalVisibleText.trim()) {
+        attempts.push({
+          model: resolvedModel,
+          thinkingLevel: chosenThinkingLabel,
+          status: 204,
+          finishReason: lastFinishReason,
+          error: `HTTP 204 | finishReason=${lastFinishReason} (thinkingLevel=${chosenThinkingLabel})`,
+          durationMs: Date.now() - tAttemptStart,
+        });
+        res.write(
+          `data: ${JSON.stringify({
+            error: `HTTP 204 | Gemini [${resolvedModel}] encerrou stream sem texto visível (finishReason=${lastFinishReason}).`,
+            rawError: `HTTP 204 | finishReason=${lastFinishReason}`,
+            status: 502,
+            attempts,
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      attempts.push({
+        model: resolvedModel,
+        thinkingLevel: chosenThinkingLabel,
+        status: 200,
+        finishReason: lastFinishReason,
+        durationMs: Date.now() - tAttemptStart,
+      });
+
+      res.write(
+        `data: ${JSON.stringify({
+          done: true,
+          modelUsed: resolvedModel,
+          upstreamModelUsed: resolvedModel,
+          attempts,
+        })}\n\n`
+      );
       res.write('data: [DONE]\n\n');
       res.end();
     } catch (err: any) {
-      res.write(`data: ${JSON.stringify({ error: err?.message || 'Erro no stream do Gemini.' })}\n\n`);
+      const errStatus =
+        typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+          ? err.status
+          : 502;
+      const rawMessage = err?.message || String(err) || 'Erro no stream do Gemini.';
+      if (attempts.length === 0) {
+        attempts.push({
+          model: resolvedModel,
+          thinkingLevel: thinkingEnum ? String(thinkingEnum) : 'NONE',
+          status: errStatus,
+          error: rawMessage,
+          durationMs: 0,
+        });
+      }
+      res.write(
+        `data: ${JSON.stringify({
+          error: `HTTP ${errStatus} | Gemini [${resolvedModel}]: ${rawMessage}`,
+          rawError: rawMessage,
+          status: errStatus,
+          attempts,
+        })}\n\n`
+      );
+      res.write('data: [DONE]\n\n');
       res.end();
     }
   });

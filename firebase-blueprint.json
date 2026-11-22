@@ -142,6 +142,169 @@
         }
       },
       "required": ["kind", "category", "questionCode", "message", "debugDump", "createdAt", "userAgent"]
+    },
+    "TelemetrySession": {
+      "title": "TelemetrySession",
+      "description": "Active or recent client study session heartbeat for real-time admin monitoring",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Unique browser tab session identifier",
+          "maxLength": 128
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Persistent anonymous browser visitor identifier",
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID or anon",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "Authenticated Google email if signed in",
+          "maxLength": 150
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name or local fallback label",
+          "maxLength": 100
+        },
+        "provider": {
+          "type": "string",
+          "description": "Session authentication provider",
+          "enum": ["google", "local"]
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Whether session tab is active"
+        },
+        "startedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when session started"
+        },
+        "lastSeenAt": {
+          "type": "number",
+          "description": "Epoch milliseconds of last heartbeat"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "YYYY-MM-DD local date key",
+          "maxLength": 10
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "Truncated browser user agent",
+          "maxLength": 300
+        },
+        "path": {
+          "type": "string",
+          "description": "Current pathname",
+          "maxLength": 120
+        }
+      },
+      "required": ["sessionId", "visitorId", "uid", "email", "displayName", "provider", "online", "startedAt", "lastSeenAt", "dateKey", "userAgent", "path"]
+    },
+    "TelemetryDaily": {
+      "title": "TelemetryDaily",
+      "description": "Daily aggregate telemetry counters",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "description": "YYYY-MM-DD date key",
+          "maxLength": 10
+        },
+        "appOpens": {
+          "type": "number",
+          "description": "Total app open events today"
+        },
+        "googleLogins": {
+          "type": "number",
+          "description": "Total Google login events today"
+        },
+        "questionsAnswered": {
+          "type": "number",
+          "description": "Total answered questions today"
+        },
+        "simuladosCompleted": {
+          "type": "number",
+          "description": "Total simulados completed today"
+        },
+        "quatUses": {
+          "type": "number",
+          "description": "Total Quat voice/socratic interactions today"
+        },
+        "striveUses": {
+          "type": "number",
+          "description": "Total Strive assistant prompts today"
+        },
+        "lastEventAt": {
+          "type": "number",
+          "description": "Epoch milliseconds of last recorded event"
+        }
+      },
+      "required": ["dateKey", "lastEventAt"]
+    },
+    "TelemetryEvent": {
+      "title": "TelemetryEvent",
+      "description": "Append-only live telemetry usage event",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "description": "Unique event document ID",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "description": "Telemetry event category",
+          "enum": ["app_open", "google_login", "question_answered", "simulado_completed", "quat_used", "strive_used"]
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session identifier",
+          "maxLength": 128
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Visitor identifier",
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID or anon",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "Email if signed in",
+          "maxLength": 150
+        },
+        "provider": {
+          "type": "string",
+          "description": "Provider status",
+          "enum": ["google", "local"]
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short context description",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch milliseconds timestamp"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "YYYY-MM-DD local date key",
+          "maxLength": 10
+        }
+      },
+      "required": ["eventId", "type", "sessionId", "visitorId", "uid", "email", "provider", "detail", "createdAt", "dateKey"]
     }
   },
   "firestore": {
@@ -156,6 +319,18 @@
     "/reports/{reportId}": {
       "schema": "ReportEntry",
       "description": "Submitted feedback and bug reports from /report"
+    },
+    "/telemetry_sessions/{sessionId}": {
+      "schema": "TelemetrySession",
+      "description": "Live study session presence docs (admin-only reads)"
+    },
+    "/telemetry_daily/{dateKey}": {
+      "schema": "TelemetryDaily",
+      "description": "Daily usage aggregates (admin-only reads)"
+    },
+    "/telemetry_events/{eventId}": {
+      "schema": "TelemetryEvent",
+      "description": "Live usage event stream (admin-only reads)"
     }
   }
 }

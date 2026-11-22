@@ -23,6 +23,7 @@ import { checkStorageMetrics, requestPersistentStorage, StorageMetricsInfo } fro
 import { ConfirmModal } from './ConfirmModal';
 import { HorizontalTabCarousel, HorizontalTabItem } from './ui/HorizontalTabCarousel';
 import { hasAnyAIKey } from '../lib/aiOrchestrator';
+import { trackTelemetryEvent } from '../lib/telemetry';
 import { 
   auth,
   signInWithGoogleReal,
@@ -230,6 +231,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
       // Save active Google account first so subsequent writes target user.uid's scoped keys
       const saved = LocalStorageManager.saveUserAccount(updated);
+      void trackTelemetryEvent('google_login', 'Login Google concluído', {
+        uid: user.uid,
+        email: user.email || '',
+        displayName: saved.name,
+        provider: 'google',
+      });
 
       // If cloud progress exists (e.g. from previous device), restore stats & study progress
       if (cloudData) {
@@ -453,7 +460,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-canvas/80 backdrop-blur-xs">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-canvas/80 backdrop-blur-xs">
       <div 
         className="w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-2xl border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
       >
@@ -517,7 +524,9 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             persistSuccessMsg,
           ]}
           className="flex-1 min-h-0"
-          slideClassName="p-5"
+          tabBarClassName="px-3 sm:px-5 gap-3 sm:gap-6"
+          tabButtonClassName="text-[11px] sm:text-xs"
+          slideClassName="p-4 sm:p-5"
           ariaLabel="Seções da conta"
           tabs={[
             {
@@ -584,7 +593,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             <span className="text-xs font-bold text-primary theme-text-primary">
                               Conta Google Conectada
                             </span>
-                            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-success-bg text-success border border-success-border flex items-center gap-1">
+                            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-lg bg-success-bg text-success border border-success-border flex items-center gap-1">
                               <ShieldCheck className="w-3 h-3" />
                               <span>Sincronia Ativa</span>
                             </span>
@@ -642,7 +651,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       </div>
                     </div>
 
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-surface-subtle text-muted border border-border shrink-0">
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-lg bg-surface-subtle text-muted border border-border shrink-0">
                       Backup na Nuvem
                     </span>
                   </button>
@@ -672,7 +681,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             },
             {
               id: 'storage',
-              label: 'Armazenamento e Limites',
+              label: (
+                <>
+                  Armazenamento<span className="hidden sm:inline"> e Limites</span>
+                </>
+              ),
               icon: <HardDrive className="w-3.5 h-3.5 shrink-0" />,
               content: (
             <div className="space-y-4">

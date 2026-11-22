@@ -97,7 +97,7 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
   src,
   alt = 'Material visual da questão',
   source,
-  className = 'max-h-96 w-auto mx-auto rounded object-contain',
+  className = 'max-h-96 w-auto mx-auto rounded-lg object-contain',
   lazy = false,
 }) => {
   const filterId = useId().replace(/:/g, '');
@@ -574,8 +574,8 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
                   style={zoomedDimensions}
                   className={
                     isZoomed
-                      ? 'm-auto block rounded select-none shrink-0'
-                      : 'm-auto max-h-[72dvh] w-auto max-w-full object-contain rounded select-none'
+                      ? 'm-auto block rounded-lg select-none shrink-0'
+                      : 'm-auto max-h-[72dvh] w-auto max-w-full object-contain rounded-lg select-none'
                   }
                 />
               </div>

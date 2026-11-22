@@ -2,6 +2,7 @@ import type JSZip from 'jszip';
 import { Question, QuestionMedia, QuestionOption, AssociatedContext } from '../types/question';
 import { buildIdbMediaUrl, normalizeMediaPath, saveMediaBlobsBatch } from './mediaBlobStorage';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
+import { recordAppHealthIssue } from './debugMonitor';
 
 const yieldToMainThread = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -541,10 +542,11 @@ function rewriteRootQuestionBankMedia(
 }
 
 export async function importQuestionBankFromZip(file: File): Promise<ImportedZipBankResult> {
-  const JSZipModule = await import('jszip');
-  const JSZipConstructor = JSZipModule.default || JSZipModule;
-  const zip = await JSZipConstructor.loadAsync(file);
-  const databaseId = `zip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    const JSZipModule = await import('jszip');
+    const JSZipConstructor = JSZipModule.default || JSZipModule;
+    const zip = await JSZipConstructor.loadAsync(file);
+    const databaseId = `zip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   // Map non-directory zip entries ignoring common root wrapper folder if present
   const rawEntryKeys = Object.keys(zip.files).filter((k) => {
@@ -718,10 +720,18 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
   const fallbackName = file.name.replace(/\.(zip|json)$/i, '');
   const name = String(manifest.title || manifest.name || fallbackName).trim() || fallbackName;
 
-  return {
-    name,
-    filename: file.name,
-    databaseId,
-    questions,
-  };
+    return {
+      name,
+      filename: file.name,
+      databaseId,
+      questions,
+    };
+  } catch (err: any) {
+    recordAppHealthIssue(
+      'zip',
+      `Falha ao importar arquivo .zip (${file?.name || 'desconhecido'})`,
+      err instanceof Error ? err.stack || err.message : String(err)
+    );
+    throw err;
+  }
 }

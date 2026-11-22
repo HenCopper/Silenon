@@ -170,7 +170,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
           updatePosition();
           setIsPinned((prev) => !prev);
         }}
-        className="cursor-help bg-accent/50 text-primary rounded px-1 py-0.5 transition-colors hover:bg-accent/70"
+        className="cursor-help bg-accent/50 text-primary rounded-lg px-1 py-0.5 transition-colors hover:bg-accent/70"
       >
         {matchedText}
       </span>
@@ -704,7 +704,7 @@ function renderBlock(
       return (
         <blockquote
           key={key}
-          className="border-l-2 border-accent pl-3 py-1 my-2 bg-surface-subtle rounded-r-lg text-secondary italic"
+          className="border-l-2 border-accent pl-3 py-1 my-2 bg-surface-subtle rounded-lg text-secondary italic"
         >
           {renderInlineMarkdown(block.text, glossary, inlineCtx)}
         </blockquote>
@@ -918,7 +918,7 @@ export function renderInlineMarkdown(
         nodes.push(
           <code
             key={key}
-            className="block my-1.5 px-2.5 py-1 rounded bg-surface-subtle border border-border text-center font-mono text-xs text-primary"
+            className="block my-1.5 px-2.5 py-1 rounded-lg bg-surface-subtle border border-border text-center font-mono text-xs text-primary"
           >
             {formula}
           </code>
@@ -941,7 +941,7 @@ export function renderInlineMarkdown(
         nodes.push(
           <code
             key={key}
-            className="px-1 py-0.5 rounded bg-surface-subtle border border-border text-[11px] font-mono text-primary"
+            className="px-1 py-0.5 rounded-lg bg-surface-subtle border border-border text-[11px] font-mono text-primary"
           >
             {formula}
           </code>
@@ -953,7 +953,7 @@ export function renderInlineMarkdown(
       nodes.push(
         <code
           key={key}
-          className="px-1.5 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-accent"
+          className="px-1.5 py-0.5 rounded-lg bg-surface border border-border text-[11px] font-mono text-accent"
         >
           {token.slice(1, -1)}
         </code>

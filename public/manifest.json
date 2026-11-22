@@ -42,5 +42,26 @@
       "type": "image/svg+xml",
       "purpose": "monochrome"
     }
+  ],
+  "share_target": {
+    "action": "/share-zip-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        {
+          "name": "file",
+          "accept": [".zip", "application/zip", "application/x-zip-compressed"]
+        }
+      ]
+    }
+  },
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "application/zip": [".zip"]
+      }
+    }
   ]
 }

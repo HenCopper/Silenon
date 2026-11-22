@@ -81,7 +81,7 @@ export const CarouselDiagnosticOverlay: React.FC<CarouselDiagnosticOverlayProps>
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleRun}
-                  className="p-1.5 rounded-md hover:bg-surface border border-border text-xs flex items-center gap-1 cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-surface border border-border text-xs flex items-center gap-1 cursor-pointer"
                   title="Atualizar medições agora"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -89,7 +89,7 @@ export const CarouselDiagnosticOverlay: React.FC<CarouselDiagnosticOverlayProps>
                 </button>
                 <button
                   onClick={() => setIsOpen(false)}
-                  className="p-1.5 rounded-md hover:bg-surface border border-border cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-surface border border-border cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -165,11 +165,11 @@ export const CarouselDiagnosticOverlay: React.FC<CarouselDiagnosticOverlayProps>
                           </td>
                           <td className="p-2">
                             {s.hasCut ? (
-                              <span className="px-1.5 py-0.5 bg-danger-bg text-danger border border-danger-border rounded text-[10px] font-bold">
+                              <span className="px-1.5 py-0.5 bg-danger-bg text-danger border border-danger-border rounded-lg text-[10px] font-bold">
                                 CORTE
                               </span>
                             ) : (
-                              <span className="px-1.5 py-0.5 bg-success-bg text-success border border-success-border rounded text-[10px]">
+                              <span className="px-1.5 py-0.5 bg-success-bg text-success border border-success-border rounded-lg text-[10px]">
                                 OK
                               </span>
                             )}
@@ -190,7 +190,7 @@ export const CarouselDiagnosticOverlay: React.FC<CarouselDiagnosticOverlayProps>
                   </span>
                   <button
                     onClick={handleTestModalState}
-                    className="px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border rounded text-[11px] cursor-pointer flex items-center gap-1"
+                    className="px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border rounded-lg text-[11px] cursor-pointer flex items-center gap-1"
                   >
                     <RefreshCw className={`w-3 h-3 ${isTestingModal ? 'animate-spin' : ''}`} />
                     <span>Re-executar Teste</span>
@@ -199,17 +199,17 @@ export const CarouselDiagnosticOverlay: React.FC<CarouselDiagnosticOverlayProps>
                 
                 {report?.overflowTest && (
                   <div className="grid grid-cols-3 gap-2 text-[11px]">
-                    <div className="p-2 bg-surface rounded border border-border">
+                    <div className="p-2 bg-surface rounded-lg border border-border">
                       <span className="text-muted block text-[10px]">1. Antes do Modal:</span>
                       <div>clientWidth: {report.overflowTest.beforeModal.clientWidth}px</div>
                       <div>containerRect: {report.overflowTest.beforeModal.containerBoundingWidth}px</div>
                     </div>
-                    <div className="p-2 bg-surface rounded border border-border">
+                    <div className="p-2 bg-surface rounded-lg border border-border">
                       <span className="text-muted block text-[10px]">2. Durante Modal:</span>
                       <div>clientWidth: {report.overflowTest.duringModal.clientWidth}px</div>
                       <div>containerRect: {report.overflowTest.duringModal.containerBoundingWidth}px</div>
                     </div>
-                    <div className="p-2 bg-surface rounded border border-border">
+                    <div className="p-2 bg-surface rounded-lg border border-border">
                       <span className="text-muted block text-[10px]">3. Após Fechar Modal:</span>
                       <div>clientWidth: {report.overflowTest.afterModal.clientWidth}px</div>
                       <div>containerRect: {report.overflowTest.afterModal.containerBoundingWidth}px</div>

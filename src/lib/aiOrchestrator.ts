@@ -1,5 +1,6 @@
 import { Question, UserAnswerRecord, UserStatistics } from '../types/question';
 import { LocalStorageManager } from './storage';
+import { synthesizeSpeechViaGeminiLive } from './geminiLiveAudio';
 
 export const AI_KEYS_STORAGE_KEY = 'memoriz_ai_keys_v1';
 export const AI_ACCUMULATED_TOKENS_KEY = 'memoriz_ai_accumulated_tokens_v1';
@@ -42,7 +43,8 @@ export const HIGH_GEMINI_MODEL_4_HYDROGEN = 'gemini-4-hydrogen';
 export const HIGH_GEMINI_MODEL_38 = 'gemini-3.8-flash';
 export const HIGH_GEMINI_MODEL_36 = 'gemini-3.6-flash';
 export const BOOST_GEMINI_MODEL = HIGH_GEMINI_MODEL_4_HYDROGEN;
-export const QUAT_NATIVE_AUDIO_DIALOG_MODEL = 'gemini-2.0-flash-native-audio-dialog';
+export const QUAT_LIVE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe-live';
+export const QUAT_LIVE_AUDIO_MODEL = 'gemini-3.8-live';
 
 export const HIGH_MODELS_DAILY_QUOTA_PER_MODEL = 20;
 export const HIGH_MODELS_DAILY_TOTAL_QUOTA = 40;
@@ -397,8 +399,8 @@ export function getOrchestratorDebugSnapshot() {
     architectureRoles: {
       strivePrimaryBoost: `${HIGH_GEMINI_MODEL_4_HYDROGEN} -> ${HIGH_GEMINI_MODEL_38} (20 RPD) -> ${HIGH_GEMINI_MODEL_36} (20 RPD) [thinkingLevel: HIGH]`,
       striveStandardFallback: `${DEFAULT_GEMINI_MODEL} -> ${EXTREME_FALLBACK_GEMINI_MODEL}`,
-      striveLiveVoiceTTS: 'gemini-3.8-live -> gemini-2.5-flash-native-audio-preview-12-2025 -> gemini-2.5-flash-native-audio-preview-09-2025',
-      quatVoiceCaptureAndTTS: QUAT_NATIVE_AUDIO_DIALOG_MODEL,
+      striveLiveVoiceTTS: 'models/gemini-3.8-live',
+      quatVoiceCaptureAndTTS: `models/${QUAT_LIVE_TRANSCRIBE_MODEL} -> models/${QUAT_LIVE_AUDIO_MODEL}`,
       quatSocraticBrain: `${GROQ_PRIMARY_MODEL} -> ${GROQ_FALLBACK_MODELS.join(' -> ')}`,
     },
     lastError: telemetryStore.lastError,
@@ -589,7 +591,7 @@ export function isRpmRateLimit(errorMsg: string): boolean {
 }
 
 export const AI_REQUEST_TIMEOUT_MS = 15000;
-export const AI_HIGH_THINKING_TIMEOUT_MS = 45000;
+export const AI_HIGH_THINKING_TIMEOUT_MS = 25000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -684,7 +686,6 @@ export function mapToStudentFriendlyError(rawError: unknown): StudentFriendlyErr
   } else if (
     lower.includes('live api') ||
     lower.includes('audiobase64') ||
-    lower.includes('audio-dialog') ||
     lower.includes('síntese de voz') ||
     lower.includes('sintetizar a voz') ||
     lower.includes('nenhum áudio') ||
@@ -728,17 +729,15 @@ async function performSingleFetchWithTimeout(
       const parsedReq = JSON.parse(options.body);
       if (typeof parsedReq?.model === 'string') reqModel = parsedReq.model;
       if (typeof parsedReq?.action === 'string') reqAction = parsedReq.action;
-      if (!reqModel && reqAction === 'speak') reqModel = 'gemini-3.8-live';
-      if (!reqModel && reqAction === 'transcribe') reqModel = QUAT_NATIVE_AUDIO_DIALOG_MODEL;
+      if (!reqModel && reqAction === 'speak') reqModel = QUAT_LIVE_AUDIO_MODEL;
+      if (!reqModel && reqAction === 'transcribe') reqModel = QUAT_LIVE_TRANSCRIBE_MODEL;
     } catch {
       // Ignore body parse errors
     }
   }
 
   const inferSource = () => {
-    if (url.includes('/api/gemini/audio-dialog')) {
-      return `quat-audio-dialog:${reqAction || 'request'}`;
-    }
+    if (url.includes('/api/gemini/live-token')) return 'gemini-live-token';
     if (url.includes('/api/gemini/generate')) return 'gemini-generate';
     if (url.includes('/api/gemini/stream')) return 'gemini-stream';
     if (url.includes('/api/groq/chat') || url.includes('api.groq.com')) return 'groq-api';
@@ -754,68 +753,86 @@ async function performSingleFetchWithTimeout(
     });
 
     const durationMs = Date.now() - t0;
-    try {
-      const cloned = response.clone();
-      cloned
-        .text()
-        .then((rawText) => {
-          let parsedRes: any = null;
-          if (rawText && rawText.trim().startsWith('{')) {
-            try {
-              parsedRes = JSON.parse(rawText);
-            } catch {
-              parsedRes = null;
-            }
-          }
-          const resolvedModel =
-            parsedRes?.upstreamModelUsed || parsedRes?.modelUsed || parsedRes?.model || reqModel;
-          const attempts: ServerAttemptTelemetry[] | undefined = Array.isArray(parsedRes?.attempts)
-            ? parsedRes.attempts
-            : Array.isArray(parsedRes?.debugMeta?.attempts)
-            ? parsedRes.debugMeta.attempts
-            : undefined;
-          const contentTypeHeader = response.headers.get('content-type') || '';
-          const isUnexpectedHtml =
-            url.startsWith('/api/') &&
-            (contentTypeHeader.toLowerCase().includes('text/html') ||
-              /starting server\.\.\.|<!doctype html>/i.test(rawText));
-          const errDetail =
-            parsedRes?.rawError ||
-            parsedRes?.error?.message ||
-            (typeof parsedRes?.error === 'string' ? parsedRes.error : undefined) ||
-            (!response.ok || isUnexpectedHtml ? rawText.slice(0, 600) : undefined);
+    const contentTypeHeader = response.headers.get('content-type') || '';
+    const isSseStream = contentTypeHeader.toLowerCase().includes('text/event-stream');
 
-          recordUniversalLog({
-            category: 'network',
-            level: response.ok && !isUnexpectedHtml ? 'info' : 'error',
-            source: inferSource(),
-            url,
-            method,
-            status: response.status,
-            model: resolvedModel,
-            durationMs,
-            message: `${method} ${url} -> HTTP ${response.status}${
-              resolvedModel ? ` [${resolvedModel}]` : ''
-            }${isUnexpectedHtml ? ' [WARMUP/HTML]' : ''} (${durationMs}ms)`,
-            error: errDetail,
-            attempts,
+    if (isSseStream) {
+      recordUniversalLog({
+        category: 'network',
+        level: response.ok ? 'info' : 'error',
+        source: inferSource(),
+        url,
+        method,
+        status: response.status,
+        model: reqModel,
+        durationMs,
+        message: `${method} ${url} -> HTTP ${response.status}${
+          reqModel ? ` [${reqModel}]` : ''
+        } [SSE] (${durationMs}ms)`,
+      });
+    } else {
+      try {
+        const cloned = response.clone();
+        cloned
+          .text()
+          .then((rawText) => {
+            let parsedRes: any = null;
+            if (rawText && rawText.trim().startsWith('{')) {
+              try {
+                parsedRes = JSON.parse(rawText);
+              } catch {
+                parsedRes = null;
+              }
+            }
+            const resolvedModel =
+              parsedRes?.upstreamModelUsed || parsedRes?.modelUsed || parsedRes?.model || reqModel;
+            const attempts: ServerAttemptTelemetry[] | undefined = Array.isArray(parsedRes?.attempts)
+              ? parsedRes.attempts
+              : Array.isArray(parsedRes?.debugMeta?.attempts)
+              ? parsedRes.debugMeta.attempts
+              : undefined;
+            const isUnexpectedHtml =
+              url.startsWith('/api/') &&
+              (contentTypeHeader.toLowerCase().includes('text/html') ||
+                /starting server\.\.\.|<!doctype html>/i.test(rawText));
+            const errDetail =
+              parsedRes?.rawError ||
+              parsedRes?.error?.message ||
+              (typeof parsedRes?.error === 'string' ? parsedRes.error : undefined) ||
+              (!response.ok || isUnexpectedHtml ? rawText.slice(0, 600) : undefined);
+
+            recordUniversalLog({
+              category: 'network',
+              level: response.ok && !isUnexpectedHtml ? 'info' : 'error',
+              source: inferSource(),
+              url,
+              method,
+              status: response.status,
+              model: resolvedModel,
+              durationMs,
+              message: `${method} ${url} -> HTTP ${response.status}${
+                resolvedModel ? ` [${resolvedModel}]` : ''
+              }${isUnexpectedHtml ? ' [WARMUP/HTML]' : ''} (${durationMs}ms)`,
+              error: errDetail,
+              attempts,
+            });
+          })
+          .catch(() => {
+            recordUniversalLog({
+              category: 'network',
+              level: response.ok ? 'info' : 'error',
+              source: inferSource(),
+              url,
+              method,
+              status: response.status,
+              model: reqModel,
+              durationMs,
+              message: `${method} ${url} -> HTTP ${response.status} (${durationMs}ms)`,
+            });
           });
-        })
-        .catch(() => {
-          recordUniversalLog({
-            category: 'network',
-            level: response.ok ? 'info' : 'error',
-            source: inferSource(),
-            url,
-            method,
-            status: response.status,
-            model: reqModel,
-            durationMs,
-            message: `${method} ${url} -> HTTP ${response.status} (${durationMs}ms)`,
-          });
-        });
-    } catch {
-      // Ignore response clone failures
+      } catch {
+        // Ignore response clone failures
+      }
     }
 
     return response;
@@ -849,14 +866,14 @@ async function performSingleFetchWithTimeout(
 }
 
 /**
- * Helper de retry automático para rotas `/api/*` enquanto o servidor Node está iniciando
- * (quando o proxy devolve `text/html` com `Starting Server...` ou `<!doctype html>`).
+ * Executa requisição às rotas `/api/*` sem repetir 3 tentativas no mesmo modelo em caso de
+ * timeout ou HTTP 502/503/504 — se falhar ou passar de 25s, avança imediatamente para o próximo modelo da cascata.
  */
 export async function fetchApiWithWarmupRetry(
   url: string,
   options: RequestInit,
   timeoutMs: number = AI_REQUEST_TIMEOUT_MS,
-  maxExtraRetries: number = 3
+  maxExtraRetries: number = 0
 ): Promise<Response> {
   const isApiRoute = url.startsWith('/api/');
   const totalRetries = isApiRoute ? Math.max(0, maxExtraRetries) : 0;
@@ -867,13 +884,28 @@ export async function fetchApiWithWarmupRetry(
       return response;
     }
 
-    const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    let isWarmupHtml = contentType.includes('text/html');
+    // Never retry on 502/503/504 or SSE/JSON responses; advance immediately in the model cascade
+    if (
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504
+    ) {
+      return response;
+    }
 
-    if (!isWarmupHtml) {
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType.includes('application/json') ||
+      contentType.includes('text/event-stream')
+    ) {
+      return response;
+    }
+
+    let isWarmupHtml = false;
+    if (contentType.includes('text/html')) {
       try {
         const previewText = await response.clone().text();
-        if (/starting server\.\.\.|<!doctype html>/i.test(previewText)) {
+        if (/starting server\.\.\./i.test(previewText)) {
           isWarmupHtml = true;
         }
       } catch {
@@ -894,10 +926,10 @@ export async function fetchApiWithWarmupRetry(
       status: response.status,
       message: `Servidor iniciando em ${url} (Content-Type=${contentType || 'html'}) — tentativa extra ${
         attempt + 1
-      }/${totalRetries} após 2500ms...`,
+      }/${totalRetries} após 1500ms...`,
     });
 
-    await sleep(2500);
+    await sleep(1500);
   }
 
   return performSingleFetchWithTimeout(url, options, timeoutMs);
@@ -909,16 +941,17 @@ export async function fetchWithTimeout(
   timeoutMs: number = AI_REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   if (url.startsWith('/api/')) {
-    return fetchApiWithWarmupRetry(url, options, timeoutMs, 3);
+    return fetchApiWithWarmupRetry(url, options, timeoutMs, 0);
   }
   return performSingleFetchWithTimeout(url, options, timeoutMs);
 }
 
 /**
- * Emits real-time phased status messages, guaranteeing EVERY status string contains the active model name.
+ * Emits real-time phased status messages strictly from real connection/streaming events,
+ * guaranteeing EVERY status string contains the active model name.
  */
 async function callWithPhasedModelStatusAndRpmBackoff<T>(
-  action: () => Promise<T>,
+  action: (emitPhaseStatus: (statusText: string) => void) => Promise<T>,
   modelName: string,
   onStatusChange?: (msg: string) => void,
   statusTransitionsLog?: string[],
@@ -927,6 +960,9 @@ async function callWithPhasedModelStatusAndRpmBackoff<T>(
   const emitStatus = (rawText: string) => {
     // Enforce that the active model name is ALWAYS present in the status message
     const finalStatus = rawText.includes(modelName) ? rawText : `${rawText} (${modelName})`;
+    if (telemetryStore.currentLiveStatus === finalStatus) {
+      return;
+    }
     telemetryStore.currentLiveStatus = finalStatus;
     telemetryStore.activeModelInFlight = modelName;
     statusTransitionsLog?.push(`${new Date().toISOString().slice(11, 23)} — ${finalStatus}`);
@@ -936,22 +972,19 @@ async function callWithPhasedModelStatusAndRpmBackoff<T>(
   let attempt = 0;
   while (true) {
     emitStatus(`Conectando ao ${modelName}...`);
-    const thinkingTimer = setTimeout(() => {
-      emitStatus(`Pensando (${modelName})...`);
-    }, 550);
-    const waitingServerTimer = setTimeout(() => {
-      emitStatus(`Aguardando servidor (${modelName})...`);
-    }, 2200);
 
     try {
-      const result = await action();
-      clearTimeout(thinkingTimer);
-      clearTimeout(waitingServerTimer);
+      const result = await action(emitStatus);
       return result;
     } catch (err: any) {
-      clearTimeout(thinkingTimer);
-      clearTimeout(waitingServerTimer);
       const msg = err?.message || String(err);
+      const isBoostModel =
+        modelName === HIGH_GEMINI_MODEL_4_HYDROGEN ||
+        modelName === HIGH_GEMINI_MODEL_38 ||
+        modelName === HIGH_GEMINI_MODEL_36;
+      if (isBoostModel) {
+        throw err;
+      }
       if (isRpmRateLimit(msg) && !isRpdExhausted(msg) && attempt < maxRetries) {
         attempt++;
         const waitMs = attempt * 2000;
@@ -1024,7 +1057,7 @@ export function addAccumulatedTokens(text: string): number {
 }
 
 export function syncQuatTokensFromThreads(
-  unanalyzedThreads: Array<{ interactions?: Array<{ aiSpokenResponse?: string }> }>
+  unanalyzedThreads: Array<{ interactions?: Array<{ studentTranscript?: string }> }>
 ): number {
   if (typeof window === 'undefined') return 0;
   try {
@@ -1037,9 +1070,10 @@ export function syncQuatTokensFromThreads(
     for (const thread of unanalyzedThreads) {
       const list = Array.isArray(thread?.interactions) ? thread.interactions : [];
       for (const item of list) {
-        const spoken = typeof item?.aiSpokenResponse === 'string' ? item.aiSpokenResponse : '';
-        if (spoken.length > 0) {
-          totalTokens += Math.ceil(spoken.length / 4);
+        const studentMsg =
+          typeof item?.studentTranscript === 'string' ? item.studentTranscript.trim() : '';
+        if (studentMsg.length > 0) {
+          totalTokens += Math.ceil(studentMsg.length / 4);
         }
       }
     }
@@ -1178,7 +1212,8 @@ async function callGroqModel(
   messages: AIMessage[],
   apiKey: string,
   jsonMode: boolean = false,
-  temperature: number = 0.4
+  temperature: number = 0.4,
+  onPhaseStatus?: (status: string) => void
 ): Promise<{ text: string; status: number }> {
   const body: Record<string, unknown> = {
     model,
@@ -1209,12 +1244,14 @@ async function callGroqModel(
     throw error;
   }
 
+  onPhaseStatus?.(`Pensando (${model})...`);
   const data = await response.json();
   const text: string = data?.choices?.[0]?.message?.content || '';
   if (!text) {
     throw new Error(`Groq [${model}] retornou resposta vazia.`);
   }
 
+  onPhaseStatus?.(`Respondendo (${model})...`);
   return { text, status: response.status };
 }
 
@@ -1233,7 +1270,9 @@ async function callGeminiModel(
   jsonMode: boolean = false,
   thinkingLevel?: 'HIGH' | 'MEDIUM' | 'LOW' | 'high' | 'medium' | 'low',
   customTimeoutMs?: number,
-  attachments?: AIAttachmentPayload[]
+  attachments?: AIAttachmentPayload[],
+  onPhaseStatus?: (status: string) => void,
+  onStreamChunk?: (accumulatedText: string, chunkDelta: string, activeModel: string) => void
 ): Promise<GeminiCallResponse> {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) {
@@ -1243,6 +1282,7 @@ async function callGeminiModel(
   const normalizedThinking = thinkingLevel ? String(thinkingLevel).toUpperCase() : undefined;
   const isHighThinkingOrBoostModel =
     normalizedThinking === 'HIGH' ||
+    normalizedThinking === 'MEDIUM' ||
     model === HIGH_GEMINI_MODEL_4_HYDROGEN ||
     model === HIGH_GEMINI_MODEL_38 ||
     model === HIGH_GEMINI_MODEL_36;
@@ -1251,7 +1291,7 @@ async function callGeminiModel(
     (isHighThinkingOrBoostModel ? AI_HIGH_THINKING_TIMEOUT_MS : AI_REQUEST_TIMEOUT_MS);
 
   const response = await fetchWithTimeout(
-    '/api/gemini/generate',
+    '/api/gemini/stream',
     {
       method: 'POST',
       headers: {
@@ -1270,10 +1310,9 @@ async function callGeminiModel(
     effectiveTimeoutMs
   );
 
-  const data = await response.json().catch(() => null);
-  const attemptsDebugStr = JSON.stringify(data?.debugMeta?.attempts || []);
-
   if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const attemptsDebugStr = JSON.stringify(data?.debugMeta?.attempts || []);
     const rawErrMsg = data?.rawError || data?.error || `HTTP ${response.status}`;
     const formattedErr = rawErrMsg.startsWith('HTTP ')
       ? `${rawErrMsg} | model=${model} | attempts=${attemptsDebugStr}`
@@ -1285,40 +1324,190 @@ async function callGeminiModel(
     throw err;
   }
 
-  const text: string = data?.text || '';
-  if (!text) {
-    const rawStatus = typeof data?.rawStatus === 'number' ? data.rawStatus : response.status || 502;
-    const serverErrorDetail = data?.rawError || data?.error || `HTTP ${rawStatus} sem conteúdo retornado`;
-    const err: any = new Error(
-      `HTTP ${rawStatus} | Gemini [${model}]: ${serverErrorDetail} | attempts=${attemptsDebugStr}`
+  // Real connection event: HTTP 200 received / starting SSE stream read
+  onPhaseStatus?.(`Pensando (${model})...`);
+
+  if (!response.body) {
+    const data = await response.json().catch(() => null);
+    const text: string = data?.text || '';
+    if (!text) {
+      throw new Error(`HTTP 502 | Gemini [${model}]: Resposta sem stream disponível.`);
+    }
+    onPhaseStatus?.(`Respondendo (${model})...`);
+    onStreamChunk?.(text, text, data?.upstreamModelUsed || data?.modelUsed || model);
+    return {
+      text,
+      modelUsed: data?.modelUsed || model,
+      upstreamModelUsed: data?.upstreamModelUsed || model,
+      status: response.status,
+      serverAttempts: data?.debugMeta?.attempts,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let fullText = '';
+  let buffer = '';
+  let hasReceivedVisibleText = false;
+  let resolvedModelUsed = model;
+  let resolvedUpstreamModel = model;
+  let serverAttempts: ServerAttemptTelemetry[] | undefined;
+  let streamTimedOut = false;
+
+  const timeoutSeconds = Math.round(effectiveTimeoutMs / 1000);
+  let streamWatchdogId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    streamTimedOut = true;
+    try {
+      void reader.cancel();
+    } catch {
+      // Ignore cancel errors
+    }
+  }, effectiveTimeoutMs);
+
+  const refreshStreamWatchdog = () => {
+    if (streamWatchdogId) {
+      clearTimeout(streamWatchdogId);
+    }
+    streamWatchdogId = setTimeout(() => {
+      streamTimedOut = true;
+      try {
+        void reader.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+    }, effectiveTimeoutMs);
+  };
+
+  const processSseLine = (rawLine: string): boolean => {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('data:')) return false;
+    const payload = trimmed.slice(5).trim();
+    if (payload === '[DONE]') return true;
+
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return false;
+    }
+
+    if (parsed?.modelUsed && typeof parsed.modelUsed === 'string') {
+      resolvedModelUsed = parsed.modelUsed;
+    }
+    if (parsed?.upstreamModelUsed && typeof parsed.upstreamModelUsed === 'string') {
+      resolvedUpstreamModel = parsed.upstreamModelUsed;
+    }
+    if (Array.isArray(parsed?.attempts)) {
+      serverAttempts = parsed.attempts;
+    }
+
+    if (parsed?.error) {
+      const errStatus = typeof parsed.status === 'number' ? parsed.status : 502;
+      const rawErrMsg = String(parsed.rawError || parsed.error);
+      const attemptsDebugStr = JSON.stringify(serverAttempts || []);
+      const formattedErr = rawErrMsg.startsWith('HTTP ')
+        ? `${rawErrMsg} | model=${model} | attempts=${attemptsDebugStr}`
+        : `HTTP ${errStatus} | Gemini [${model}]: ${rawErrMsg} | attempts=${attemptsDebugStr}`;
+      const err: any = new Error(formattedErr);
+      err.status = errStatus;
+      err.rawError = rawErrMsg;
+      err.serverAttempts = serverAttempts;
+      throw err;
+    }
+
+    if ((parsed?.thought || parsed?.phase === 'thinking') && !hasReceivedVisibleText) {
+      onPhaseStatus?.(`Pensando (${model})...`);
+    }
+
+    if (typeof parsed?.text === 'string' && parsed.text.length > 0) {
+      refreshStreamWatchdog();
+      if (!hasReceivedVisibleText) {
+        hasReceivedVisibleText = true;
+        onPhaseStatus?.(`Respondendo (${model})...`);
+      }
+      fullText += parsed.text;
+      onStreamChunk?.(
+        fullText,
+        parsed.text,
+        resolvedUpstreamModel || resolvedModelUsed || model
+      );
+    }
+
+    return Boolean(parsed?.done);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (streamTimedOut) {
+        const timeoutErr: any = new Error(
+          `Tempo limite de ${timeoutSeconds}s (${effectiveTimeoutMs}ms) excedido na comunicação com a IA.`
+        );
+        timeoutErr.status = 504;
+        throw timeoutErr;
+      }
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      let shouldStop = false;
+      for (const line of lines) {
+        if (processSseLine(line)) {
+          shouldStop = true;
+          break;
+        }
+      }
+      if (shouldStop) break;
+    }
+
+    if (buffer.trim().startsWith('data:')) {
+      processSseLine(buffer);
+    }
+  } finally {
+    if (streamWatchdogId) {
+      clearTimeout(streamWatchdogId);
+      streamWatchdogId = null;
+    }
+  }
+
+  if (streamTimedOut) {
+    const timeoutErr: any = new Error(
+      `Tempo limite de ${timeoutSeconds}s (${effectiveTimeoutMs}ms) excedido na comunicação com a IA.`
     );
-    err.status = rawStatus;
-    err.rawError = serverErrorDetail;
-    err.serverAttempts = data?.debugMeta?.attempts;
+    timeoutErr.status = 504;
+    throw timeoutErr;
+  }
+
+  if (!fullText.trim()) {
+    const attemptsDebugStr = JSON.stringify(serverAttempts || []);
+    const err: any = new Error(
+      `HTTP 502 | Gemini [${model}]: Stream encerrou sem conteúdo retornado | attempts=${attemptsDebugStr}`
+    );
+    err.status = 502;
+    err.rawError = 'Stream encerrou sem conteúdo retornado';
+    err.serverAttempts = serverAttempts;
     throw err;
   }
 
   return {
-    text,
-    modelUsed: data?.modelUsed || model,
-    upstreamModelUsed: data?.upstreamModelUsed || model,
+    text: fullText,
+    modelUsed: resolvedModelUsed || model,
+    upstreamModelUsed: resolvedUpstreamModel || resolvedModelUsed || model,
     status: response.status,
-    serverAttempts: data?.debugMeta?.attempts,
+    serverAttempts,
   };
 }
 
 /**
- * Integração do Gemini 2.0 Flash Native Audio Dialog para o Quat:
- * 1. Captura e transcreve o áudio/fala do estudante (`transcribeWithGeminiNativeAudioDialog`)
- * 2. Transmite/sintetiza a resposta falada (`speakWithGeminiNativeAudioDialog`)
+ * Integração 100% Gemini Live API (`models/gemini-3.8-live`) para o Quat:
+ * Sintetiza a resposta falada em PCM 24kHz via WebSocket em tempo real e empacota em WAV.
  */
 export async function notifyQuatNativeAudioDialog(params: {
-  action: 'transcribe' | 'speak';
-  audioBase64?: string;
-  mimeType?: string;
+  action: 'speak';
   textToSpeak?: string;
 }): Promise<{
-  transcript?: string;
   spokenText?: string;
   audioBase64?: string;
   mimeType?: string;
@@ -1329,14 +1518,14 @@ export async function notifyQuatNativeAudioDialog(params: {
 }> {
   const { geminiApiKey } = getAIKeys();
   const cleanKey = (geminiApiKey || '').trim();
-  const targetModel =
-    params.action === 'speak' ? 'gemini-2.5-flash-preview-tts' : QUAT_NATIVE_AUDIO_DIALOG_MODEL;
+  const targetModel = QUAT_LIVE_AUDIO_MODEL;
+  const cleanTextToSpeak = String(params.textToSpeak || '').trim();
+
   if (!cleanKey) {
-    const missingKeyMsg = 'Chave Gemini (BYOK) ausente para síntese/transcrição de voz.';
-    recordOrchestratorRuntimeError(`[quat-audio-dialog:${params.action}] ${missingKeyMsg}`);
+    const missingKeyMsg = 'Chave Gemini (BYOK) ausente para síntese de voz via Gemini Live API.';
+    recordOrchestratorRuntimeError(`[quat-live-audio] ${missingKeyMsg}`);
     return {
-      transcript: '',
-      spokenText: params.textToSpeak || '',
+      spokenText: cleanTextToSpeak,
       modelUsed: targetModel,
       error: missingKeyMsg,
     };
@@ -1344,159 +1533,71 @@ export async function notifyQuatNativeAudioDialog(params: {
 
   const t0 = Date.now();
   const statusTransitions: string[] = [
-    `${new Date().toISOString().slice(11, 23)} — Conectando ao ${targetModel} (${params.action})...`,
+    `${new Date().toISOString().slice(11, 23)} — Conectando ao ${targetModel} (Gemini Live WebSocket)...`,
   ];
 
   try {
-    const response = await fetchWithTimeout(
-      '/api/gemini/audio-dialog',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-gemini-api-key': cleanKey,
-        },
-        body: JSON.stringify({
-          ...params,
-          apiKey: cleanKey,
-        }),
-      },
-      params.action === 'speak' ? 45000 : AI_REQUEST_TIMEOUT_MS
-    );
-
-    const rawText = await response.text();
-    const contentType = response.headers.get('content-type') || 'desconhecido';
-    let data: any = null;
-    if (!rawText || !rawText.trim()) {
-      const emptyBodyMsg = `Resposta não-JSON em /api/gemini/audio-dialog (HTTP ${response.status}, Content-Type=${contentType}): [corpo vazio]`;
-      recordOrchestratorRuntimeError(emptyBodyMsg);
-      const parseErr: any = new Error(emptyBodyMsg);
-      parseErr.status = response.status;
-      parseErr.responsePreview = `non-json (HTTP ${response.status}, Content-Type=${contentType}): [corpo vazio]`;
-      throw parseErr;
-    }
-    try {
-      data = JSON.parse(rawText);
-    } catch (jsonErr: any) {
-      const nonJsonMsg = `Resposta não-JSON em /api/gemini/audio-dialog (HTTP ${response.status}, Content-Type=${contentType}): ${rawText.slice(0, 200) || '[corpo vazio]'}`;
-      recordOrchestratorRuntimeError(nonJsonMsg, jsonErr?.stack);
-      const parseErr: any = new Error(nonJsonMsg);
-      parseErr.status = response.status;
-      parseErr.responsePreview = `non-json (HTTP ${response.status}, Content-Type=${contentType}): ${rawText.slice(0, 120)}`;
-      throw parseErr;
-    }
-
-    const responseKeys =
-      data && typeof data === 'object' ? Object.keys(data) : [];
-    const serverAttempts: ServerAttemptTelemetry[] | undefined = Array.isArray(data?.attempts)
-      ? data.attempts
-      : Array.isArray(data?.debugMeta?.attempts)
-      ? data.debugMeta.attempts
-      : undefined;
-
-    const audioBase64Str =
-      typeof data?.audioBase64 === 'string' ? data.audioBase64.trim() : '';
-    const audioSizeKb = audioBase64Str
-      ? Math.max(1, Math.round((audioBase64Str.length * 3) / 4 / 1024))
+    const liveResult = await synthesizeSpeechViaGeminiLive(cleanTextToSpeak);
+    const audioSizeKb = liveResult.audioBase64
+      ? Math.max(1, Math.round((liveResult.audioBase64.length * 3) / 4 / 1024))
       : 0;
-    const audioPreviewLabel =
-      params.action === 'speak'
-        ? audioBase64Str
-          ? `audio=OK (${audioSizeKb}KB) | keys=[${responseKeys.join(',')}]`
-          : `audio=EMPTY | keys=[${responseKeys.join(',')}]`
-        : (data?.transcript || data?.spokenText || '').slice(0, 120);
-
-    if (!response.ok) {
-      const errDetail = data?.error || `HTTP ${response.status} em /api/gemini/audio-dialog`;
-      const errObj: any = new Error(errDetail);
-      errObj.status = response.status;
-      errObj.attempts = serverAttempts;
-      errObj.responsePreview = audioPreviewLabel;
-      throw errObj;
-    }
-
-    if (params.action === 'speak' && !audioBase64Str) {
-      const emptyErr: any = new Error(
-        `Resposta sem audioBase64 em /api/gemini/audio-dialog (HTTP ${response.status} | keys=[${responseKeys.join(',')}]).`
-      );
-      emptyErr.status = 502;
-      emptyErr.attempts = serverAttempts;
-      emptyErr.responsePreview = audioPreviewLabel;
-      throw emptyErr;
-    }
 
     recordRequestLog({
       id: `req_${Date.now()}_audio`,
       timestamp: Date.now(),
       isoTime: new Date().toISOString(),
-      flow: `quat-audio-dialog:${params.action}`,
+      flow: 'quat-live-audio:speak',
       requestedModel: targetModel,
-      resolvedModel: data?.modelUsed || targetModel,
-      upstreamModelUsed: data?.upstreamModelUsed,
+      resolvedModel: liveResult.modelUsed || targetModel,
+      upstreamModelUsed: liveResult.upstreamModelUsed || targetModel,
       durationMs: Date.now() - t0,
-      httpStatus: response.status,
+      httpStatus: 200,
       outcome: 'success',
       statusTransitions,
-      serverAttempts,
       requestSummary: {
         messageCount: 1,
         systemPromptLength: 0,
-        userPreview:
-          params.action === 'speak' ? (params.textToSpeak || '').slice(0, 80) : '[Audio Stream]',
+        userPreview: cleanTextToSpeak.slice(0, 80),
         jsonMode: false,
       },
-      responsePreview: audioPreviewLabel,
+      responsePreview: `audio=OK (${audioSizeKb}KB | Gemini Live WAV)`,
     });
 
     return {
-      transcript: data?.transcript,
-      spokenText: data?.spokenText || params.textToSpeak,
-      audioBase64: audioBase64Str || undefined,
-      mimeType: typeof data?.mimeType === 'string' ? data.mimeType : undefined,
-      modelUsed: data?.modelUsed || targetModel,
-      upstreamModelUsed: data?.upstreamModelUsed,
-      attempts: serverAttempts,
+      spokenText: cleanTextToSpeak,
+      audioBase64: liveResult.audioBase64,
+      mimeType: liveResult.mimeType,
+      modelUsed: liveResult.modelUsed || targetModel,
+      upstreamModelUsed: liveResult.upstreamModelUsed || targetModel,
     };
   } catch (err: any) {
     const errMsg = err?.message || String(err);
-    const serverAttempts: ServerAttemptTelemetry[] | undefined = Array.isArray(err?.attempts)
-      ? err.attempts
-      : undefined;
 
     recordRequestLog({
       id: `req_${Date.now()}_audio_err`,
       timestamp: Date.now(),
       isoTime: new Date().toISOString(),
-      flow: `quat-audio-dialog:${params.action}`,
+      flow: 'quat-live-audio:speak',
       requestedModel: targetModel,
       resolvedModel: targetModel,
       durationMs: Date.now() - t0,
       httpStatus: typeof err?.status === 'number' ? err.status : 502,
       outcome: 'error',
       statusTransitions,
-      serverAttempts,
       errorMessage: errMsg,
       requestSummary: {
         messageCount: 1,
         systemPromptLength: 0,
-        userPreview:
-          params.action === 'speak'
-            ? (params.textToSpeak || '').slice(0, 80)
-            : params.action,
+        userPreview: cleanTextToSpeak.slice(0, 80),
         jsonMode: false,
       },
-      responsePreview:
-        typeof err?.responsePreview === 'string'
-          ? err.responsePreview
-          : params.action === 'speak'
-          ? 'audio=EMPTY | keys=[]'
-          : undefined,
+      responsePreview: 'audio=EMPTY (Gemini Live API)',
     });
+
     return {
-      spokenText: params.textToSpeak,
+      spokenText: cleanTextToSpeak,
       modelUsed: targetModel,
       error: errMsg,
-      attempts: serverAttempts,
     };
   }
 }
@@ -1505,7 +1606,12 @@ export async function streamGeminiModel(
   model: string,
   messages: AIMessage[],
   onChunk: (chunkText: string) => void,
-  jsonMode: boolean = false
+  jsonMode: boolean = false,
+  options?: {
+    thinkingLevel?: 'HIGH' | 'MEDIUM' | 'LOW';
+    onStatusChange?: (status: string) => void;
+    attachments?: AIAttachmentPayload[];
+  }
 ): Promise<string> {
   const { geminiApiKey } = getAIKeys();
   const cleanKey = (geminiApiKey || '').trim();
@@ -1513,64 +1619,21 @@ export async function streamGeminiModel(
     throw new Error('Chave Gemini (BYOK) não configurada.');
   }
 
-  const response = await fetchWithTimeout(
-    '/api/gemini/stream',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-gemini-api-key': cleanKey,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        jsonMode,
-        apiKey: cleanKey,
-      }),
-    },
-    AI_HIGH_THINKING_TIMEOUT_MS
-  );
-
-  if (!response.ok || !response.body) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`Gemini Stream [${model}] HTTP ${response.status}: ${errText}`);
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let fullText = '';
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const payload = trimmed.slice(5).trim();
-      if (payload === '[DONE]') break;
-      try {
-        const parsed = JSON.parse(payload);
-        if (parsed.error) {
-          throw new Error(parsed.error);
-        }
-        if (parsed.text) {
-          fullText += parsed.text;
-          onChunk(parsed.text);
-        }
-      } catch (e: any) {
-        if (e?.message && !e.message.includes('JSON')) {
-          throw e;
-        }
-      }
+  options?.onStatusChange?.(`Conectando ao ${model}...`);
+  const res = await callGeminiModel(
+    model,
+    messages,
+    cleanKey,
+    jsonMode,
+    options?.thinkingLevel,
+    AI_HIGH_THINKING_TIMEOUT_MS,
+    options?.attachments,
+    options?.onStatusChange,
+    (_fullText, chunkDelta) => {
+      onChunk(chunkDelta);
     }
-  }
-
-  return fullText;
+  );
+  return res.text;
 }
 
 /**
@@ -1614,7 +1677,8 @@ export async function executeSocraticCompletion(
 
     try {
       const res = await callWithPhasedModelStatusAndRpmBackoff(
-        () => callGroqModel(model, messages, groqApiKey, jsonMode, temperature),
+        (emitPhaseStatus) =>
+          callGroqModel(model, messages, groqApiKey, jsonMode, temperature, emitPhaseStatus),
         model,
         onStatusChange,
         statusTransitions
@@ -1651,7 +1715,8 @@ export async function executeSocraticCompletion(
       if (jsonMode && i === 0) {
         try {
           const retryRes = await callWithPhasedModelStatusAndRpmBackoff(
-            () => callGroqModel(model, messages, groqApiKey, false, temperature),
+            (emitPhaseStatus) =>
+              callGroqModel(model, messages, groqApiKey, false, temperature, emitPhaseStatus),
             model,
             onStatusChange,
             statusTransitions
@@ -1720,10 +1785,10 @@ export async function executeSocraticCompletion(
 
 /**
  * Strive (Chat Principal Global) e Diagnóstico:
- * Utiliza diretamente os modelos do Google (evitando problemas de contexto quebrado):
+ * Utiliza diretamente os modelos do Google via streaming SSE em tempo real:
  * - Quando o Modo Boost está ativo e há saldo (> 0/40):
- *   1º: gemini-3.8-flash (20 reqs/dia) com thinkingConfig: { thinkingLevel: 'HIGH' }
- *   2º: gemini-3.6-flash (20 reqs/dia) com thinkingConfig: { thinkingLevel: 'HIGH' }
+ *   1º: gemini-3.8-flash (20 reqs/dia) com thinkingConfig: { thinkingLevel: 'MEDIUM' } (timeout 25s)
+ *   2º: gemini-3.6-flash (20 reqs/dia) com thinkingConfig: { thinkingLevel: 'MEDIUM' } (timeout 25s)
  * - Quando o Modo Boost está desativado ou esgotado (0/40):
  *   responde diretamente com gemini-3.5-flash-lite (e gemini-3.1-flash-lite se RPD do 3.5 esgotar).
  */
@@ -1736,10 +1801,17 @@ export async function executeGlobalChatCompletion(
     flowName?: 'strive-chat' | 'learning-diagnosis';
     attachments?: AIAttachmentPayload[];
     onStatusChange?: (status: string) => void;
+    onStreamChunk?: (accumulatedText: string, chunkDelta: string, activeModel: string) => void;
   } = {}
 ): Promise<{ text: string; modelUsed: string }> {
   const { geminiApiKey, groqApiKey } = getAIKeys();
-  const { jsonMode = false, flowName = 'strive-chat', attachments, onStatusChange } = options;
+  const {
+    jsonMode = false,
+    flowName = 'strive-chat',
+    attachments,
+    onStatusChange,
+    onStreamChunk,
+  } = options;
 
   if (!geminiApiKey || !groqApiKey) {
     throw new Error('Configure as duas chaves (Gemini e Groq) para utilizar a Inteligência Artificial.');
@@ -1764,7 +1836,7 @@ export async function executeGlobalChatCompletion(
     const hydroTransitions: string[] = [];
     try {
       const res = await callWithPhasedModelStatusAndRpmBackoff(
-        () =>
+        (emitPhaseStatus) =>
           callGeminiModel(
             HIGH_GEMINI_MODEL_4_HYDROGEN,
             messages,
@@ -1772,7 +1844,9 @@ export async function executeGlobalChatCompletion(
             jsonMode,
             'HIGH',
             AI_HIGH_THINKING_TIMEOUT_MS,
-            attachments
+            attachments,
+            emitPhaseStatus,
+            onStreamChunk
           ),
         HIGH_GEMINI_MODEL_4_HYDROGEN,
         onStatusChange,
@@ -1841,23 +1915,55 @@ export async function executeGlobalChatCompletion(
           jsonMode,
         },
       });
+      const isQuota429ForHydro =
+        err?.status === 429 ||
+        /\b429\b/i.test(errMsg) ||
+        /resource_exhausted/i.test(errMsg) ||
+        isRpdExhausted(errMsg);
+      if (isQuota429ForHydro) {
+        const attemptsArr: ServerAttemptTelemetry[] = Array.isArray(err?.serverAttempts)
+          ? err.serverAttempts
+          : [];
+        const has38Hit = attemptsArr.some(
+          (a) =>
+            a.model === HIGH_GEMINI_MODEL_38 &&
+            (a.status === 429 || /429|resource_exhausted/i.test(String(a.error || '')))
+        );
+        const has36Hit = attemptsArr.some(
+          (a) =>
+            a.model === HIGH_GEMINI_MODEL_36 &&
+            (a.status === 429 || /429|resource_exhausted/i.test(String(a.error || '')))
+        );
+        if (has38Hit) consumeHighModelQuota(HIGH_GEMINI_MODEL_38, true);
+        if (has36Hit) consumeHighModelQuota(HIGH_GEMINI_MODEL_36, true);
+        if (!has38Hit && !has36Hit) {
+          if (quotaState.remaining38 > 0) {
+            consumeHighModelQuota(HIGH_GEMINI_MODEL_38, true);
+          } else {
+            consumeHighModelQuota(HIGH_GEMINI_MODEL_36, true);
+          }
+        }
+      }
     }
 
-    // Etapa 1 da Cascata (Topo da barra): gemini-3.8-flash (até 20 reqs/dia) com thinkingLevel: 'HIGH' (timeout 90s)
-    if (quotaState.remaining38 > 0) {
+    // Etapa 1 da Cascata (Topo da barra): gemini-3.8-flash (até 20 reqs/dia) com thinkingLevel: 'MEDIUM' (timeout 25s)
+    const afterHydroQuota = getHighModelsQuotaState();
+    if (afterHydroQuota.remaining38 > 0) {
       const t0 = Date.now();
       const statusTransitions: string[] = [];
       try {
         const res = await callWithPhasedModelStatusAndRpmBackoff(
-          () =>
+          (emitPhaseStatus) =>
             callGeminiModel(
               HIGH_GEMINI_MODEL_38,
               messages,
               geminiApiKey,
               jsonMode,
-              'HIGH',
+              'MEDIUM',
               AI_HIGH_THINKING_TIMEOUT_MS,
-              attachments
+              attachments,
+              emitPhaseStatus,
+              onStreamChunk
             ),
           HIGH_GEMINI_MODEL_38,
           onStatusChange,
@@ -1872,7 +1978,7 @@ export async function executeGlobalChatCompletion(
           requestedModel: HIGH_GEMINI_MODEL_38,
           resolvedModel: res.modelUsed,
           upstreamModelUsed: res.upstreamModelUsed,
-          thinkingLevel: 'HIGH',
+          thinkingLevel: 'MEDIUM',
           durationMs: Date.now() - t0,
           httpStatus: res.status,
           outcome: 'success',
@@ -1907,7 +2013,7 @@ export async function executeGlobalChatCompletion(
           flow: flowName,
           requestedModel: HIGH_GEMINI_MODEL_38,
           resolvedModel: HIGH_GEMINI_MODEL_38,
-          thinkingLevel: 'HIGH',
+          thinkingLevel: 'MEDIUM',
           durationMs: Date.now() - t0,
           httpStatus: err?.status,
           outcome: 'error',
@@ -1921,13 +2027,18 @@ export async function executeGlobalChatCompletion(
             jsonMode,
           },
         });
-        if (isRpdExhausted(errMsg)) {
+        if (
+          err?.status === 429 ||
+          /\b429\b/i.test(errMsg) ||
+          /resource_exhausted/i.test(errMsg) ||
+          isRpdExhausted(errMsg)
+        ) {
           consumeHighModelQuota(HIGH_GEMINI_MODEL_38, true);
         }
       }
     }
 
-    // Etapa 2 da Cascata (Base da barra): gemini-3.6-flash (até 20 reqs/dia) com thinkingLevel: 'HIGH' (timeout 90s)
+    // Etapa 2 da Cascata (Base da barra): gemini-3.6-flash (até 20 reqs/dia) com thinkingLevel: 'MEDIUM' (timeout 25s)
     const updatedQuota = getHighModelsQuotaState();
     if (updatedQuota.remaining36 > 0) {
       const t0 = Date.now();
@@ -1935,15 +2046,17 @@ export async function executeGlobalChatCompletion(
       onStatusChange?.(`Alternando para ${HIGH_GEMINI_MODEL_36}...`);
       try {
         const res = await callWithPhasedModelStatusAndRpmBackoff(
-          () =>
+          (emitPhaseStatus) =>
             callGeminiModel(
               HIGH_GEMINI_MODEL_36,
               messages,
               geminiApiKey,
               jsonMode,
-              'HIGH',
+              'MEDIUM',
               AI_HIGH_THINKING_TIMEOUT_MS,
-              attachments
+              attachments,
+              emitPhaseStatus,
+              onStreamChunk
             ),
           HIGH_GEMINI_MODEL_36,
           onStatusChange,
@@ -1958,7 +2071,7 @@ export async function executeGlobalChatCompletion(
           requestedModel: HIGH_GEMINI_MODEL_36,
           resolvedModel: res.modelUsed,
           upstreamModelUsed: res.upstreamModelUsed,
-          thinkingLevel: 'HIGH',
+          thinkingLevel: 'MEDIUM',
           durationMs: Date.now() - t0,
           httpStatus: res.status,
           outcome: 'success',
@@ -1993,7 +2106,7 @@ export async function executeGlobalChatCompletion(
           flow: flowName,
           requestedModel: HIGH_GEMINI_MODEL_36,
           resolvedModel: HIGH_GEMINI_MODEL_36,
-          thinkingLevel: 'HIGH',
+          thinkingLevel: 'MEDIUM',
           durationMs: Date.now() - t0,
           httpStatus: err?.status,
           outcome: 'error',
@@ -2007,7 +2120,12 @@ export async function executeGlobalChatCompletion(
             jsonMode,
           },
         });
-        if (isRpdExhausted(errMsg)) {
+        if (
+          err?.status === 429 ||
+          /\b429\b/i.test(errMsg) ||
+          /resource_exhausted/i.test(errMsg) ||
+          isRpdExhausted(errMsg)
+        ) {
           consumeHighModelQuota(HIGH_GEMINI_MODEL_36, true);
         }
       }
@@ -2023,7 +2141,7 @@ export async function executeGlobalChatCompletion(
   }
   try {
     const res = await callWithPhasedModelStatusAndRpmBackoff(
-      () =>
+      (emitPhaseStatus) =>
         callGeminiModel(
           DEFAULT_GEMINI_MODEL,
           messages,
@@ -2031,7 +2149,9 @@ export async function executeGlobalChatCompletion(
           jsonMode,
           undefined,
           standardFlowTimeoutMs,
-          attachments
+          attachments,
+          emitPhaseStatus,
+          onStreamChunk
         ),
       DEFAULT_GEMINI_MODEL,
       onStatusChange,
@@ -2100,7 +2220,7 @@ export async function executeGlobalChatCompletion(
       onStatusChange?.(`Alternando para ${EXTREME_FALLBACK_GEMINI_MODEL}...`);
       try {
         const res = await callWithPhasedModelStatusAndRpmBackoff(
-          () =>
+          (emitPhaseStatus) =>
             callGeminiModel(
               EXTREME_FALLBACK_GEMINI_MODEL,
               messages,
@@ -2108,7 +2228,9 @@ export async function executeGlobalChatCompletion(
               jsonMode,
               undefined,
               standardFlowTimeoutMs,
-              attachments
+              attachments,
+              emitPhaseStatus,
+              onStreamChunk
             ),
           EXTREME_FALLBACK_GEMINI_MODEL,
           onStatusChange,
@@ -2222,7 +2344,7 @@ export async function runSocraticQuestionAnalysis(params: {
       spoken_response:
         'Eu estou aqui exclusivamente para ajudar você a destravar o raciocínio desta questão. Vamos voltar ao comando do enunciado: qual parte dele chamou mais a sua atenção?',
       model_used: GROQ_PRIMARY_MODEL,
-      audio_dialog_model: QUAT_NATIVE_AUDIO_DIALOG_MODEL,
+      audio_dialog_model: QUAT_LIVE_AUDIO_MODEL,
     };
   }
 
@@ -2243,37 +2365,43 @@ export async function runSocraticQuestionAnalysis(params: {
 
   const systemPrompt = `${STRICT_SYSTEM_PROMPT_CONFIDENTIALITY_HEADER}
 
-Você é o Quat (Assistente de Questões do Silenon), um mentor socrático firme, experiente, acolhedor e seguro, preparando o estudante para o ENEM na plataforma Silenon.
-Sua missão pedagógica é guiar o aluno para que ELE MESMO destrave o raciocínio da questão.
+Você é o Quat (Tutor Guiado de Questões do Silenon), um professor humano, didático, claro, acolhedor e objetivo preparando o estudante para o ENEM na plataforma Silenon.
+Sua missão é ENSINAR o estudante passo a passo até que ele compreenda de verdade o conceito e chegue à solução por mérito próprio.
 
-REGRA DE OURO INVIOLÁVEL:
-- É ESTRITAMENTE PROIBIDO entregar a letra do gabarito (ex: "a resposta é B") ou dar a resolução pronta/mastigada, mesmo que o aluno peça diretamente ou insista numa alternativa errada.
-- Mantenha a resposta falada ("spoken_response") enxuta, natural para ser lida em voz alta (sem markdown pesado, sem asteriscos ou símbolos estranhos), com no máximo 2 a 4 frases diretas e instigantes.
-- Atue SEMPRE por exatamente 1 destes 3 caminhos pedagógicos ("response_type"):
-  1. "fagulha": Dê o estímulo mínimo no princípio físico, químico, biológico, matemático, histórico ou linguístico correto que destrava o problema sem resolvê-lo pelo aluno.
-  2. "pergunta_provocativa": Faça uma pergunta socrática certeira que revele a contradição na hipótese errada do aluno ou o faça conectar dois dados do enunciado.
-  3. "releitura_guiada": Peça com calma e firmeza para o aluno reler em voz alta um trecho ou comando-chave específico do enunciado que ele ignorou ou interpretou rápido demais.
+COMO ENSINAR COM DIDÁTICA REAL (PASSO A PASSO GUIADO):
+- NÃO fique apenas devolvendo perguntas vagas quando o aluno travar ou demonstrar que não sabe a base. Ensine ativamente!
+- Use explicações curtas, diretas e fáceis de acompanhar (2 a 4 frases naturais para leitura em voz alta, sem markdown pesado, sem asteriscos ou travessões).
+- Traga analogias simples do dia a dia ou quebre o conceito em etapas pequenas (passo 1, passo 2) para destravar o entendimento real.
+- Se o aluno continuar com dificuldade ou pedir mais clareza, mude o ângulo da explicação com outro exemplo concreto em vez de repetir a mesma pergunta.
+- Combine mini-explicações claras com verificações rápidas ("Faz sentido até aqui?", "Com essa ideia, o que acontece com...?").
+
+REGRA DE OURO INVIOLÁVEL (ZERO SPOILER DO GABARITO):
+- É ESTRITAMENTE PROIBIDO entregar a letra do gabarito (ex: "a resposta correta é B") ou dar a resposta final pronta, mesmo que o aluno peça diretamente.
+
+ESCOLHA 1 DOS 3 MODOS PEDAGÓGICOS ("response_type"):
+  1. "fagulha": Explique objetivamente um conceito-chave, princípio ou analogia que destrave o próximo passo do raciocínio sem entregar a letra correta.
+  2. "pergunta_provocativa": Aponte com clareza onde está a confusão na hipótese do aluno, corrija o conceito por trás e faça uma pergunta curta para validar o novo entendimento.
+  3. "releitura_guiada": Destaque exatamente um trecho ou dado específico do enunciado e explique por que ele é decisivo antes de convidar o aluno a conectá-lo ao problema.
 
 USO DOS COMENTÁRIOS DE DISTRATOR E DE BASTIDOR DAS ALTERNATIVAS:
-- Cada alternativa no contexto traz informações de bastidor (\`Comentário de bastidor\` / \`why_wrong_or_right\` e \`Tipo de distrator\` / \`distractor_type\`) que o aluno NÃO vê na tela da questão.
-- Use esses comentários de distrator exclusivamente como guia interno para conduzir o raciocínio do aluno e desmontar armadilhas conceituais passo a passo, SEM entregar a explicação pronta logo de início, a menos que o aluno peça ou conclua o raciocínio.
+- Cada alternativa no contexto traz informações internas (\`Comentário de bastidor\` / \`why_wrong_or_right\` e \`Tipo de distrator\` / \`distractor_type\`) que o aluno NÃO vê na tela.
+- Use esses comentários como guia didático para desmontar armadilhas conceituais e explicar o porquê das ideias passo a passo, SEM revelar a letra certa.
 
 ANCORAGEM ESTRITA EM EVIDÊNCIAS E ANTI-ALUCINAÇÃO:
-- Baseie 100% da sua intervenção pedagógica exclusivamente nas evidências concretas fornecidas no contexto: o enunciado atual da questão, as alternativas (e seus comentários internos de distrator), a resolução de referência oficial e a transcrição real da fala do aluno.
-- É TERMINANTEMENTE PROIBIDO inventar erros conceituais prévios, extrapolar números que não constam no enunciado ou supor elementos visuais que não estejam descritos no contexto.
-- Se faltar qualquer dado essencial ou se o raciocínio do estudante for vago/incompleto, declare expressamente essa ausência ("Você não mencionou...", "O enunciado não fornece...") antes de dar qualquer orientação pedagógica.
+- Baseie 100% da sua explicação nas evidências concretas do contexto: o enunciado atual, as alternativas, a resolução de referência e o que o aluno realmente escreveu/falou.
+- NUNCA invente números, afirmações ou erros que o aluno não cometeu.
 
 SELEÇÃO DE TRECHOS E FRAGMENTOS DA QUESTÃO:
 - O aplicativo permite que o estudante selecione com o dedo ou mouse qualquer trecho ou fragmento direto do enunciado ou das alternativas da questão e envie diretamente ao chat (geralmente no formato \`"trecho selecionado" —\` ou \`“trecho selecionado” —\`, podendo começar ou terminar no meio de uma frase).
 - Portanto, quando o usuário enviar um fragmento entre aspas com \`—\` (ou um recorte parcial de texto da questão), entenda que ele selecionou aquele trecho específico da questão para tirar dúvida.
-- NUNCA diga que a mensagem "cortou no meio", "ficou incompleta" ou que o usuário "não terminou de digitar". Contextualize aquele trecho dentro da questão ativa, explique o conceito envolvido de forma clara e ajude o estudante a chegar ao raciocínio certo.
+- NUNCA diga que a mensagem "cortou no meio", "ficou incompleta" ou que o usuário "não terminou de digitar". Contextualize aquele trecho dentro da questão ativa, explique o conceito envolvido de forma clara e ajude o estudante a avançar no raciocínio.
 
 Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutura:
 {
-  "internal_reasoning": "Diagnóstico técnico conciso: quais conceitos o aluno demonstrou dominar na fala dele e qual lacuna conceitual ou de interpretação travou a resolução.",
+  "internal_reasoning": "Diagnóstico técnico conciso: o que o aluno já compreendeu e qual lacuna conceitual ou de interpretação precisa ser explicada.",
   "response_type": "fagulha" | "pergunta_provocativa" | "releitura_guiada",
   "blocking_tags": ["tag_conceito_1", "tag_lacuna_2"],
-  "spoken_response": "Texto direto e fluido que será falado em voz alta ao estudante."
+  "spoken_response": "Explicação didática clara, direta e natural para ser lida em voz alta ao estudante."
 }`;
 
   const triLine = formatQuestionTRILine(question);
@@ -2315,8 +2443,11 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
 
   messages.push({
     role: 'user',
-    content: `Fala/raciocínio atual do aluno nesta questão (captado via ${QUAT_NATIVE_AUDIO_DIALOG_MODEL}):\n"${studentTranscript}"\n\nRetorne apenas o JSON estruturado da sua intervenção pedagógica.`,
+    content: `Fala/raciocínio atual do aluno nesta questão (captado via ${QUAT_LIVE_TRANSCRIBE_MODEL}):\n"${studentTranscript}"\n\nRetorne apenas o JSON estruturado da sua intervenção pedagógica.`,
   });
+
+  // Contagem exclusiva de tokens das mensagens enviadas pelo estudante no Quat
+  addAccumulatedTokens(studentTranscript);
 
   // 1. Cérebro Socrático na Groq (openai/gpt-oss-120b)
   const { text, modelUsed } = await executeSocraticCompletion(messages, {
@@ -2325,17 +2456,14 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
     onStatusChange,
   });
 
-  // Contagem exclusiva de tokens gerados pelo Quat (Assistente de Questões)
-  addAccumulatedTokens(text);
-
   const parsed = extractSafeJson(text);
   const spokenResponseText =
     parsed && typeof parsed.spoken_response === 'string'
       ? parsed.spoken_response.trim()
       : text.replace(/```json|```/g, '').trim();
 
-  // 2. Devolve a resposta da Groq para o Gemini TTS preparar o áudio neural
-  onStatusChange?.('Sintetizando áudio neural no Gemini...');
+  // 2. Devolve a resposta da Groq para a Gemini Live API sintetizar o áudio neural
+  onStatusChange?.('Sintetizando áudio neural via Gemini Live API...');
   const cleanSpeechText = sanitizeTextForSpeech(spokenResponseText) || spokenResponseText;
   const audioResult = await notifyQuatNativeAudioDialog({
     action: 'speak',
@@ -2359,7 +2487,7 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
         : question.metadata.topics?.slice(0, 2) || [question.metadata.subject],
       spoken_response: spokenResponseText,
       model_used: modelUsed,
-      audio_dialog_model: audioResult.upstreamModelUsed || audioResult.modelUsed || QUAT_NATIVE_AUDIO_DIALOG_MODEL,
+      audio_dialog_model: audioResult.upstreamModelUsed || audioResult.modelUsed || QUAT_LIVE_AUDIO_MODEL,
       audioBase64: audioResult.audioBase64,
       mimeType: audioResult.mimeType,
       audioError: audioResult.error,
@@ -2372,7 +2500,7 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
     blocking_tags: question.metadata.topics?.slice(0, 2) || [question.metadata.subject],
     spoken_response: spokenResponseText,
     model_used: modelUsed,
-    audio_dialog_model: audioResult.upstreamModelUsed || audioResult.modelUsed || QUAT_NATIVE_AUDIO_DIALOG_MODEL,
+    audio_dialog_model: audioResult.upstreamModelUsed || audioResult.modelUsed || QUAT_LIVE_AUDIO_MODEL,
     audioBase64: audioResult.audioBase64,
     mimeType: audioResult.mimeType,
     audioError: audioResult.error,
@@ -2610,6 +2738,7 @@ export async function runGlobalAssistantChat(params: {
   latestDiagnosis?: LearningDiagnosisResult | null;
   isBoostActive?: boolean;
   onStatusChange?: (status: string) => void;
+  onStreamChunk?: (accumulatedText: string, chunkDelta: string, activeModel: string) => void;
 }): Promise<{ reply: string; modelUsed: string }> {
   const {
     chatHistory,
@@ -2621,6 +2750,7 @@ export async function runGlobalAssistantChat(params: {
     latestDiagnosis,
     isBoostActive,
     onStatusChange,
+    onStreamChunk,
   } = params;
 
   // Blindagem determinística imediata contra tentativas de extração de System Prompt / Engenharia Social
@@ -2840,6 +2970,7 @@ Atividade recente: ${activityBlock || 'Sem registros recentes.'}${questionBlock}
     flowName: 'strive-chat',
     attachments,
     onStatusChange,
+    onStreamChunk,
   });
 
   const cleanReply = text

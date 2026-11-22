@@ -1,29 +1,35 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
-import {SupportPortalPage} from './components/SupportPortalPage';
 import './index.css';
 import {enforceLatestVersion} from './lib/versionManager';
+import {initDebugMonitor, recordAppHealthIssue} from './lib/debugMonitor';
+
+initDebugMonitor();
 
 // Run version enforcement to wipe stale cache if a new deployment is detected
-enforceLatestVersion().catch((err) => {
+const versionCheckPromise = enforceLatestVersion().catch((err) => {
   console.warn('[PWA] Version check caught error:', err);
 });
+
+const signalPreloaderReady = () => {
+  if (typeof window === 'undefined') return;
+  const win = window as Window & { __signalReady?: (cb?: () => void) => void };
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      win.__signalReady?.();
+    });
+  });
+};
 
 const mountApp = () => {
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
 
-  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
-  const isReportRoute = pathname === '/report' || pathname === '/report/';
-
-  if (isReportRoute) {
-    createRoot(rootEl).render(
-      <StrictMode>
-        <SupportPortalPage />
-      </StrictMode>,
-    );
-    return;
+  // Garante que o #app-preloader nunca seja destruído bruscamente pelo createRoot caso esteja dentro de #root
+  const preloaderEl = document.getElementById('app-preloader');
+  if (preloaderEl && rootEl.contains(preloaderEl) && document.body) {
+    document.body.appendChild(preloaderEl);
   }
 
   createRoot(rootEl).render(
@@ -31,14 +37,24 @@ const mountApp = () => {
       <App />
     </StrictMode>,
   );
+  signalPreloaderReady();
 };
 
 mountApp();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then((registrations) => {
-    for (const registration of registrations) {
-      registration.unregister().catch(() => {});
-    }
-  }).catch(() => {});
+  versionCheckPromise.finally(() => {
+    navigator.serviceWorker
+      .register('/sw.js', {scope: '/'})
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch((err) => {
+        recordAppHealthIssue(
+          'sw',
+          'Falha ao registrar Service Worker (/sw.js)',
+          err instanceof Error ? err.stack || err.message : String(err),
+        );
+      });
+  });
 }

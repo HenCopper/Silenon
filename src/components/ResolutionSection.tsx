@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
   CheckCircle2, 
-  XCircle, 
   Sparkles, 
   ChevronDown, 
   ChevronUp, 
@@ -37,20 +36,16 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
   onSaveNote,
   isGenerating = false,
 }) => {
-  const [showCoT, setShowCoT] = useState(!isCorrect);
+  const [showCoT, setShowCoT] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [currentNote, setCurrentNote] = useState(note);
 
   useEffect(() => {
-    if (!isCorrect) {
-      setShowCoT(true);
-    }
+    setShowCoT(false);
   }, [isCorrect, selectedLetter]);
 
   const rawCotContent = resolution.cot_reasoning || (resolution as any).chain_of_thought || (resolution as any).raciocinio || (resolution as any).passo_a_passo || (resolution as any).resolucao || '';
-  const rawPedagogicalContent = resolution.pedagogical_explanation || (resolution as any).explanation || (resolution as any).comentario || (resolution as any).justificativa || '';
   const cotContent = isGenericResolutionText(rawCotContent) ? '' : rawCotContent;
-  const pedagogicalContent = isGenericResolutionText(rawPedagogicalContent) ? '' : rawPedagogicalContent;
   const deducedAnswer = (resolution.deduced_answer || (resolution as any).gabarito || (resolution as any).correct_answer || '').toUpperCase();
 
   const markedLetter = (selectedLetter || deducedAnswer || '').trim().toUpperCase();
@@ -61,7 +56,7 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
     selectedOption && !isGenericResolutionText(selectedOption.why_wrong_or_right)
       ? selectedOption.why_wrong_or_right.trim()
       : '';
-  const singlePedagogicalComment = selectedOptionComment || pedagogicalContent;
+  const singlePedagogicalComment = selectedOptionComment;
 
   const habilidadeInep = metadata?.habilidade_inep?.trim() || '';
   const triSummary = (() => {
@@ -90,53 +85,31 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
 
   return (
     <div className="mt-6 space-y-4 pt-4 border-t border-border">
-      {/* Feedback Banner - Direct & Unambiguous */}
-      <div
-        id="question-feedback-banner"
-        className={`p-4 rounded-xl border flex items-center justify-between gap-3 shadow-xs ${
-          isCorrect
-            ? 'theme-feedback-success bg-success-bg border-success-border text-success'
-            : 'theme-feedback-danger bg-danger-bg border-danger-border text-danger'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          <div className="shrink-0">
-            {isCorrect ? (
+      {/* Feedback Banner — Exibido apenas no acerto (no erro exibe diretamente a explicação da alternativa marcada) */}
+      {isCorrect && (
+        <div
+          id="question-feedback-banner"
+          className="p-4 rounded-xl border flex items-center justify-between gap-3 shadow-xs theme-feedback-success bg-success-bg border-success-border text-success"
+        >
+          <div className="flex items-center gap-3">
+            <div className="shrink-0">
               <div className="w-8 h-8 rounded-full bg-success flex items-center justify-center text-success-contrast shadow-xs theme-feedback-icon-success">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-danger flex items-center justify-center text-danger-contrast shadow-xs theme-feedback-icon-danger">
-                <XCircle className="w-5 h-5" />
-              </div>
-            )}
-          </div>
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm sm:text-base theme-text-primary">
-                {isCorrect ? 'Resposta Correta!' : 'Resposta Incorreta'}
-              </span>
-              {isCorrect && (
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm sm:text-base theme-text-primary">
+                  Resposta Correta!
+                </span>
                 <span className="text-xs font-semibold text-success bg-success-bg border border-success-border px-2 py-0.5 rounded-full theme-feedback-xp-pill">
                   +15 XP
                 </span>
-              )}
+              </div>
             </div>
-            {!isCorrect && (
-              <p className="text-xs opacity-90 leading-relaxed font-medium theme-text-secondary">
-                {selectedLetter ? (
-                  <>
-                    Alternativa marcada: <span className="font-bold">{selectedLetter}</span>. Revise o conceito em{' '}
-                    <span className="font-semibold">Destrinchando</span> e refaça esta questão no Caderno de Erros.
-                  </>
-                ) : (
-                  <>Revise o conceito em Destrinchando e refaça esta questão no Caderno de Erros.</>
-                )}
-              </p>
-            )}
           </div>
         </div>
-      </div>
+      )}
 
       {/* Discrete Post-Answer INEP Skill & TRI Metadata */}
       {(habilidadeInep || triSummary) && (
@@ -156,8 +129,8 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
         </div>
       )}
 
-      {/* Comentário Pedagógico — Exibido apenas quando o aluno ACERTOU, mostrando exclusivamente a justificativa da alternativa marcada */}
-      {isCorrect && (singlePedagogicalComment || isGenerating) && (
+      {/* Comentário Pedagógico — Exibido tanto no acerto quanto no erro, mostrando exclusivamente a justificativa da alternativa marcada */}
+      {(singlePedagogicalComment || isGenerating || selectedOption) && (
         <div
           data-question-selectable="true"
           className="bg-surface-subtle border border-border rounded-lg p-4 space-y-2.5"
@@ -175,16 +148,32 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
             )}
           </div>
 
-          {singlePedagogicalComment && (
-            <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-success-bg/60 border border-success-border/60 text-xs sm:text-sm leading-relaxed text-primary theme-text-primary">
+          {singlePedagogicalComment ? (
+            <div
+              className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs sm:text-sm leading-relaxed text-primary theme-text-primary ${
+                isCorrect
+                  ? 'bg-success-bg/60 border-success-border/60'
+                  : 'bg-danger-bg/60 border-danger-border/60'
+              }`}
+            >
               {markedLetter && (
-                <span className="w-5 h-5 rounded flex items-center justify-center font-bold text-[11px] shrink-0 mt-0.5 bg-success text-success-contrast">
+                <span
+                  className={`w-5 h-5 rounded-lg flex items-center justify-center font-bold text-[11px] shrink-0 mt-0.5 ${
+                    isCorrect
+                      ? 'bg-success text-success-contrast'
+                      : 'bg-danger text-danger-contrast'
+                  }`}
+                >
                   {markedLetter}
                 </span>
               )}
               <span className="flex-1 whitespace-pre-line">{singlePedagogicalComment}</span>
             </div>
-          )}
+          ) : !isGenerating ? (
+            <p className="text-xs text-muted theme-text-muted italic">
+              Configure sua chave de IA para gerar o comentário específico desta alternativa.
+            </p>
+          ) : null}
         </div>
       )}
 
@@ -207,43 +196,45 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
         </div>
       )}
 
-      {/* Destrinchando (Explicação conceitual da pergunta em si, sem revelar o gabarito) */}
-      <div className="border border-border rounded-lg overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowCoT(!showCoT)}
-          className="w-full px-4 py-2.5 bg-surface-subtle flex items-center justify-between text-left text-xs font-medium text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2">
-            <BrainCircuit className="w-3.5 h-3.5 text-accent" />
-            <span>Destrinchando</span>
-            {isGenerating && !cotContent && (
-              <Loader2 className="w-3 h-3 animate-spin text-accent ml-1" />
-            )}
-          </div>
-          {showCoT ? <ChevronUp className="w-4 h-4 text-muted" /> : <ChevronDown className="w-4 h-4 text-muted" />}
-        </button>
-
-        {showCoT && (
-          <div
-            data-question-selectable="true"
-            className="p-4 bg-surface border-t border-border text-sm text-primary theme-text-primary leading-relaxed whitespace-pre-line space-y-2"
+      {/* Destrinchando (Explicação conceitual da pergunta em si — exibido somente quando o aluno acerta) */}
+      {isCorrect && (
+        <div className="border border-border rounded-lg overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowCoT(!showCoT)}
+            className="w-full px-4 py-2.5 bg-surface-subtle flex items-center justify-between text-left text-xs font-medium text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
           >
-            {cotContent ? (
-              cotContent
-            ) : isGenerating ? (
-              <span className="inline-flex items-center gap-2 text-xs text-muted theme-text-muted italic">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-                <span>Destrinchando os conceitos e o raciocínio desta questão...</span>
-              </span>
-            ) : (
-              <span className="text-xs text-muted theme-text-muted italic">
-                Configure sua chave de IA para gerar automaticamente o destrinchamento conceitual desta questão.
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+            <div className="flex items-center gap-2">
+              <BrainCircuit className="w-3.5 h-3.5 text-accent" />
+              <span>Destrinchando</span>
+              {isGenerating && !cotContent && (
+                <Loader2 className="w-3 h-3 animate-spin text-accent ml-1" />
+              )}
+            </div>
+            {showCoT ? <ChevronUp className="w-4 h-4 text-muted" /> : <ChevronDown className="w-4 h-4 text-muted" />}
+          </button>
+
+          {showCoT && (
+            <div
+              data-question-selectable="true"
+              className="p-4 bg-surface border-t border-border text-sm text-primary theme-text-primary leading-relaxed whitespace-pre-line space-y-2"
+            >
+              {cotContent ? (
+                cotContent
+              ) : isGenerating ? (
+                <span className="inline-flex items-center gap-2 text-xs text-muted theme-text-muted italic">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                  <span>Destrinchando os conceitos e o raciocínio desta questão...</span>
+                </span>
+              ) : (
+                <span className="text-xs text-muted theme-text-muted italic">
+                  Configure sua chave de IA para gerar automaticamente o destrinchamento conceitual desta questão.
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Personal Notes Section */}
       <div className="border border-border rounded-lg p-4 space-y-2 bg-surface">
@@ -283,7 +274,7 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
               </button>
               <button
                 onClick={handleSaveNoteClick}
-                className="flex items-center gap-1 px-3 py-1 theme-btn-accent rounded-md text-xs font-medium cursor-pointer"
+                className="flex items-center gap-1 px-3 py-1 theme-btn-accent rounded-lg text-xs font-medium cursor-pointer"
               >
                 <Save className="w-3 h-3" />
                 <span>Salvar</span>

@@ -50,7 +50,7 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
         </button>
 
         <p className="text-xs text-secondary theme-text-secondary">
-          Pressione <kbd className="font-mono text-primary bg-surface-subtle border border-border px-1.5 py-0.5 rounded text-[11px]">Espaço</kbd> ou clique para retomar
+          Pressione <kbd className="font-mono text-primary bg-surface-subtle border border-border px-1.5 py-0.5 rounded-lg text-[11px]">Espaço</kbd> ou clique para retomar
         </p>
       </div>
     </div>

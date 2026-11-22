@@ -306,7 +306,7 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
       <div className="flex items-center justify-between gap-3">
         <button
           onClick={onExit}
-          className="text-xs text-muted hover:text-primary px-2.5 py-1 rounded border border-border transition-colors cursor-pointer flex items-center gap-1"
+          className="text-xs text-muted hover:text-primary px-2.5 py-1 rounded-lg border border-border transition-colors cursor-pointer flex items-center gap-1"
         >
           <X className="w-3.5 h-3.5" />
           <span>Sair</span>
@@ -330,14 +330,14 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
         {/* Taxonomies */}
         <div className="flex items-start sm:items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-            <span className="px-2.5 py-1 bg-accent-subtle text-accent border border-accent/20 font-medium rounded-md">
+            <span className="px-2.5 py-1 bg-accent-subtle text-accent border border-accent/20 font-medium rounded-lg">
               {currentQuestion.metadata.subject}
             </span>
             <span className="text-muted">
               {currentQuestion.metadata.exam_board} • {currentQuestion.metadata.year}
             </span>
             <div 
-              className="group inline-flex items-center px-2 py-1 bg-surface-subtle text-secondary theme-text-secondary font-medium rounded-md text-[11px] border border-border cursor-default transition-all duration-300 ease-out overflow-hidden"
+              className="group inline-flex items-center px-2 py-1 bg-surface-subtle text-secondary theme-text-secondary font-medium rounded-lg text-[11px] border border-border cursor-default transition-all duration-300 ease-out overflow-hidden"
               aria-label="Alternativas Embaralhadas"
             >
               <Shuffle className="w-3 h-3 text-secondary theme-text-secondary shrink-0" aria-hidden="true" />
@@ -348,7 +348,7 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 ml-auto">
-            <div className="flex items-center gap-1 text-[11px] font-mono text-muted bg-surface-subtle px-2 py-0.5 rounded border border-border">
+            <div className="flex items-center gap-1 text-[11px] font-mono text-muted bg-surface-subtle px-2 py-0.5 rounded-lg border border-border">
               <Timer className="w-3 h-3 text-muted" />
               <span>{formatTimer(timeElapsed)}</span>
             </div>
@@ -398,7 +398,7 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
                 className={`w-full flex items-start gap-3 p-3.5 rounded-lg text-left transition-colors ${btnClass}`}
               >
                 <div
-                  className={`w-6 h-6 rounded-md flex items-center justify-center font-bold text-xs shrink-0 ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                     isAnsweredCorrectly && isTarget
                       ? 'bg-success text-success-contrast theme-badge-correct'
                       : isAttemptedWrong

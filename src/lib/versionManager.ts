@@ -18,31 +18,21 @@ export async function enforceLatestVersion(): Promise<boolean> {
     if (currentStored !== APP_BUILD_ID) {
       console.log(`[VersionManager] Version mismatch detected (old: ${currentStored} -> new: ${APP_BUILD_ID}). Purging legacy caches...`);
 
-      // 1. Purge all Workbox and browser CacheStorage entries
+      // 1. Purge legacy Workbox/browser CacheStorage entries (preserving incoming PWA shared zip payload)
       if ('caches' in window) {
         const cacheKeys = await window.caches.keys();
         await Promise.all(
-          cacheKeys.map(async (key) => {
-            console.log(`[VersionManager] Deleting cache: ${key}`);
-            await window.caches.delete(key);
-          })
+          cacheKeys
+            .filter((key) => key !== 'silenon-shared-zip-v1')
+            .map(async (key) => {
+              console.log(`[VersionManager] Deleting cache: ${key}`);
+              await window.caches.delete(key);
+            })
         );
       }
 
       // 2. Save new signature to avoid looping
       localStorage.setItem(BUILD_STORAGE_KEY, APP_BUILD_ID);
-
-      // 3. Check for any active service worker registrations and force unregistration
-      if ('serviceWorker' in navigator) {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        for (const reg of registrations) {
-          try {
-            await reg.unregister();
-          } catch (e) {
-            console.warn('[VersionManager] Service worker unregister failed:', e);
-          }
-        }
-      }
 
       return true;
     }

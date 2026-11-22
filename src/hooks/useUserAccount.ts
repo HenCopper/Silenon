@@ -18,6 +18,7 @@ import {
   mergeCloudDatabasesWithLocal,
   loadEncryptedKeysFromFirestore
 } from '../lib/firebase';
+import { upsertTelemetrySession } from '../lib/telemetry';
 
 interface SyncDataPayload {
   stats: UserStatistics;
@@ -32,6 +33,9 @@ interface SyncDataPayload {
 export function useUserAccount(syncData?: SyncDataPayload) {
   const [userAccount, setUserAccount] = useState<UserAccount>(() => {
     return LocalStorageManager.getUserAccount();
+  });
+  const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(() => {
+    return auth.currentUser?.email || null;
   });
 
   const hydratedUidRef = useRef<string | null>(null);
@@ -48,7 +52,16 @@ export function useUserAccount(syncData?: SyncDataPayload) {
   // Firebase Auth state listener + initial cloud hydration for databases & encrypted keys vault
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setFirebaseUserEmail(firebaseUser?.email || null);
       if (firebaseUser) {
+        void upsertTelemetrySession({
+          uid: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          displayName: firebaseUser.displayName || 'Estudante',
+          provider: 'google',
+          online: true,
+        });
+
         setUserAccount((prev) => {
           if (prev.provider !== 'google' || prev.id !== firebaseUser.uid || prev.email !== firebaseUser.email) {
             const updated: UserAccount = {
@@ -97,6 +110,10 @@ export function useUserAccount(syncData?: SyncDataPayload) {
         }
       } else {
         hydratedUidRef.current = null;
+        void upsertTelemetrySession({
+          provider: 'local',
+          online: true,
+        });
       }
     });
     return () => unsubscribe();
@@ -158,5 +175,6 @@ export function useUserAccount(syncData?: SyncDataPayload) {
   return {
     userAccount,
     setUserAccount,
+    firebaseUserEmail,
   };
 }

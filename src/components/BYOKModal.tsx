@@ -198,7 +198,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     <AnimatePresence>
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-canvas/80 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 overflow-y-auto bg-canvas/80 backdrop-blur-xs"
           onClick={onClose}
         >
           <motion.div
@@ -351,7 +351,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                             Google Gemini
                           </h3>
                           {geminiApiKey.trim().length > 10 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-success-bg text-success font-semibold">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-success-bg text-success font-semibold">
                               Ativa
                             </span>
                           )}
@@ -424,7 +424,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                             Groq Cloud
                           </h3>
                           {groqApiKey.trim().length > 10 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-success-bg text-success font-semibold">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-success-bg text-success font-semibold">
                               Ativa
                             </span>
                           )}
@@ -485,7 +485,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         <span className="text-xs font-semibold text-primary">
                           Salvar no Cofre da Conta Google (PIN de 4 dígitos)
                         </span>
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-surface border border-border text-muted">
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-lg bg-surface border border-border text-muted">
                           Protegido com PIN
                         </span>
                       </div>

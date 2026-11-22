@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { StudyMode, FilterState, UserStatistics, QuestionDatabase, UserAccount } from '../types/question';
 import { MemorizLogo } from './MemorizLogo';
+import { useTipsPreference } from './DisableTipsModal';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -76,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [isStatusTreeOpen, setIsStatusTreeOpen] = useState(false);
   const [isSubjectsTreeOpen, setIsSubjectsTreeOpen] = useState(false);
+  const { showTips } = useTipsPreference();
 
   // Prevent background scrolling when sidebar is open
   useEffect(() => {
@@ -249,7 +251,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="text"
                   value={filters.searchQuery}
                   onChange={(e) => onChangeFilters({ ...filters, searchQuery: e.target.value })}
-                  placeholder={filters.isRegexSearch ? "Regex ex: (furto|roubo), art\\.\\s*\\d+" : "Buscar termo ou código..."}
+                  aria-label="Buscar questões por termo ou código"
+                  placeholder={
+                    showTips
+                      ? filters.isRegexSearch
+                        ? "Regex ex: (furto|roubo), art\\.\\s*\\d+"
+                        : "Buscar termo ou código..."
+                      : ""
+                  }
                   className={`w-full pl-9 pr-16 py-2 theme-input rounded-lg text-xs ${
                     filters.isRegexSearch
                       ? 'border-accent font-mono text-[11px]'
@@ -262,7 +271,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeFilters({ ...filters, isRegexSearch: !filters.isRegexSearch })}
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded-lg text-[11px] font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
                       filters.isRegexSearch
                         ? 'bg-accent text-accent-contrast shadow-xs'
                         : 'text-muted hover:text-primary hover:bg-surface-subtle'
@@ -277,7 +286,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeFilters({ ...filters, searchQuery: '' })}
-                      className="p-1 text-muted hover:text-primary rounded cursor-pointer"
+                      className="p-1 text-muted hover:text-primary rounded-lg cursor-pointer"
                       title="Limpar busca"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -317,7 +326,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 <div className="flex items-center gap-1.5 shrink-0 pl-2">
                   <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium ${
                       filters.status !== 'all'
                         ? 'bg-accent text-accent-contrast font-semibold'
                         : 'bg-surface text-secondary border border-border'
@@ -325,7 +334,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     {activeStatusInfo.label}
                   </span>
-                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-surface border border-border text-primary">
+                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg bg-surface border border-border text-primary">
                     {activeStatusInfo.count}
                   </span>
                 </div>
@@ -343,35 +352,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'all' })}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'all'
                             ? 'theme-chip-active font-semibold'
                             : 'theme-chip-inactive'
                         }`}
                       >
                         <span>Todas</span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
                           filters.status === 'all' ? 'bg-accent-contrast/20 text-accent-contrast' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.all}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'unanswered' })}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'unanswered'
                             ? 'theme-chip-active font-semibold'
                             : 'theme-chip-inactive'
                         }`}
                       >
                         <span>Novas</span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
                           filters.status === 'unanswered' ? 'bg-accent-contrast/20 text-accent-contrast' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.unanswered}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'correct' })}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'correct'
                             ? 'bg-success-bg text-success border border-success-border font-semibold'
                             : 'theme-chip-inactive'
@@ -381,14 +390,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <CheckCircle2 className="w-3 h-3 text-success" />
                           <span>Acertos</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
                           filters.status === 'correct' ? 'bg-success/20 text-success' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.correct}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'wrong' })}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'wrong'
                             ? 'bg-danger-bg text-danger border border-danger-border font-semibold'
                             : 'theme-chip-inactive'
@@ -398,14 +407,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <XCircle className="w-3 h-3 text-danger" />
                           <span>Erros</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
                           filters.status === 'wrong' ? 'bg-danger/20 text-danger' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.wrong}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'bookmarked' })}
-                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors col-span-2 cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors col-span-2 cursor-pointer ${
                           filters.status === 'bookmarked'
                             ? 'theme-badge-accent shadow-xs font-semibold'
                             : 'theme-chip-inactive'
@@ -415,7 +424,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <Bookmark className={`w-3 h-3 ${filters.status === 'bookmarked' ? 'fill-current text-accent' : 'text-muted'}`} />
                           <span>Marcadas / Salvas</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
                           filters.status === 'bookmarked' ? 'theme-badge-accent font-bold' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.bookmarked}</span>
                       </button>
@@ -448,7 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 <div className="flex items-center gap-1.5 min-w-0 max-w-[50%] pl-2">
                   <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium truncate ${
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium truncate ${
                       filters.subject !== 'all'
                         ? 'bg-accent text-accent-contrast font-semibold'
                         : 'bg-surface text-secondary border border-border'
@@ -456,7 +465,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     {activeSubjectLabel}
                   </span>
-                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-surface border border-border text-primary shrink-0">
+                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg bg-surface border border-border text-primary shrink-0">
                     {activeSubjectCount}
                   </span>
                 </div>
@@ -473,14 +482,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="pl-3 ml-2 border-l-2 border-border space-y-1 pt-2.5">
                     <button
                       onClick={() => onChangeFilters({ ...filters, subject: 'all' })}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
                         filters.subject === 'all'
                           ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
                           : 'text-secondary hover:bg-surface-subtle'
                       }`}
                     >
                       <span>Todas as Disciplinas</span>
-                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded min-w-[26px] text-center shrink-0 ${
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-lg min-w-[26px] text-center shrink-0 ${
                         filters.subject === 'all' ? 'bg-accent-contrast/20 text-accent-contrast border border-transparent' : 'text-primary bg-surface-subtle border border-border'
                       }`}>{totalAll}</span>
                     </button>
@@ -492,14 +501,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <button
                           key={s}
                           onClick={() => onChangeFilters({ ...filters, subject: isSelected ? 'all' : s })}
-                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
                               : 'text-secondary hover:bg-surface-subtle'
                           }`}
                         >
                           <span className="truncate pr-2">{s}</span>
-                          <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded min-w-[26px] text-center shrink-0 ${
+                          <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-lg min-w-[26px] text-center shrink-0 ${
                             isSelected ? 'bg-accent-contrast/20 text-accent-contrast border border-transparent' : 'text-primary bg-surface-subtle border border-border'
                           }`}>{count}</span>
                         </button>

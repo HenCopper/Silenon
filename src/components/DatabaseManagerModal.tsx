@@ -1,21 +1,23 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   X, 
   Database, 
   Upload, 
-  Download, 
   RefreshCw, 
   CheckCircle2, 
   AlertCircle, 
-  FileJson,
   Trash2,
-  Edit2,
   Check,
   Layers,
   Sparkles,
-  ArrowRight,
   FolderOpen,
-  Filter
+  Compass,
+  Library,
+  Search,
+  Download,
+  ExternalLink,
+  Loader2,
+  BookOpen,
 } from 'lucide-react';
 import { Question, QuestionDatabase } from '../types/question';
 import { LiveSwitch } from './ui/LiveSwitch';
@@ -26,6 +28,12 @@ import { countUniqueQuestions } from '../lib/duplicateEngine';
 import { normalizeQuestionToSchemaV2, SCHEMA_V2_VERSION } from '../lib/schemaV2Migrator';
 import { importQuestionBankFromZip } from '../lib/zipBankImporter';
 import { DisableTipsModal, useTipsPreference } from './DisableTipsModal';
+import {
+  HubCatalogItem,
+  fetchHubCatalog,
+  extractFilenameFromUrl,
+  findInstalledDatabaseForCatalogItem,
+} from '../lib/hubCatalog';
 
 interface DatabaseManagerModalProps {
   isOpen: boolean;
@@ -81,6 +89,15 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
   const [isDisableTipsModalOpen, setIsDisableTipsModalOpen] = useState<boolean>(false);
   const { showTips } = useTipsPreference();
 
+  // Top Tabs: Biblioteca (installed) vs Explorar (hub catalog)
+  const [activeTab, setActiveTab] = useState<'library' | 'explore'>('library');
+  const [catalogItems, setCatalogItems] = useState<HubCatalogItem[]>([]);
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
+  const [installingCatalogId, setInstallingCatalogId] = useState<string | null>(null);
+
   // Reset internal state to original RAM state whenever modal opens or closes
   useEffect(() => {
     setFeedback(null);
@@ -91,7 +108,35 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
     setEditingName('');
     setIsDraggingOver(false);
     setIsProcessingFile(false);
+    setActiveTab('library');
+    setCatalogSearch('');
+    setInstallingCatalogId(null);
   }, [isOpen]);
+
+  // Load Hub catalog when Explorar tab is opened
+  const loadCatalog = async () => {
+    setIsLoadingCatalog(true);
+    setCatalogError(null);
+    try {
+      const items = await fetchHubCatalog();
+      setCatalogItems(items);
+      setSelectedCatalogId((prev) =>
+        prev && items.some((item) => item.id === prev) ? prev : items[0]?.id ?? null
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível carregar o catálogo.';
+      setCatalogError(msg);
+    } finally {
+      setIsLoadingCatalog(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'explore') return;
+    if (catalogItems.length === 0 && !isLoadingCatalog) {
+      void loadCatalog();
+    }
+  }, [isOpen, activeTab]);
 
   // Prevent background scrolling when modal is open
   useEffect(() => {
@@ -103,6 +148,23 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
       };
     }
   }, [isOpen]);
+
+  const filteredCatalogItems = useMemo(() => {
+    const query = catalogSearch.trim().toLowerCase();
+    if (!query) return catalogItems;
+    return catalogItems.filter((item) => {
+      const haystack = `${item.title} ${item.bank} ${item.year} ${item.description}`.toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [catalogItems, catalogSearch]);
+
+  const selectedCatalogItem = useMemo(() => {
+    if (filteredCatalogItems.length === 0) return null;
+    return (
+      filteredCatalogItems.find((item) => item.id === selectedCatalogId) ||
+      filteredCatalogItems[0]
+    );
+  }, [filteredCatalogItems, selectedCatalogId]);
 
   if (!isOpen) return null;
 
@@ -284,7 +346,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
 
   const handleConfirmStagedUpload = () => {
     if (!stagedUpload) return;
-    const finalName = stagedUpload.chosenName.trim() || 'Novo Banco de Questões';
+    const finalName = stagedUpload.chosenName.trim() || 'Novo Caderno';
 
     onAddDatabase(
       {
@@ -298,9 +360,48 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
 
     setFeedback({
       type: 'success',
-      message: `Banco "${finalName}" adicionado com sucesso! (${stagedUpload.rawQuestions.length} questões)`,
+      message: `Caderno "${finalName}" adicionado à Biblioteca! (${stagedUpload.rawQuestions.length} questões)`,
     });
     setStagedUpload(null);
+  };
+
+  const handleInstallCatalogItem = async (item: HubCatalogItem) => {
+    if (installingCatalogId) return;
+    setInstallingCatalogId(item.id);
+    setFeedback(null);
+    try {
+      const response = await fetch(item.zipUrl);
+      if (!response.ok) {
+        throw new Error(`Falha ao baixar o caderno (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const filename = extractFilenameFromUrl(item.zipUrl);
+      const file = new File([blob], filename, { type: 'application/zip' });
+      const imported = await importQuestionBankFromZip(file);
+
+      onAddDatabase(
+        {
+          name: item.title || imported.name,
+          filename,
+          databaseId: imported.databaseId || item.id,
+          questions: imported.questions,
+        },
+        false
+      );
+
+      setFeedback({
+        type: 'success',
+        message: `"${item.title}" adicionado à sua Biblioteca (${imported.questions.length} questões).`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível adicionar este caderno.';
+      setFeedback({
+        type: 'error',
+        message: msg,
+      });
+    } finally {
+      setInstallingCatalogId(null);
+    }
   };
 
   const handleStartRename = (db: QuestionDatabase) => {
@@ -409,7 +510,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 backdrop-blur-xs p-3 sm:p-4 animate-in fade-in duration-150 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/80 backdrop-blur-xs p-3 sm:p-4 animate-in fade-in duration-150 overflow-y-auto"
     >
       <div 
         id="database-manager-card"
@@ -417,7 +518,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
-        className="theme-modal rounded-2xl max-w-2xl w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
+        className="theme-modal rounded-2xl max-w-3xl w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
       >
         {/* Drag & Drop Visual Overlay */}
         {isDraggingOver && (
@@ -441,11 +542,11 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         <div className="p-4 sm:p-5 border-b border-border shrink-0 flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="p-2 theme-badge-accent rounded-lg shrink-0">
-              <Database className="w-5 h-5" />
+              <Library className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 className="font-semibold text-base sm:text-lg text-primary leading-tight">
-                Gerenciador de Provas
+                Biblioteca
               </h3>
               {showTips && (
                 <p
@@ -453,7 +554,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                   className="text-[11px] sm:text-xs text-muted hover:text-secondary transition-colors cursor-pointer select-none mt-0.5 leading-snug"
                   title="Clique para configurar a exibição de dicas"
                 >
-                  Gerencie múltiplos arquivos e bancos de perguntas de forma integrada
+                  Gerencie seus cadernos locais e explore mais provas
                 </p>
               )}
             </div>
@@ -462,8 +563,57 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             id="close-db-manager-btn"
             onClick={onClose}
             className="p-1.5 text-muted hover:text-primary rounded-lg hover:bg-surface-subtle transition-colors cursor-pointer shrink-0"
+            aria-label="Fechar Biblioteca"
           >
             <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Top Tabs: Biblioteca | Explorar */}
+        <div
+          role="tablist"
+          aria-label="Seções da Biblioteca"
+          className="px-4 sm:px-5 border-b border-border bg-surface-subtle flex items-center gap-5 shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="tab-library-installed"
+            aria-selected={activeTab === 'library'}
+            onClick={() => setActiveTab('library')}
+            className={`relative py-3 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'library'
+                ? 'text-accent'
+                : 'text-muted hover:text-primary'
+            }`}
+          >
+            <Library className="w-3.5 h-3.5 shrink-0" />
+            <span>Biblioteca</span>
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-md bg-surface border border-border text-secondary">
+              {databases.length}
+            </span>
+            {activeTab === 'library' && (
+              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-library-explore"
+            aria-selected={activeTab === 'explore'}
+            onClick={() => setActiveTab('explore')}
+            className={`relative py-3 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'explore'
+                ? 'text-accent'
+                : 'text-muted hover:text-primary'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 shrink-0" />
+            <span>Explorar</span>
+            {activeTab === 'explore' && (
+              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full" />
+            )}
           </button>
         </div>
 
@@ -505,415 +655,644 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             </div>
           )}
 
-          {/* SECTION A: STAGED UPLOAD & NAMING */}
-          {stagedUpload ? (
-            <div className="p-4 bg-accent-subtle border border-accent/30 rounded-xl space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-200">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-md bg-accent text-accent-contrast">
-                    <Sparkles className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-semibold text-sm text-primary">
-                      Nomear Banco de Questões
-                    </h4>
-                    <p className="text-[11px] text-secondary">
-                      {stagedUpload.rawQuestions.length} questões detectadas no arquivo <span className="font-mono font-medium">{stagedUpload.file.name}</span>
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setStagedUpload(null)}
-                  className="text-muted hover:text-primary p-1 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Name Input */}
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-secondary flex items-center justify-between">
-                  <span>Nome de Identificação:</span>
-                  <div className="flex items-center gap-2">
-                    {stagedUpload.analysis.suggestedFilename !== stagedUpload.chosenName && (
-                      <button
-                        type="button"
-                        onClick={() => setStagedUpload({ ...stagedUpload, chosenName: stagedUpload.analysis.suggestedFilename })}
-                        className="text-[10px] text-accent hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <FolderOpen className="w-3 h-3" />
-                        <span>Usar nome do arquivo</span>
-                      </button>
-                    )}
-                    {stagedUpload.analysis.suggestedCompoundName !== stagedUpload.chosenName && (
-                      <button
-                        type="button"
-                        onClick={() => setStagedUpload({ ...stagedUpload, chosenName: stagedUpload.analysis.suggestedCompoundName })}
-                        className="text-[10px] text-accent hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        <span>Usar nome sugerido</span>
-                      </button>
-                    )}
-                  </div>
-                </label>
-                <input
-                  type="text"
-                  value={stagedUpload.chosenName}
-                  onChange={(e) => setStagedUpload({ ...stagedUpload, chosenName: e.target.value })}
-                  placeholder="Ex: Agente Administrativo - 2026 - IGEDUC - Altos"
-                  className="w-full px-3 py-2 theme-input rounded-lg text-xs"
-                  autoFocus
-                />
-              </div>
-
-              {/* Auto-activate Option */}
-              <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={stagedUpload.activateNow}
-                  onChange={(e) => setStagedUpload({ ...stagedUpload, activateNow: e.target.checked })}
-                  className="sr-only"
-                />
-                <span
-                  className={`w-4 h-4 rounded border transition-colors flex items-center justify-center shrink-0 ${
-                    stagedUpload.activateNow
-                      ? 'bg-accent border-accent text-accent-contrast'
-                      : 'bg-surface-subtle border-border-strong'
-                  }`}
-                >
-                  {stagedUpload.activateNow && <Check className="w-3 h-3" />}
-                </span>
-                <span>Filtrar e navegar neste banco imediatamente após salvar</span>
-              </label>
-
-              {/* Staged Actions - Cancel on left, Save on right */}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setStagedUpload(null)}
-                  className="theme-btn-secondary px-3 py-1.5 rounded-lg cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmStagedUpload}
-                  className="theme-btn-accent flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-medium transition-colors shadow-xs cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Salvar Banco de Questões</span>
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {/* SECTION B: LIST OF SAVED QUESTION DATABASES */}
-          <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h4 className="font-semibold text-sm text-primary">
-                  Bancos de Questões Registrados
-                </h4>
-                {showTips && (
-                  <p
-                    onClick={() => setIsDisableTipsModalOpen(true)}
-                    className="text-[11px] text-muted hover:text-secondary transition-colors cursor-pointer select-none mt-0.5 leading-relaxed max-w-xs sm:max-w-sm"
-                    title="Clique para configurar a exibição de dicas"
-                  >
-                    Selecione um banco individual para filtrar ou filtre todos harmonicamente
-                  </p>
-                )}
-              </div>
-
-              {/* Upload Button */}
-              <div className="flex items-center gap-2 shrink-0">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,.zip"
-                  onChange={handleFileSelected}
-                  className="hidden"
-                  id="upload-bank-input"
-                />
-                <button
-                  id="add-json-bank-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="theme-btn-accent flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                  <span>Adicionar Prova</span>
-                </button>
-              </div>
-            </div>
-
-            {/* In-app Delete Confirmation Banner with Cancel on the left */}
-            {confirmDeleteDb && (
-              <div 
-                id="delete-confirmation-banner"
-                className="p-3.5 bg-danger-bg border border-danger-border rounded-xl space-y-3 animate-in fade-in slide-in-from-top-1 duration-150"
-              >
-                <div className="flex items-start gap-2.5">
-                  <div className="p-1.5 bg-danger text-danger-contrast rounded-md shrink-0 mt-0.5">
-                    <Trash2 className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1 text-xs">
-                    <p className="font-semibold text-danger text-sm">
-                      Excluir o banco &quot;{confirmDeleteDb.name}&quot;?
-                    </p>
-                    <p className="text-danger mt-1 leading-relaxed">
-                      As <strong className="font-bold text-danger">{confirmDeleteDb.questions.length} questões</strong> deste banco serão removidas do aplicativo. Esta ação não pode ser desfeita.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-danger-border">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteDb(null)}
-                    className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    id="confirm-delete-db-action-btn"
-                    onClick={() => {
-                      const dbToDelete = confirmDeleteDb;
-                      onDeleteDatabase(dbToDelete.id);
-                      setConfirmDeleteDb(null);
-                      setFeedback({
-                        type: 'success',
-                        message: `Banco "${dbToDelete.name}" (${dbToDelete.questions.length} questões) foi excluído com sucesso!`,
-                      });
-                    }}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-danger hover:opacity-90 text-danger-contrast rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Confirmar Exclusão</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Quick "Todos os Bancos" Selection Banner */}
-            {databases.length > 0 && (
-              <div 
-                onClick={() => onSelectDatabase('all')}
-                className={`p-3 rounded-lg border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
-                  activeDatabaseId === 'all'
-                    ? 'bg-accent-subtle border-accent/40'
-                    : 'bg-surface-subtle border-border hover:border-border-strong'
-                }`}
-              >
-                <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
-                  <Layers className={`w-4 h-4 mt-0.5 sm:mt-0 shrink-0 ${activeDatabaseId === 'all' ? 'text-accent' : 'text-muted'}`} />
-                  <div className="min-w-0">
-                    <span className={`block ${activeDatabaseId === 'all' ? 'text-accent font-semibold text-xs' : 'text-primary font-semibold text-xs'}`}>
-                      Todos os Bancos Integrados (Unificado)
-                    </span>
-                    <span className="text-[10px] text-muted block mt-0.5">
-                      Pesquise e resolva simultaneamente questões de todos os {databases.length} bancos
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 shrink-0 ml-auto">
-                  <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-surface border border-border text-secondary">
-                    {totalAllQuestions} questões
-                  </span>
-                  
-                  {/* Interruptor Vivo para Todos os Bancos */}
-                  <LiveSwitch
-                    id="switch-all-databases"
-                    checked={activeDatabaseId === 'all'}
-                    onChange={() => onSelectDatabase('all')}
-                    title={activeDatabaseId === 'all' ? "Bancos unificados ativos" : "Ativar todos os bancos unificados"}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Individual Databases Table or Empty State */}
-            {databases.length === 0 ? (
-              <div className="p-8 text-center border-2 border-dashed border-border rounded-xl space-y-3 bg-surface-subtle">
-                <div className="w-10 h-10 rounded-full bg-surface border border-border flex items-center justify-center mx-auto text-muted">
-                  <Database className="w-5 h-5" />
-                </div>
-                <div>
-                  <p className="font-semibold text-xs text-primary">
-                    Nenhuma prova cadastrada
-                  </p>
-                  <p className="text-[11px] text-muted mt-0.5">
-                    Adicione um arquivo de prova ou restaure o banco padrão inicial
-                  </p>
-                </div>
-                <div className="flex items-center justify-center gap-2 pt-1">
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="theme-btn-accent px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                  >
-                    Adicionar Prova
-                  </button>
-                  <button
-                    disabled={isProcessingFile}
-                    onClick={async () => {
-                      setIsProcessingFile(true);
-                      setFeedback(null);
-                      try {
-                        await onRestoreDefault();
-                        setFeedback({
-                          type: 'success',
-                          message: 'Bancos padrão (ENEM 2023, ENEM 2024 e ENEM 2025) restaurados com sucesso.',
-                        });
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : 'Erro desconhecido';
-                        setFeedback({
-                          type: 'error',
-                          message: `Falha ao restaurar bancos padrão: ${msg}`,
-                        });
-                      } finally {
-                        setIsProcessingFile(false);
-                      }
-                    }}
-                    className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {isProcessingFile ? 'Restaurando...' : 'Restaurar Padrão'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-muted px-1">
-                  <span className="font-medium text-[11px]">Bancos cadastrados ({databases.length})</span>
+          {activeTab === 'explore' ? (
+            /* TAB 2: EXPLORAR (OCTOS-INSPIRED HUB) */
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h4 className="font-semibold text-sm text-primary">
+                    Explorar mais cadernos
+                  </h4>
                   {showTips && (
-                    <span
-                      onClick={() => setIsDisableTipsModalOpen(true)}
-                      className="text-xs text-muted hover:text-secondary transition-colors cursor-pointer select-none"
-                      title="Clique para configurar a exibição de dicas"
-                    >
-                      Arraste para o lado para excluir
-                    </span>
+                    <p className="text-[11px] text-muted mt-0.5 leading-relaxed">
+                      Baixe novos cadernos direto para o aparelho e estude offline.
+                    </p>
                   )}
                 </div>
 
-                <div className="space-y-2">
-                  {databases.map((db) => {
-                    const isActive = activeDatabaseId === db.id;
-                    const isEditing = editingDbId === db.id;
+                {/* Simple text search */}
+                <div className="relative w-full sm:w-64 shrink-0">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+                  <input
+                    type="text"
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    aria-label="Buscar cadernos para explorar"
+                    placeholder={showTips ? 'Buscar por nome, banca ou ano...' : ''}
+                    className="w-full pl-8 pr-7 py-1.5 theme-input rounded-lg text-xs"
+                  />
+                  {catalogSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-muted hover:text-primary cursor-pointer"
+                      aria-label="Limpar busca"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {isLoadingCatalog ? (
+                <div className="p-10 rounded-xl border border-border bg-surface-subtle flex flex-col items-center justify-center gap-2.5 text-center">
+                  <Loader2 className="w-5 h-5 text-accent animate-spin" />
+                  <p className="text-xs text-secondary">Carregando catálogo de cadernos...</p>
+                </div>
+              ) : catalogError ? (
+                <div className="p-6 rounded-xl border border-danger-border bg-danger-bg text-center space-y-2.5">
+                  <p className="text-xs font-medium text-danger">{catalogError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadCatalog()}
+                    className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              ) : filteredCatalogItems.length === 0 ? (
+                <div className="p-8 rounded-xl border border-dashed border-border bg-surface-subtle text-center space-y-2">
+                  <BookOpen className="w-5 h-5 text-muted mx-auto" />
+                  <p className="text-xs font-semibold text-primary">Nenhum caderno encontrado</p>
+                  {catalogSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSearch('')}
+                      className="text-xs text-accent hover:underline cursor-pointer"
+                    >
+                      Limpar busca
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                  {/* Left: Compact Cards Grid */}
+                  <div className="md:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {filteredCatalogItems.map((item) => {
+                      const isSelected = selectedCatalogItem?.id === item.id;
+                      const isInstalled = Boolean(findInstalledDatabaseForCatalogItem(item, databases));
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelectedCatalogId(item.id)}
+                          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+                            isSelected
+                              ? 'bg-accent-subtle border-accent shadow-xs'
+                              : 'bg-surface border-border hover:border-border-strong hover:bg-surface-subtle'
+                          }`}
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-semibold text-xs text-primary leading-snug line-clamp-2">
+                                {item.title}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
+                              <span className="px-1.5 py-0.5 rounded-md bg-surface-subtle border border-border text-secondary font-medium">
+                                {item.bank}
+                              </span>
+                              <span className="font-mono">{item.year}</span>
+                              <span>•</span>
+                              <span className="font-mono">{item.questionCount} q.</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1 border-t border-border/60">
+                            {isInstalled ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-success-bg text-success border border-success-border">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>No aparelho</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-medium text-accent">
+                                Disponível
+                              </span>
+                            )}
+                            <span className="text-[10px] text-muted">Ver detalhes</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right (desktop) / Bottom (mobile): Selected Item Details Panel */}
+                  {selectedCatalogItem && (() => {
+                    const installedDb = findInstalledDatabaseForCatalogItem(
+                      selectedCatalogItem,
+                      databases
+                    );
+                    const isInstallingThis = installingCatalogId === selectedCatalogItem.id;
+                    const safeSourceUrl =
+                      selectedCatalogItem.sourceUrl &&
+                      /^https?:\/\//i.test(selectedCatalogItem.sourceUrl)
+                        ? selectedCatalogItem.sourceUrl
+                        : null;
 
                     return (
-                      <DatabaseRow
-                        key={db.id}
-                        db={db}
-                        isActive={isActive}
-                        isEditing={isEditing}
-                        editingName={editingName}
-                        setEditingName={setEditingName}
-                        onSaveRename={handleSaveRename}
-                        onCancelRename={() => setEditingDbId(null)}
-                        onStartRename={handleStartRename}
-                        onExport={handleExportSingleDatabase}
-                        onSelect={() => onSelectDatabase(isActive ? 'all' : db.id)}
-                        onTriggerDelete={(database) => setConfirmDeleteDb(database)}
-                      />
+                      <div className="md:col-span-5 md:sticky md:top-0 p-4 rounded-xl border border-border bg-surface-subtle space-y-4">
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <h5 className="font-bold text-sm text-primary leading-snug">
+                              {selectedCatalogItem.title}
+                            </h5>
+                            {installedDb && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-success-bg text-success border border-success-border shrink-0">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>No aparelho</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-medium">
+                              {selectedCatalogItem.bank}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-mono">
+                              {selectedCatalogItem.year}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-mono">
+                              {selectedCatalogItem.questionCount} questões
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-secondary leading-relaxed">
+                          {selectedCatalogItem.description}
+                        </p>
+
+                        <div className="space-y-2 pt-2 border-t border-border">
+                          {installedDb ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectDatabase(installedDb.id);
+                                setActiveTab('library');
+                              }}
+                              className="w-full py-2 px-3 rounded-lg theme-btn-secondary font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5 text-success" />
+                              <span>No aparelho — Abrir na Biblioteca</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={Boolean(installingCatalogId)}
+                              onClick={() => void handleInstallCatalogItem(selectedCatalogItem)}
+                              className="w-full py-2 px-3 rounded-lg theme-btn-accent font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              {isInstallingThis ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Adicionando...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Adicionar à Biblioteca</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {safeSourceUrl && (
+                            <a
+                              href={safeSourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="w-full py-2 px-3 rounded-lg border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <span>Fonte oficial</span>
+                              <ExternalLink className="w-3 h-3 text-muted" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
                     );
-                  })}
+                  })()}
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* SECTION C: BACKUP & GLOBAL TOOLS */}
-          <div className="pt-4 border-t border-border space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowConfirmRestore(true)}
-                className="flex items-center gap-1.5 text-xs text-muted hover:text-accent transition-colors cursor-pointer self-start sm:self-auto"
-                title="Restaurar banco padrão original"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Restaurar estado original</span>
-              </button>
-
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <input
-                  ref={backupInputRef}
-                  type="file"
-                  accept=".json"
-                  onChange={handleRestoreBackup}
-                  className="hidden"
-                  id="restore-backup-input"
-                />
-                <button
-                  onClick={() => backupInputRef.current?.click()}
-                  className="theme-btn-secondary flex-1 sm:flex-none px-2.5 py-1.5 rounded text-xs font-medium transition-colors text-center cursor-pointer whitespace-nowrap"
-                >
-                  Importar
-                </button>
-                <button
-                  onClick={handleExportFullBackup}
-                  className="theme-btn-accent flex-1 sm:flex-none px-2.5 py-1.5 rounded text-xs font-medium transition-colors shadow-xs text-center cursor-pointer whitespace-nowrap"
-                >
-                  Exportar Backup
-                </button>
-              </div>
+              )}
             </div>
+          ) : (
+            /* TAB 1: BIBLIOTECA (CADERNOS INSTALADOS NO APARELHO) */
+            <>
+              {/* SECTION A: STAGED UPLOAD & NAMING */}
+              {stagedUpload ? (
+                <div className="p-4 bg-accent-subtle border border-accent/30 rounded-xl space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-200">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 rounded-lg bg-accent text-accent-contrast">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h4 className="font-semibold text-sm text-primary">
+                          Nomear Caderno
+                        </h4>
+                        <p className="text-[11px] text-secondary">
+                          {stagedUpload.rawQuestions.length} questões detectadas no arquivo <span className="font-mono font-medium">{stagedUpload.file.name}</span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setStagedUpload(null)}
+                      className="text-muted hover:text-primary p-1 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
-            {/* In-app Confirmation Banner for Restore */}
-            {showConfirmRestore && (
-              <div className="p-3 bg-accent-subtle border border-accent/40 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in duration-150">
-                <div className="text-accent leading-snug">
-                  Substituir todos os bancos pelos <strong className="font-semibold">bancos padrão (ENEM 2023, ENEM 2024 e ENEM 2025)</strong>?
+                  {/* Name Input */}
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-medium text-secondary flex items-center justify-between">
+                      <span>Nome de Identificação:</span>
+                      <div className="flex items-center gap-2">
+                        {stagedUpload.analysis.suggestedFilename !== stagedUpload.chosenName && (
+                          <button
+                            type="button"
+                            onClick={() => setStagedUpload({ ...stagedUpload, chosenName: stagedUpload.analysis.suggestedFilename })}
+                            className="text-[10px] text-accent hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            <span>Usar nome do arquivo</span>
+                          </button>
+                        )}
+                        {stagedUpload.analysis.suggestedCompoundName !== stagedUpload.chosenName && (
+                          <button
+                            type="button"
+                            onClick={() => setStagedUpload({ ...stagedUpload, chosenName: stagedUpload.analysis.suggestedCompoundName })}
+                            className="text-[10px] text-accent hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Usar nome sugerido</span>
+                          </button>
+                        )}
+                      </div>
+                    </label>
+                    <input
+                      type="text"
+                      value={stagedUpload.chosenName}
+                      onChange={(e) => setStagedUpload({ ...stagedUpload, chosenName: e.target.value })}
+                      placeholder="Ex: ENEM 2025 - Dia 2"
+                      className="w-full px-3 py-2 theme-input rounded-lg text-xs"
+                      autoFocus
+                    />
+                  </div>
+
+                  {/* Auto-activate Option */}
+                  <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={stagedUpload.activateNow}
+                      onChange={(e) => setStagedUpload({ ...stagedUpload, activateNow: e.target.checked })}
+                      className="sr-only"
+                    />
+                    <span
+                      className={`w-4 h-4 rounded-lg border transition-colors flex items-center justify-center shrink-0 ${
+                        stagedUpload.activateNow
+                          ? 'bg-accent border-accent text-accent-contrast'
+                          : 'bg-surface-subtle border-border-strong'
+                      }`}
+                    >
+                      {stagedUpload.activateNow && <Check className="w-3 h-3" />}
+                    </span>
+                    <span>Filtrar e navegar neste caderno imediatamente após salvar</span>
+                  </label>
+
+                  {/* Staged Actions - Cancel on left, Save on right */}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+                    <button
+                      type="button"
+                      onClick={() => setStagedUpload(null)}
+                      className="theme-btn-secondary px-3 py-1.5 rounded-lg cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmStagedUpload}
+                      className="theme-btn-accent flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-medium transition-colors shadow-xs cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Salvar na Biblioteca</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
-                  <button
-                    type="button"
-                    disabled={isProcessingFile}
-                    onClick={() => setShowConfirmRestore(false)}
-                    className="theme-btn-secondary px-2.5 py-1 rounded text-xs font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isProcessingFile}
-                    onClick={async () => {
-                      setIsProcessingFile(true);
-                      setFeedback(null);
-                      try {
-                        await onRestoreDefault();
-                        setShowConfirmRestore(false);
-                        setFeedback({
-                          type: 'success',
-                          message: 'Bancos padrão (ENEM 2023, ENEM 2024 e ENEM 2025) restaurados com sucesso.',
-                        });
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : 'Erro desconhecido';
-                        setFeedback({
-                          type: 'error',
-                          message: `Falha ao restaurar bancos padrão: ${msg}`,
-                        });
-                      } finally {
-                        setIsProcessingFile(false);
-                      }
-                    }}
-                    className="px-3 py-1 bg-accent hover:opacity-90 text-accent-contrast rounded text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-50"
-                  >
-                    {isProcessingFile ? 'Restaurando...' : 'Confirmar Restauração'}
-                  </button>
+              ) : null}
+
+              {/* SECTION B: LIST OF SAVED NOTEBOOKS */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h4 className="font-semibold text-sm text-primary">
+                      Cadernos na Biblioteca
+                    </h4>
+                    {showTips && (
+                      <p
+                        onClick={() => setIsDisableTipsModalOpen(true)}
+                        className="text-[11px] text-muted hover:text-secondary transition-colors cursor-pointer select-none mt-0.5 leading-relaxed max-w-xs sm:max-w-sm"
+                        title="Clique para configurar a exibição de dicas"
+                      >
+                        Selecione um caderno individual para filtrar ou estude todos juntos
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Upload Button */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,.zip"
+                      onChange={handleFileSelected}
+                      className="hidden"
+                      id="upload-bank-input"
+                    />
+                    <button
+                      id="add-json-bank-btn"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="theme-btn-accent flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>Adicionar Prova</span>
+                    </button>
+                  </div>
                 </div>
+
+                {/* In-app Delete Confirmation Banner with Cancel on the left */}
+                {confirmDeleteDb && (
+                  <div 
+                    id="delete-confirmation-banner"
+                    className="p-3.5 bg-danger-bg border border-danger-border rounded-xl space-y-3 animate-in fade-in slide-in-from-top-1 duration-150"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="p-1.5 bg-danger text-danger-contrast rounded-lg shrink-0 mt-0.5">
+                        <Trash2 className="w-4 h-4" />
+                      </div>
+                      <div className="flex-1 text-xs">
+                        <p className="font-semibold text-danger text-sm">
+                          Excluir o caderno &quot;{confirmDeleteDb.name}&quot;?
+                        </p>
+                        <p className="text-danger mt-1 leading-relaxed">
+                          As <strong className="font-bold text-danger">{confirmDeleteDb.questions.length} questões</strong> deste caderno serão removidas do aplicativo. Esta ação não pode ser desfeita.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-danger-border">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDb(null)}
+                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        id="confirm-delete-db-action-btn"
+                        onClick={() => {
+                          const dbToDelete = confirmDeleteDb;
+                          onDeleteDatabase(dbToDelete.id);
+                          setConfirmDeleteDb(null);
+                          setFeedback({
+                            type: 'success',
+                            message: `Caderno "${dbToDelete.name}" (${dbToDelete.questions.length} questões) foi excluído com sucesso!`,
+                          });
+                        }}
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 bg-danger hover:opacity-90 text-danger-contrast rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Confirmar Exclusão</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Quick "Todos os Cadernos" Selection Banner */}
+                {databases.length > 0 && (
+                  <div 
+                    onClick={() => onSelectDatabase('all')}
+                    className={`p-3 rounded-lg border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+                      activeDatabaseId === 'all'
+                        ? 'bg-accent-subtle border-accent/40'
+                        : 'bg-surface-subtle border-border hover:border-border-strong'
+                    }`}
+                  >
+                    <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                      <Layers className={`w-4 h-4 mt-0.5 sm:mt-0 shrink-0 ${activeDatabaseId === 'all' ? 'text-accent' : 'text-muted'}`} />
+                      <div className="min-w-0">
+                        <span className={`block ${activeDatabaseId === 'all' ? 'text-accent font-semibold text-xs' : 'text-primary font-semibold text-xs'}`}>
+                          Todos os Cadernos
+                        </span>
+                        <span className="text-[10px] text-muted block mt-0.5">
+                          Pesquise e resolva simultaneamente questões de todos os {databases.length} cadernos
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 shrink-0 ml-auto">
+                      <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-lg bg-surface border border-border text-secondary">
+                        {totalAllQuestions} questões
+                      </span>
+                      
+                      {/* Interruptor Vivo para Todos os Cadernos */}
+                      <LiveSwitch
+                        id="switch-all-databases"
+                        checked={activeDatabaseId === 'all'}
+                        onChange={() => onSelectDatabase('all')}
+                        title={activeDatabaseId === 'all' ? "Todos os cadernos ativos" : "Ativar todos os cadernos"}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Individual Notebooks Table or Empty State */}
+                {databases.length === 0 ? (
+                  <div className="p-8 text-center border-2 border-dashed border-border rounded-xl space-y-3 bg-surface-subtle">
+                    <div className="w-10 h-10 rounded-full bg-surface border border-border flex items-center justify-center mx-auto text-muted">
+                      <Database className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-xs text-primary">
+                        Nenhum caderno instalado
+                      </p>
+                      <p className="text-[11px] text-muted mt-0.5">
+                        Adicione um arquivo de prova, explore o catálogo ou restaure os cadernos padrão
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        onClick={() => setActiveTab('explore')}
+                        className="theme-btn-accent px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                      >
+                        Explorar Cadernos
+                      </button>
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                      >
+                        Adicionar Prova
+                      </button>
+                      <button
+                        disabled={isProcessingFile}
+                        onClick={async () => {
+                          setIsProcessingFile(true);
+                          setFeedback(null);
+                          try {
+                            await onRestoreDefault();
+                            setFeedback({
+                              type: 'success',
+                              message: 'Cadernos padrão (ENEM 2023, ENEM 2024 e ENEM 2025) restaurados com sucesso.',
+                            });
+                          } catch (err) {
+                            const msg = err instanceof Error ? err.message : 'Erro desconhecido';
+                            setFeedback({
+                              type: 'error',
+                              message: `Falha ao restaurar cadernos padrão: ${msg}`,
+                            });
+                          } finally {
+                            setIsProcessingFile(false);
+                          }
+                        }}
+                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {isProcessingFile ? 'Restaurando...' : 'Restaurar Padrão'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-muted px-1">
+                      <span className="font-medium text-[11px]">Cadernos instalados ({databases.length})</span>
+                      {showTips && (
+                        <span
+                          onClick={() => setIsDisableTipsModalOpen(true)}
+                          className="text-xs text-muted hover:text-secondary transition-colors cursor-pointer select-none"
+                          title="Clique para configurar a exibição de dicas"
+                        >
+                          Arraste para o lado para excluir
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      {databases.map((db) => {
+                        const isActive = activeDatabaseId === db.id;
+                        const isEditing = editingDbId === db.id;
+
+                        return (
+                          <DatabaseRow
+                            key={db.id}
+                            db={db}
+                            isActive={isActive}
+                            isEditing={isEditing}
+                            editingName={editingName}
+                            setEditingName={setEditingName}
+                            onSaveRename={handleSaveRename}
+                            onCancelRename={() => setEditingDbId(null)}
+                            onStartRename={handleStartRename}
+                            onExport={handleExportSingleDatabase}
+                            onSelect={() => onSelectDatabase(isActive ? 'all' : db.id)}
+                            onTriggerDelete={(database) => setConfirmDeleteDb(database)}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+
+              {/* SECTION C: BACKUP & GLOBAL TOOLS */}
+              <div className="pt-4 border-t border-border space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmRestore(true)}
+                    className="flex items-center gap-1.5 text-xs text-muted hover:text-accent transition-colors cursor-pointer self-start sm:self-auto"
+                    title="Restaurar cadernos padrão originais"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Restaurar estado original</span>
+                  </button>
+
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept=".json"
+                      onChange={handleRestoreBackup}
+                      className="hidden"
+                      id="restore-backup-input"
+                    />
+                    <button
+                      onClick={() => backupInputRef.current?.click()}
+                      className="theme-btn-secondary flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors text-center cursor-pointer whitespace-nowrap"
+                    >
+                      Importar
+                    </button>
+                    <button
+                      onClick={handleExportFullBackup}
+                      className="theme-btn-accent flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs text-center cursor-pointer whitespace-nowrap"
+                    >
+                      Exportar Backup
+                    </button>
+                  </div>
+                </div>
+
+                {/* In-app Confirmation Banner for Restore */}
+                {showConfirmRestore && (
+                  <div className="p-3 bg-accent-subtle border border-accent/40 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in duration-150">
+                    <div className="text-accent leading-snug">
+                      Substituir todos os cadernos pelos <strong className="font-semibold">cadernos padrão (ENEM 2023, ENEM 2024 e ENEM 2025)</strong>?
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
+                      <button
+                        type="button"
+                        disabled={isProcessingFile}
+                        onClick={() => setShowConfirmRestore(false)}
+                        className="theme-btn-secondary px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessingFile}
+                        onClick={async () => {
+                          setIsProcessingFile(true);
+                          setFeedback(null);
+                          try {
+                            await onRestoreDefault();
+                            setShowConfirmRestore(false);
+                            setFeedback({
+                              type: 'success',
+                              message: 'Cadernos padrão (ENEM 2023, ENEM 2024 e ENEM 2025) restaurados com sucesso.',
+                            });
+                          } catch (err) {
+                            const msg = err instanceof Error ? err.message : 'Erro desconhecido';
+                            setFeedback({
+                              type: 'error',
+                              message: `Falha ao restaurar cadernos padrão: ${msg}`,
+                            });
+                          } finally {
+                            setIsProcessingFile(false);
+                          }
+                        }}
+                        className="px-3 py-1 bg-accent hover:opacity-90 text-accent-contrast rounded-lg text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-50"
+                      >
+                        {isProcessingFile ? 'Restaurando...' : 'Confirmar Restauração'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
         </div>
 
-        {/* Modal Footer Centralizado com Contador de Bancos */}
+        {/* Modal Footer Centralizado com Contador de Cadernos */}
         <div className="p-3.5 sm:p-4 border-t border-border bg-surface-subtle flex items-center justify-center shrink-0">
           <span className="px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-surface text-secondary border border-border shrink-0 whitespace-nowrap">
-            {databases.length} {databases.length === 1 ? 'banco' : 'bancos'} ({totalAllQuestions} q.)
+            {databases.length} {databases.length === 1 ? 'caderno' : 'cadernos'} ({totalAllQuestions} q.)
           </span>
         </div>
       </div>

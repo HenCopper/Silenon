@@ -44,8 +44,6 @@ import {
   HIGH_GEMINI_MODEL_38,
   HIGH_GEMINI_MODEL_36,
   DEFAULT_GEMINI_MODEL,
-  getOrchestratorDebugSnapshot,
-  clearOrchestratorDebugLogs,
   recordOrchestratorRuntimeError,
   generateDynamicStriveSuggestions,
   getCachedStriveSuggestions,
@@ -63,6 +61,9 @@ import {
   markQuestionThreadsAnalyzed,
   QuestionChatThreadRecord,
 } from '../lib/questionChatStorage';
+import { GeminiLiveTranscriber } from '../lib/geminiLiveTranscribe';
+import { CURATED_LOADING_TIPS } from '../data/loadingTips';
+import { trackTelemetryEvent } from '../lib/telemetry';
 
 interface GlobalAssistantPopoverProps {
   isOpen: boolean;
@@ -115,17 +116,13 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     getSavedLearningDiagnosis()
   );
   const [isGeneratingDiagnosis, setIsGeneratingDiagnosis] = useState<boolean>(false);
+  const [loadingTipIdx, setLoadingTipIdx] = useState<number>(0);
 
   // High-capacity models quota state (40 RPD: 20 x 3.8 Flash + 20 x 3.6 Flash, enabled by default until 0/40)
   const [highQuota, setHighQuota] = useState<HighModelsQuotaState>(() =>
     getHighModelsQuotaState()
   );
   const [isLiquidPopoverOpen, setIsLiquidPopoverOpen] = useState<boolean>(false);
-
-  // Hidden Session Debug Panel state (toggled exclusively via keyboard shortcut)
-  const [isDebugPanelOpen, setIsDebugPanelOpen] = useState<boolean>(false);
-  const [debugRefreshTick, setDebugRefreshTick] = useState<number>(0);
-  const [copiedDebugReport, setCopiedDebugReport] = useState<boolean>(false);
 
   // Chat states
   const [chatMessages, setChatMessages] = useState<GlobalChatMessage[]>(() => {
@@ -159,13 +156,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const chatScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const skipNextAutoScrollRef = useRef<boolean>(false);
-  const recognitionRef = useRef<any>(null);
-  const shouldKeepListeningRef = useRef<boolean>(false);
+  const transcriberRef = useRef<GeminiLiveTranscriber | null>(null);
   const confirmedTextRef = useRef<string>('');
-  const sessionBaseConfirmedRef = useRef<string>('');
-  const sessionLatestTranscriptRef = useRef<string>('');
-  const lastFinalIndexRef = useRef<number>(-1);
-  const voiceRestartTimerRef = useRef<number | null>(null);
   const liquidPopoverRef = useRef<HTMLDivElement | null>(null);
   const liquidPopoverMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -179,21 +171,13 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   const dragControls = useDragControls();
 
   const stopVoiceListening = useCallback(() => {
-    shouldKeepListeningRef.current = false;
-    if (voiceRestartTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(voiceRestartTimerRef.current);
-      voiceRestartTimerRef.current = null;
-    }
-    if (recognitionRef.current) {
+    if (transcriberRef.current) {
       try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.stop();
+        transcriberRef.current.stop();
       } catch {
         // Ignore
       }
-      recognitionRef.current = null;
+      transcriberRef.current = null;
     }
     setIsListeningVoice(false);
   }, []);
@@ -204,6 +188,17 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     };
   }, [stopVoiceListening]);
 
+  // Smooth auto-scroll inside 2-line input textarea whenever text or voice dictation changes
+  useEffect(() => {
+    const el = chatInputRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [inputText]);
+
   // Pre-fill input when user clicks "Perguntar ao Strive" on a text selection
   useEffect(() => {
     if (!pendingQuote || !pendingQuote.text) return;
@@ -211,8 +206,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     const cleanQuote = pendingQuote.text.replace(/\s+/g, ' ').trim();
     const formattedQuote = `“${cleanQuote}” — `;
     confirmedTextRef.current = formattedQuote;
-    sessionBaseConfirmedRef.current = formattedQuote;
-    sessionLatestTranscriptRef.current = '';
     setInputText(formattedQuote);
     onConsumePendingQuote?.();
     const timer = window.setTimeout(() => {
@@ -239,45 +232,15 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   const isPostEnemSecondDay = Date.now() >= ENEM_SECOND_DAY_START_MS;
   const headerTitle = isPostEnemSecondDay ? baseTabTitle : `${baseTabTitle} • Enem`;
 
-  // Global keyboard shortcut for the Session Debug Panel (capture phase so it works over any error, menu lock, or blur)
+  // Rotate curated ENEM tips every 3.8s while diagnosis is generating
   useEffect(() => {
-    const handleGlobalDebugShortcut = (e: KeyboardEvent) => {
-      const keyLower = (e.key || '').toLowerCase();
-      const isF9 = e.key === 'F9';
-      const isCtrlShiftL = (e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'l';
-      const isCtrlAltD = (e.ctrlKey || e.metaKey) && e.altKey && keyLower === 'd';
-      const isAltShiftD = e.altKey && e.shiftKey && keyLower === 'd';
-      const isCtrlShiftDWhileOpen =
-        (isOpen || isDebugPanelOpen) && (e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'd';
-
-      if (isF9 || isCtrlShiftL || isCtrlAltD || isAltShiftD || isCtrlShiftDWhileOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsDebugPanelOpen((prev) => !prev);
-        setDebugRefreshTick((t) => t + 1);
-        return;
-      }
-
-      if (e.key === 'Escape' && isDebugPanelOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsDebugPanelOpen(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleGlobalDebugShortcut, { capture: true });
-    return () =>
-      window.removeEventListener('keydown', handleGlobalDebugShortcut, { capture: true });
-  }, [isOpen, isDebugPanelOpen]);
-
-  // Live refresh of debug panel while open
-  useEffect(() => {
-    if (!isDebugPanelOpen) return;
-    const interval = setInterval(() => {
-      setDebugRefreshTick((t) => t + 1);
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [isDebugPanelOpen]);
+    if (!isGeneratingDiagnosis || CURATED_LOADING_TIPS.length === 0) return;
+    setLoadingTipIdx((prev) => (prev + 1) % CURATED_LOADING_TIPS.length);
+    const interval = window.setInterval(() => {
+      setLoadingTipIdx((prev) => (prev + 1) % CURATED_LOADING_TIPS.length);
+    }, 3800);
+    return () => window.clearInterval(interval);
+  }, [isGeneratingDiagnosis]);
 
   // Refresh token count, quota & unanalyzed question threads whenever popover opens
   useEffect(() => {
@@ -339,9 +302,9 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return () => document.removeEventListener('mousedown', handlePointerDownOutside);
   }, [isLiquidPopoverOpen]);
 
-  // Close full-screen panel with Escape key in capture phase (priority: Graph Modal -> Debug Panel -> Liquid Popover -> Editing Message -> Strive)
+  // Close full-screen panel with Escape key in capture phase (priority: Graph Modal -> Liquid Popover -> Editing Message -> Strive)
   useEffect(() => {
-    if (!isOpen && !isDebugPanelOpen) return;
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (
@@ -352,26 +315,25 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         }
         e.preventDefault();
         e.stopPropagation();
-        if (isDebugPanelOpen) {
-          setIsDebugPanelOpen(false);
-        } else if (isLiquidPopoverOpen) {
+        if (isLiquidPopoverOpen) {
           setIsLiquidPopoverOpen(false);
         } else if (editingMessageId) {
           setEditingMessageId(null);
           setEditingMessageText('');
-        } else if (isOpen) {
+        } else {
           onClose();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
-  }, [isOpen, isLiquidPopoverOpen, isDebugPanelOpen, editingMessageId, onClose]);
+  }, [isOpen, isLiquidPopoverOpen, editingMessageId, onClose]);
 
   const inFlightGraphKeysRef = useRef<Set<string>>(new Set());
 
   // Processa em segundo plano marcadores [[GRAFICO: ...]] nas respostas do Strive sem travar o chat
   useEffect(() => {
+    if (isSendingChat) return;
     for (const msg of chatMessages) {
       if (msg.role !== 'assistant' || !msg.content) continue;
       const markers = extractGraphMarkersFromText(msg.content);
@@ -416,7 +378,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
           });
       }
     }
-  }, [chatMessages]);
+  }, [chatMessages, isSendingChat]);
 
   // Persist global chat history (up to 120 messages so "Carregar anteriores" can page beyond the initial 30)
   useEffect(() => {
@@ -498,7 +460,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
   // Build recent activity summary with relative timestamps (formatRelativeTime)
   const recentActivitySummary = useMemo(() => {
-    if (!isOpen && !isDebugPanelOpen) return '';
+    if (!isOpen) return '';
     try {
       const lines: string[] = [];
 
@@ -550,7 +512,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       console.warn('[GlobalAssistantPopover] Erro ao extrair histórico recente:', err);
       return '';
     }
-  }, [answers, allThreads, questionMap, isOpen, isDebugPanelOpen]);
+  }, [answers, allThreads, questionMap, isOpen]);
 
   const statsSummary = useMemo(() => {
     const accuracy =
@@ -844,7 +806,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     const targetIdx = chatMessages.findIndex((m) => m.id === msgId && m.role === 'user');
     if (targetIdx === -1) return;
 
-    if (isListeningVoice || shouldKeepListeningRef.current) {
+    if (isListeningVoice || transcriberRef.current) {
       stopVoiceListening();
     }
 
@@ -894,7 +856,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       content: `${formatMessageTimestampPrefix(msg.timestamp, nowMs)} \n${msg.content}`,
     }));
 
+    const streamingMsgId = `msg_${nowMs}_a`;
+
     try {
+      void trackTelemetryEvent('strive_used', 'Edição de mensagem no Strive');
       const { reply, modelUsed } = await runGlobalChat({
         chatHistory: conversationHistory,
         userMessage: trimmedText,
@@ -906,6 +871,35 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         onStatusChange: (status) => {
           setRpmStatusNotice(status);
           setHighQuota(getHighModelsQuotaState());
+        },
+        onStreamChunk: (accumulatedText, _delta, activeModel) => {
+          const cleanPartial = accumulatedText
+            .replace(/^\[Horário da mensagem:[^\]]*\]\s*/i, '')
+            .replace(/\s*—\s*/g, ', ')
+            .trimStart();
+          if (!cleanPartial) return;
+          setChatMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === streamingMsgId);
+            if (idx === -1) {
+              return [
+                ...prev,
+                {
+                  id: streamingMsgId,
+                  role: 'assistant',
+                  content: cleanPartial,
+                  timestamp: Date.now(),
+                  modelUsed: activeModel,
+                },
+              ];
+            }
+            const next = [...prev];
+            next[idx] = {
+              ...next[idx],
+              content: cleanPartial,
+              modelUsed: activeModel,
+            };
+            return next;
+          });
         },
       });
 
@@ -927,7 +921,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
           : undefined;
 
       const assistantMsg: GlobalChatMessage = {
-        id: `msg_${Date.now()}_a`,
+        id: streamingMsgId,
         role: 'assistant',
         content: reply,
         timestamp: Date.now(),
@@ -935,7 +929,15 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         ...(initialGraphs ? { generatedGraphs: initialGraphs } : {}),
       };
 
-      setChatMessages((prev) => [...prev, assistantMsg]);
+      setChatMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === streamingMsgId);
+        if (idx === -1) {
+          return [...prev, assistantMsg];
+        }
+        const next = [...prev];
+        next[idx] = assistantMsg;
+        return next;
+      });
       setAccumulatedTokens(getAccumulatedTokens());
       setHighQuota(getHighModelsQuotaState());
     } catch (err: any) {
@@ -958,7 +960,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     const attachmentsSnapshot = customMessage ? [] : [...pendingAttachments];
     if ((!rawMessage && attachmentsSnapshot.length === 0) || isSendingChat) return;
 
-    if (isListeningVoice || shouldKeepListeningRef.current) {
+    if (isListeningVoice || transcriberRef.current) {
       stopVoiceListening();
     }
 
@@ -981,8 +983,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     const updatedHistory = [...chatMessages, userMsg];
     setChatMessages(updatedHistory);
     confirmedTextRef.current = '';
-    sessionBaseConfirmedRef.current = '';
-    sessionLatestTranscriptRef.current = '';
     setInputText('');
     if (!customMessage) {
       setPendingAttachments([]);
@@ -990,6 +990,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     setIsSendingChat(true);
     setErrorBanner(null);
     setIsLiquidPopoverOpen(false);
+    void trackTelemetryEvent('strive_used', promptForModel.slice(0, 80));
 
     const currentQuota = getHighModelsQuotaState();
     const boostForThisMessage = currentQuota.enabled && currentQuota.remainingTotal > 0;
@@ -1014,6 +1015,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
           }))
         : undefined;
 
+    const streamingMsgId = `msg_${nowMs}_a`;
+
     try {
       const { reply, modelUsed } = await runGlobalChat({
         chatHistory: conversationHistory,
@@ -1027,6 +1030,35 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         onStatusChange: (status) => {
           setRpmStatusNotice(status);
           setHighQuota(getHighModelsQuotaState());
+        },
+        onStreamChunk: (accumulatedText, _delta, activeModel) => {
+          const cleanPartial = accumulatedText
+            .replace(/^\[Horário da mensagem:[^\]]*\]\s*/i, '')
+            .replace(/\s*—\s*/g, ', ')
+            .trimStart();
+          if (!cleanPartial) return;
+          setChatMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === streamingMsgId);
+            if (idx === -1) {
+              return [
+                ...prev,
+                {
+                  id: streamingMsgId,
+                  role: 'assistant',
+                  content: cleanPartial,
+                  timestamp: Date.now(),
+                  modelUsed: activeModel,
+                },
+              ];
+            }
+            const next = [...prev];
+            next[idx] = {
+              ...next[idx],
+              content: cleanPartial,
+              modelUsed: activeModel,
+            };
+            return next;
+          });
         },
       });
 
@@ -1048,7 +1080,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
           : undefined;
 
       const assistantMsg: GlobalChatMessage = {
-        id: `msg_${Date.now()}_a`,
+        id: streamingMsgId,
         role: 'assistant',
         content: reply,
         timestamp: Date.now(),
@@ -1056,7 +1088,15 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         ...(initialGraphs ? { generatedGraphs: initialGraphs } : {}),
       };
 
-      setChatMessages((prev) => [...prev, assistantMsg]);
+      setChatMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === streamingMsgId);
+        if (idx === -1) {
+          return [...prev, assistantMsg];
+        }
+        const next = [...prev];
+        next[idx] = assistantMsg;
+        return next;
+      });
       setAccumulatedTokens(getAccumulatedTokens());
       setHighQuota(getHighModelsQuotaState());
     } catch (err: any) {
@@ -1076,9 +1116,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
   };
 
-  const normalizeForSpeechDedup = (text: string): string =>
-    text.replace(/\s+/g, ' ').trim().toLowerCase();
-
   const joinCleanSpeech = (baseText: string, newSegment: string): string => {
     const cleanBase = baseText.replace(/\s+/g, ' ').trim();
     const cleanNew = newSegment.replace(/\s+/g, ' ').trim();
@@ -1086,23 +1123,13 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     if (!cleanNew) return cleanBase;
     if (!cleanBase) return cleanNew;
 
-    const normBase = normalizeForSpeechDedup(cleanBase);
-    const normNew = normalizeForSpeechDedup(cleanNew);
+    const normBase = cleanBase.toLowerCase();
+    const normNew = cleanNew.toLowerCase();
 
-    if (!normNew) return cleanBase;
     if (normBase === normNew) return cleanBase;
+    if (normNew.startsWith(normBase)) return cleanNew;
+    if (normBase.endsWith(normNew)) return cleanBase;
 
-    // Se o novo trecho já começar com o texto anterior acumulado, substitui em vez de concatenar
-    if (normNew.startsWith(normBase)) {
-      return cleanNew;
-    }
-
-    // Se o texto confirmado já terminar exatamente com o novo trecho, ignora a repetição
-    if (normBase.endsWith(normNew)) {
-      return cleanBase;
-    }
-
-    // Verifica sobreposição de sufixo/prefixo entre palavras
     const baseWords = cleanBase.split(' ');
     const newWords = cleanNew.split(' ');
     const maxOverlap = Math.min(baseWords.length, newWords.length);
@@ -1118,255 +1145,68 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return `${cleanBase} ${cleanNew}`;
   };
 
-  const extractCleanTranscript = (
-    event: any,
-    isContinuous: boolean
-  ): { finalTranscript: string; interimTranscript: string; fullSessionTranscript: string } => {
-    const results = event?.results;
-    if (!results || typeof results.length !== 'number') {
-      return { finalTranscript: '', interimTranscript: '', fullSessionTranscript: '' };
-    }
-
-    if (!isContinuous) {
-      let finalAccum = '';
-      let interimAccum = '';
-
-      for (let i = 0; i < results.length; i++) {
-        const res = results[i];
-        const piece = String(res?.[0]?.transcript || '').replace(/\s+/g, ' ').trim();
-        if (!piece) continue;
-
-        if (i + 1 < results.length) {
-          const nextPiece = String(results[i + 1]?.[0]?.transcript || '')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (
-            nextPiece &&
-            normalizeForSpeechDedup(nextPiece).startsWith(normalizeForSpeechDedup(piece))
-          ) {
-            continue;
-          }
-        }
-
-        if (res.isFinal) {
-          finalAccum = joinCleanSpeech(finalAccum, piece);
-        } else {
-          interimAccum = joinCleanSpeech(interimAccum, piece);
-        }
-      }
-
-      const fullSessionTranscript = joinCleanSpeech(finalAccum, interimAccum);
-      let cleanInterim = interimAccum;
-      if (finalAccum && cleanInterim) {
-        const normFinal = normalizeForSpeechDedup(finalAccum);
-        const normInterim = normalizeForSpeechDedup(cleanInterim);
-        if (normInterim === normFinal || normFinal.endsWith(normInterim)) {
-          cleanInterim = '';
-        } else if (normInterim.startsWith(normFinal)) {
-          cleanInterim = cleanInterim.slice(finalAccum.length).trim();
-        }
-      }
-
-      return {
-        finalTranscript: finalAccum,
-        interimTranscript: cleanInterim,
-        fullSessionTranscript,
-      };
-    }
-
-    let newFinalChunk = '';
-    let currentInterim = '';
-    const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
-
-    for (let i = startIdx; i < results.length; i++) {
-      const res = results[i];
-      const piece = String(res?.[0]?.transcript || '').replace(/\s+/g, ' ').trim();
-      if (!piece) continue;
-
-      if (res.isFinal) {
-        if (i <= lastFinalIndexRef.current) {
-          continue;
-        }
-        lastFinalIndexRef.current = i;
-        newFinalChunk = joinCleanSpeech(newFinalChunk, piece);
-      } else {
-        currentInterim = joinCleanSpeech(currentInterim, piece);
-      }
-    }
-
-    return {
-      finalTranscript: newFinalChunk,
-      interimTranscript: currentInterim,
-      fullSessionTranscript: joinCleanSpeech(newFinalChunk, currentInterim),
-    };
-  };
-
-  // Voice Dictation in Global Chat with persistent listening & Android deduplication
+  // Voice Dictation 100% via Gemini Live API (models/gemini-3.5-transcribe-live)
   const handleToggleVoiceInput = async () => {
-    if (isListeningVoice || shouldKeepListeningRef.current) {
+    if (isListeningVoice || transcriberRef.current) {
       stopVoiceListening();
       return;
     }
 
     setErrorBanner(null);
-
-    const SpeechRecognitionAPI =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-
-    if (!SpeechRecognitionAPI) {
-      const unsupportedMsg =
-        'Reconhecimento de voz não suportado neste navegador — abra no Chrome/Edge ou digite sua mensagem.';
-      setErrorBanner(unsupportedMsg);
-      recordOrchestratorRuntimeError(`[Mic] ${unsupportedMsg}`);
-      return;
-    }
-
-    const isAndroid =
-      typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-
-    // Request explicit microphone permission first on non-Android so browser blocks are caught immediately
-    if (!isAndroid && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaStream.getTracks().forEach((track) => track.stop());
-      } catch (permErr: any) {
-        const rawErr = String(permErr?.name || permErr?.message || 'not-allowed').toLowerCase();
-        const blockedByBrowserOrUser =
-          rawErr.includes('notallowed') ||
-          rawErr.includes('not-allowed') ||
-          rawErr.includes('permission') ||
-          rawErr.includes('denied') ||
-          rawErr.includes('security');
-        const friendlyMsg = blockedByBrowserOrUser
-          ? 'Permissão do microfone negada ou bloqueada pelo navegador. Libere o acesso ou digite sua mensagem.'
-          : `Falha ao acessar o microfone (${permErr?.name || permErr?.message || 'erro de dispositivo'}). Digite sua mensagem abaixo.`;
-        setErrorBanner(friendlyMsg);
-        recordOrchestratorRuntimeError(
-          `[Mic getUserMedia Error] ${permErr?.name || 'Error'}: ${permErr?.message || String(permErr)}`,
-          permErr?.stack
-        );
-        stopVoiceListening();
-        return;
-      }
-    }
-
     confirmedTextRef.current = inputText.trim();
-    shouldKeepListeningRef.current = true;
     setIsListeningVoice(true);
 
-    const startRecognitionInstance = () => {
-      if (!shouldKeepListeningRef.current) return;
-
-      try {
-        const recognition = new SpeechRecognitionAPI();
-        recognition.lang = 'pt-BR';
-        recognition.continuous = !isAndroid;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-
-        lastFinalIndexRef.current = -1;
-        sessionBaseConfirmedRef.current = confirmedTextRef.current;
-        sessionLatestTranscriptRef.current = '';
-
-        recognition.onresult = (event: any) => {
-          if (!shouldKeepListeningRef.current) return;
-
-          const { finalTranscript, interimTranscript, fullSessionTranscript } =
-            extractCleanTranscript(event, !isAndroid);
-
-          if (isAndroid) {
-            sessionLatestTranscriptRef.current = fullSessionTranscript;
-            if (finalTranscript) {
-              confirmedTextRef.current = joinCleanSpeech(
-                sessionBaseConfirmedRef.current,
-                finalTranscript
-              );
-            }
-            setInputText(joinCleanSpeech(confirmedTextRef.current, interimTranscript));
-          } else {
-            if (finalTranscript) {
-              confirmedTextRef.current = joinCleanSpeech(
-                confirmedTextRef.current,
-                finalTranscript
-              );
-            }
-            setInputText(joinCleanSpeech(confirmedTextRef.current, interimTranscript));
-          }
-        };
-
-        recognition.onerror = (event: any) => {
-          const errCode = String(event?.error || 'unknown').toLowerCase();
-
-          if (
-            shouldKeepListeningRef.current &&
-            (errCode === 'no-speech' || errCode === 'aborted')
-          ) {
-            return;
-          }
-
-          if (
-            errCode === 'not-allowed' ||
-            errCode === 'service-not-allowed' ||
-            errCode === 'audio-capture'
-          ) {
-            stopVoiceListening();
-            const errMessage =
-              errCode === 'audio-capture'
-                ? 'Dispositivo de microfone indisponível ou ocupado por outro programa'
-                : 'Permissão do microfone negada ou bloqueada pelo navegador. Libere o acesso ou digite sua mensagem.';
-            setErrorBanner(errMessage);
-            recordOrchestratorRuntimeError(
-              `[SpeechRecognition.onerror] error=${errCode} message=${event?.message || errMessage}`
-            );
-            return;
-          }
-
-          if (!shouldKeepListeningRef.current) {
-            stopVoiceListening();
-          }
-        };
-
-        recognition.onend = () => {
-          if (isAndroid && sessionLatestTranscriptRef.current) {
-            confirmedTextRef.current = joinCleanSpeech(
-              sessionBaseConfirmedRef.current,
-              sessionLatestTranscriptRef.current
-            );
-            sessionLatestTranscriptRef.current = '';
-            setInputText(confirmedTextRef.current);
-          }
-
-          if (shouldKeepListeningRef.current) {
-            if (voiceRestartTimerRef.current !== null && typeof window !== 'undefined') {
-              window.clearTimeout(voiceRestartTimerRef.current);
-            }
-            voiceRestartTimerRef.current = window.setTimeout(() => {
-              voiceRestartTimerRef.current = null;
-              if (shouldKeepListeningRef.current) {
-                startRecognitionInstance();
-              }
-            }, 120);
-          } else {
-            setIsListeningVoice(false);
-          }
-        };
-
-        recognitionRef.current = recognition;
-        recognition.start();
-      } catch (startErr: any) {
+    const transcriber = new GeminiLiveTranscriber({
+      onTranscriptDelta: (liveDelta) => {
+        setInputText(joinCleanSpeech(confirmedTextRef.current, liveDelta));
+      },
+      onTurnCommitted: (committed) => {
+        confirmedTextRef.current = joinCleanSpeech(confirmedTextRef.current, committed);
+        setInputText(confirmedTextRef.current);
+      },
+      onError: (msg) => {
         stopVoiceListening();
-        const startMsg = `Não foi possível iniciar o reconhecimento de voz (${startErr?.message || 'Permissão do microfone negada ou bloqueada pelo navegador. Libere o acesso ou digite sua mensagem.'})`;
-        setErrorBanner(startMsg);
-        recordOrchestratorRuntimeError(
-          `[SpeechRecognition.start Exception] ${startErr?.message || String(startErr)}`,
-          startErr?.stack
-        );
-      }
-    };
+        recordOrchestratorRuntimeError(`[GeminiLiveTranscribe Error] ${msg}`);
+        const friendly = mapToStudentFriendlyError(msg);
+        setErrorBanner(friendly.displayText);
+      },
+      onClose: () => {
+        transcriberRef.current = null;
+        setIsListeningVoice(false);
+      },
+    });
 
-    startRecognitionInstance();
+    transcriberRef.current = transcriber;
+
+    try {
+      await transcriber.start();
+    } catch (startErr: any) {
+      if (transcriberRef.current === transcriber) {
+        transcriberRef.current = null;
+      }
+      setIsListeningVoice(false);
+      const rawErr = String(startErr?.name || startErr?.message || '').toLowerCase();
+      if (
+        rawErr.includes('notallowed') ||
+        rawErr.includes('not-allowed') ||
+        rawErr.includes('permission') ||
+        rawErr.includes('denied') ||
+        rawErr.includes('security')
+      ) {
+        setErrorBanner(
+          'Permissão do microfone negada ou bloqueada pelo navegador. Libere o acesso ou digite sua mensagem.'
+        );
+      } else {
+        const friendly = mapToStudentFriendlyError(
+          startErr?.message || 'Não foi possível iniciar a transcrição via Gemini Live API.'
+        );
+        setErrorBanner(friendly.displayText);
+      }
+      recordOrchestratorRuntimeError(
+        `[GeminiLiveTranscribe Start Exception] ${startErr?.message || String(startErr)}`,
+        startErr?.stack
+      );
+    }
   };
 
   const stopActiveSpeechPlayback = () => {
@@ -1491,86 +1331,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     ],
     [diagnosis, canHighlightLearningImprovement]
   );
-
-  // Full diagnostic snapshot for the keyboard-shortcut Session Debug Panel
-  const debugSnapshot = useMemo(() => {
-    if (!isDebugPanelOpen) return null;
-    const orch = getOrchestratorDebugSnapshot();
-    const flatAns = extractFlatAnswers(answers);
-    let storageSummary: Array<{ key: string; bytes: number }> = [];
-    if (typeof window !== 'undefined') {
-      try {
-        storageSummary = Object.keys(localStorage).map((k) => ({
-          key: k,
-          bytes: (localStorage.getItem(k) || '').length,
-        }));
-      } catch {
-        // Ignore
-      }
-    }
-
-    return {
-      capturedAtIso: new Date().toISOString(),
-      capturedAtLocal: new Date().toLocaleString('pt-BR'),
-      enemSecondDayThreshold: '2026-11-15T13:00:00-03:00',
-      isPostEnemSecondDay,
-      uiState: {
-        isGlobalAssistantOpen: isOpen,
-        activeTab,
-        headerTitle,
-        isSendingChat,
-        isGeneratingDiagnosis,
-        liveStatusWithModel,
-        errorBanner,
-        chatMessagesCount: chatMessages.length,
-        questionsLoadedCount: questions.length,
-        flatAnswersCount: flatAns.length,
-        allQuestionThreadsInIDB: allThreads.length,
-        unanalyzedThreadsInIDB: unanalyzedThreads.length,
-      },
-      environment:
-        typeof window !== 'undefined'
-          ? {
-              url: window.location.href,
-              userAgent: navigator.userAgent,
-              language: navigator.language,
-              onLine: navigator.onLine,
-              deviceMemoryGB: (navigator as any).deviceMemory ?? 'N/A',
-              hardwareConcurrency: navigator.hardwareConcurrency ?? 'N/A',
-              viewport: `${window.innerWidth}x${window.innerHeight}`,
-              webSpeechRecognitionSupported: Boolean(
-                (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-              ),
-            }
-          : {},
-      orchestrator: orch,
-      localStorageKeys: storageSummary,
-    };
-  }, [
-    isDebugPanelOpen,
-    debugRefreshTick,
-    isOpen,
-    activeTab,
-    headerTitle,
-    isSendingChat,
-    isGeneratingDiagnosis,
-    liveStatusWithModel,
-    errorBanner,
-    chatMessages.length,
-    questions.length,
-    answers,
-    allThreads.length,
-    unanalyzedThreads.length,
-    isPostEnemSecondDay,
-  ]);
-
-  const handleCopyDebugJson = () => {
-    if (!debugSnapshot || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    navigator.clipboard.writeText(JSON.stringify(debugSnapshot, null, 2)).then(() => {
-      setCopiedDebugReport(true);
-      setTimeout(() => setCopiedDebugReport(false), 2000);
-    });
-  };
 
   return (
     <>
@@ -1758,8 +1518,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 msg.role === 'user'
                                   ? `${
                                       isEditingThisMessage ? 'w-full' : 'w-fit'
-                                    } max-w-[calc(100%-6rem)] sm:max-w-[calc(100%-7rem)] bg-accent text-accent-contrast rounded-br-xs`
-                                  : 'w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] bg-surface text-primary border border-border rounded-bl-xs'
+                                    } max-w-[calc(100%-6rem)] sm:max-w-[calc(100%-7rem)] bg-accent text-accent-contrast`
+                                  : 'w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] bg-surface text-primary border border-border'
                               }`}
                             >
                               {msg.role === 'user' ? (
@@ -1821,7 +1581,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
                                   {msg.modelUsed && (
-                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-surface border border-border text-muted font-mono">
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded-lg bg-surface border border-border text-muted font-mono">
                                       {msg.modelUsed}
                                     </span>
                                   )}
@@ -1833,7 +1593,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                       onClick={() => handleStartEditMessage(msg)}
                                       disabled={isSendingChat}
                                       aria-label="Editar mensagem"
-                                      className="inline-flex items-center justify-center p-1 rounded hover:bg-surface/20 text-accent-contrast group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
+                                      className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface/20 text-accent-contrast group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
                                     >
                                       <Pencil className="w-3 h-3" />
                                     </button>
@@ -1842,7 +1602,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                     type="button"
                                     onClick={() => handleDeleteMessage(msg.id)}
                                     aria-label="Excluir mensagem"
-                                    className={`inline-flex items-center justify-center p-1 rounded group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer ${
+                                    className={`inline-flex items-center justify-center p-1 rounded-lg group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer ${
                                       msg.role === 'user'
                                         ? 'hover:bg-surface/20 text-accent-contrast'
                                         : 'hover:bg-surface-hover text-muted hover:text-danger'
@@ -1854,7 +1614,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleSpeakMessage(msg)}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover text-secondary border border-border cursor-pointer shrink-0"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary border border-border cursor-pointer shrink-0"
                                     >
                                       {speakingMessageId === msg.id ? (
                                         <>
@@ -1877,17 +1637,20 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                       })
                     )}
 
-                    {/* Live Loading Bubble with Mandatory Active Model Name */}
-                    {isSendingChat && liveStatusWithModel && (
-                      <div className="flex flex-col items-start w-full">
-                        <div className="w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] rounded-2xl rounded-bl-xs p-4 bg-surface border border-border shadow-xs flex items-center gap-2.5 text-xs text-secondary">
-                          <Loader2 className="w-4 h-4 animate-spin text-accent shrink-0" />
-                          <span className="font-mono font-medium text-primary">
-                            {liveStatusWithModel}
-                          </span>
+                    {/* Live Loading Bubble with Mandatory Active Model Name (shown before first visible chunk creates the assistant bubble) */}
+                    {isSendingChat &&
+                      liveStatusWithModel &&
+                      displayedChatMessages[displayedChatMessages.length - 1]?.role !==
+                        'assistant' && (
+                        <div className="flex flex-col items-start w-full">
+                          <div className="w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] rounded-2xl p-4 bg-surface border border-border shadow-xs flex items-center gap-2.5 text-xs text-secondary">
+                            <Loader2 className="w-4 h-4 animate-spin text-accent shrink-0" />
+                            <span className="font-mono font-medium text-primary">
+                              {liveStatusWithModel}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
 
                     <div ref={chatEndRef} />
                   </div>
@@ -1971,7 +1734,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 </p>
                                 <div className="flex items-center justify-between gap-1">
                                   <span className="text-[11px] text-secondary">Saldo diário:</span>
-                                  <span className="text-xs font-mono font-bold text-accent px-1.5 py-0.5 rounded-md bg-accent-subtle border border-accent-subtle-border">
+                                  <span className="text-xs font-mono font-bold text-accent px-1.5 py-0.5 rounded-lg bg-accent-subtle border border-accent-subtle-border">
                                     {highQuota.remainingTotal} / {HIGH_MODELS_DAILY_TOTAL_QUOTA}
                                   </span>
                                 </div>
@@ -2025,38 +1788,34 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                               className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-xl bg-surface-subtle border border-border text-xs text-primary max-w-[220px]"
                             >
                               {att.previewUrl ? (
-                                <img
-                                  src={att.previewUrl}
-                                  alt={att.name}
-                                  className="w-6 h-6 rounded object-cover border border-border shrink-0"
-                                />
-                              ) : (
-                                <Volume2 className="w-3.5 h-3.5 text-accent shrink-0" />
-                              )}
-                              <span className="truncate text-[11px] font-medium text-secondary">
-                                {att.name}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveAttachment(att.id)}
-                                className="p-0.5 rounded hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
-                                aria-label={`Remover ${att.name}`}
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className="w-6 h-6 rounded-lg object-cover border border-border shrink-0"
+                                  />
+                                ) : (
+                                  <Volume2 className="w-3.5 h-3.5 text-accent shrink-0" />
+                                )}
+                                <span className="truncate text-[11px] font-medium text-secondary">
+                                  {att.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveAttachment(att.id)}
+                                  className="p-0.5 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
+                                  aria-label={`Remover ${att.name}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
-                      {/* Chat Input Bar Aligned with Message Bubbles:
-                          - Left edge of Mic button === Left edge of AI bubble
-                          - Right edge of Input === Right edge of AI bubble (calc(100% - 6rem) / sm:calc(100% - 7rem))
-                          - Right edge of Enviar button === Right edge of User bubble
-                      */}
+                      {/* Chat Input Bar Aligned with 2-line auto-scrolling textarea and uniform h-[52px] controls */}
                       <form
                         onSubmit={(e) => handleSendChatMessage(e)}
-                        className="py-3 flex items-center gap-2 w-full"
+                        className="py-3 flex items-stretch gap-2 w-full"
                       >
                         <input
                           ref={fileInputRef}
@@ -2070,7 +1829,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         <button
                           type="button"
                           onClick={handleToggleVoiceInput}
-                          className={`w-10 h-10 rounded-xl border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
+                          className={`w-[52px] h-[52px] rounded-xl border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
                             isListeningVoice
                               ? 'bg-danger text-danger-contrast border-transparent animate-pulse'
                               : 'bg-surface hover:bg-surface-hover text-secondary border-border'
@@ -2089,7 +1848,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="w-10 h-10 rounded-xl border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                          className="w-[52px] h-[52px] rounded-xl border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer shrink-0 flex items-center justify-center"
                           aria-label="Anexar imagem ou arquivo de áudio"
                         >
                           <Paperclip className="w-4 h-4" />
@@ -2097,11 +1856,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
                         {/* Compact Square <ChevronsUp /> Button with Fluid Fill & Popover */}
                         <div className="relative shrink-0" ref={liquidPopoverRef}>
-                          {/* Square <ChevronsUp /> Button with Proportional Fluid Background Fill */}
                           <button
                             type="button"
                             onClick={() => setIsLiquidPopoverOpen((prev) => !prev)}
-                            className={`w-10 h-10 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-center ${
+                            className={`w-[52px] h-[52px] rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-center ${
                               isHighModelEffective
                                 ? 'border-accent text-accent shadow-2xs bg-surface'
                                 : 'bg-surface hover:bg-surface-hover text-secondary border-border'
@@ -2137,14 +1895,12 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
                         <textarea
                           ref={chatInputRef}
-                          rows={1}
+                          rows={2}
                           value={inputText}
                           onChange={(e) => {
                             const val = e.target.value;
                             setInputText(val);
                             confirmedTextRef.current = val;
-                            sessionBaseConfirmedRef.current = val;
-                            sessionLatestTranscriptRef.current = '';
                           }}
                           onPaste={handlePasteAttachment}
                           onKeyDown={(e) => {
@@ -2154,7 +1910,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             }
                           }}
                           placeholder="Tire dúvidas sobre suas questões ou peça um plano de estudo..."
-                          className="flex-1 min-w-0 h-10 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-tight overflow-y-auto"
+                          className="flex-1 min-w-0 min-h-[52px] max-h-[52px] px-3.5 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed overflow-y-auto"
                         />
 
                         <button
@@ -2163,7 +1919,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             isSendingChat ||
                             (!inputText.trim() && pendingAttachments.length === 0)
                           }
-                          className="w-[5.5rem] sm:w-[6.5rem] h-10 inline-flex items-center justify-center gap-1.5 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 shrink-0"
+                          className="w-[5.5rem] sm:w-[6.5rem] h-[52px] inline-flex items-center justify-center gap-1.5 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 shrink-0"
                         >
                           {isSendingChat ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -2187,7 +1943,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
               >
                 <div className="max-w-4xl mx-auto w-full px-4 py-4 sm:py-6 space-y-4">
                   {isGeneratingDiagnosis ? (
-                    <div className="py-12 text-center space-y-3">
+                    <div className="py-12 text-center space-y-4">
                       <Loader2 className="w-8 h-8 animate-spin text-accent mx-auto" />
                       <p className="text-sm font-semibold text-primary">
                         Cruzando suas interações com a matriz do 2º Dia do ENEM...
@@ -2195,9 +1951,14 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                       {liveStatusWithModel && (
                         <p className="text-xs font-mono text-accent">{liveStatusWithModel}</p>
                       )}
-                      <p className="text-xs text-muted max-w-md mx-auto">
-                        Identificando prioridades de alto impacto nas questões fundamentais de Matemática e Ciências da Natureza.
-                      </p>
+                      {CURATED_LOADING_TIPS[loadingTipIdx] && (
+                        <div className="max-w-md mx-auto p-3.5 rounded-2xl bg-surface border border-border text-xs text-secondary leading-relaxed shadow-2xs">
+                          <span className="font-semibold text-accent block mb-1">
+                            Dica rápida ENEM
+                          </span>
+                          {CURATED_LOADING_TIPS[loadingTipIdx].text}
+                        </div>
+                      )}
                     </div>
                   ) : diagnosis ? (
                     <div className="space-y-4">
@@ -2230,7 +1991,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 <span className="text-xs sm:text-sm font-bold text-primary">
                                   {idx + 1}. {item.topic}
                                 </span>
-                                <span className="px-2 py-0.5 rounded bg-accent-subtle text-accent border border-border text-[10px] font-semibold">
+                                <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent border border-border text-[10px] font-semibold">
                                   {item.subject}
                                 </span>
                               </div>
@@ -2263,7 +2024,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 <span className="text-xs font-bold text-primary">
                                   {item.topic}
                                 </span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-subtle border border-border text-muted">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-surface-subtle border border-border text-muted">
                                   {item.subject}
                                 </span>
                               </div>
@@ -2360,7 +2121,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                       </button>
                     </div>
 
-                    {/* Progress Bar based on getAccumulatedTokens() (goal: 800 tokens) */}
+                    {/* Progress Bar based on getAccumulatedTokens() (goal: 2000 tokens) */}
                     <div className="space-y-1.5">
                       <div className="w-full h-2.5 rounded-full bg-surface-subtle border border-border overflow-hidden">
                         <div
@@ -2382,271 +2143,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
-
-      {/* GLOBAL KEYBOARD-SHORTCUT SESSION DEBUG PANEL (Pure HTML / Monospace, Overlays Any Error/Blur) */}
-      {isDebugPanelOpen && debugSnapshot && (
-        <div
-          role="dialog"
-          aria-label="Painel Técnico de Debug de Sessão"
-          className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-canvas text-primary font-mono text-xs overflow-y-auto p-4 sm:p-6 select-text"
-        >
-          <div className="max-w-6xl mx-auto space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-surface border border-border">
-              <div>
-                <h1 className="text-sm font-bold text-accent">
-                  [SILENON SESSION DEBUG PANEL — TELEMETRIA COMPLETA DE ORQUESTRAÇÃO E ESTADO]
-                </h1>
-                <p className="text-[11px] text-muted">
-                  Atalhos: F9 | Ctrl+Shift+L | Ctrl+Alt+D | Alt+Shift+D | Esc para fechar
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDebugRefreshTick((t) => t + 1)}
-                  className="px-2.5 py-1 rounded bg-surface-subtle hover:bg-surface-hover border border-border text-primary cursor-pointer"
-                >
-                  Atualizar Agora
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyDebugJson}
-                  className="px-2.5 py-1 rounded bg-accent-subtle border border-accent-subtle-border text-accent font-bold cursor-pointer"
-                >
-                  {copiedDebugReport ? 'JSON Copiado!' : 'Copiar Dump JSON'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearOrchestratorDebugLogs();
-                    setDebugRefreshTick((t) => t + 1);
-                  }}
-                  className="px-2.5 py-1 rounded bg-danger-bg border border-danger-border text-danger cursor-pointer"
-                >
-                  Limpar Logs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsDebugPanelOpen(false)}
-                  className="px-2.5 py-1 rounded bg-surface-subtle hover:bg-surface-hover border border-border text-primary cursor-pointer"
-                >
-                  Fechar [Esc]
-                </button>
-              </div>
-            </div>
-
-            {/* 1. Estado Atual de Orquestração, Cotas e Chaves */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-3 rounded-lg bg-surface border border-border space-y-1.5">
-                <div className="font-bold text-accent border-b border-border pb-1">
-                  1. ORQUESTRADOR &amp; COTA 40 RPD (3.8 / 3.6 FLASH)
-                </div>
-                <div>Status ao Vivo: {debugSnapshot.orchestrator.currentLiveStatus || 'IDLE'}</div>
-                <div>Modelo em Voo: {debugSnapshot.orchestrator.activeModelInFlight || 'NENHUM'}</div>
-                <div>
-                  Modo Boost Habilitado: {String(debugSnapshot.orchestrator.quotaState.enabled)} | Esgotado:{' '}
-                  {String(debugSnapshot.orchestrator.quotaState.isExhausted)}
-                </div>
-                <div>
-                  Saldo Total: {debugSnapshot.orchestrator.quotaState.remainingTotal} /{' '}
-                  {debugSnapshot.orchestrator.quotaState.maxTotal} (Data:{' '}
-                  {debugSnapshot.orchestrator.quotaState.dateKey})
-                </div>
-                <div>
-                  gemini-3.8-flash: usados={debugSnapshot.orchestrator.quotaState.used38}, restantes=
-                  {debugSnapshot.orchestrator.quotaState.remaining38}/20
-                </div>
-                <div>
-                  gemini-3.6-flash: usados={debugSnapshot.orchestrator.quotaState.used36}, restantes=
-                  {debugSnapshot.orchestrator.quotaState.remaining36}/20
-                </div>
-                <div>
-                  Tokens Quat Acumulados: {debugSnapshot.orchestrator.accumulatedQuatTokens} /{' '}
-                  {debugSnapshot.orchestrator.tokenGoal}
-                </div>
-                <div>
-                  Chave Gemini: {debugSnapshot.orchestrator.keysStatus.geminiKey} | Chave Groq:{' '}
-                  {debugSnapshot.orchestrator.keysStatus.groqKey}
-                </div>
-              </div>
-
-              <div className="p-3 rounded-lg bg-surface border border-border space-y-1.5">
-                <div className="font-bold text-accent border-b border-border pb-1">
-                  2. DIVISÃO DE PAPÉIS &amp; AMBIENTE
-                </div>
-                <div>Strive (Boost): {debugSnapshot.orchestrator.architectureRoles.strivePrimaryBoost}</div>
-                <div>
-                  Strive (Padrão/0-40): {debugSnapshot.orchestrator.architectureRoles.striveStandardFallback}
-                </div>
-                <div>
-                  Quat (Áudio/Voz): {debugSnapshot.orchestrator.architectureRoles.quatVoiceCaptureAndTTS}
-                </div>
-                <div>
-                  Quat (Cérebro Socrático): {debugSnapshot.orchestrator.architectureRoles.quatSocraticBrain}
-                </div>
-                <div>
-                  Aba Ativa: {debugSnapshot.uiState.activeTab} | Título: {debugSnapshot.uiState.headerTitle}
-                </div>
-                <div>
-                  Questões: {debugSnapshot.uiState.questionsLoadedCount} | Respostas:{' '}
-                  {debugSnapshot.uiState.flatAnswersCount} | Threads IDB:{' '}
-                  {debugSnapshot.uiState.allQuestionThreadsInIDB} (Não analisadas:{' '}
-                  {debugSnapshot.uiState.unanalyzedThreadsInIDB})
-                </div>
-                <div>
-                  Hardware: RAM={(debugSnapshot.environment as any).deviceMemoryGB}GB | Cores=
-                  {(debugSnapshot.environment as any).hardwareConcurrency} | Online=
-                  {String((debugSnapshot.environment as any).onLine)}
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Última Falha Registrada */}
-            {debugSnapshot.orchestrator.lastError && (
-              <div className="p-3 rounded-lg bg-danger-bg border border-danger-border text-danger space-y-1.5">
-                <div className="font-bold">
-                  ÚLTIMO ERRO DE IA ({debugSnapshot.orchestrator.lastError.isoTime}) — Fluxo:{' '}
-                  {debugSnapshot.orchestrator.lastError.flow} | Modelo:{' '}
-                  {debugSnapshot.orchestrator.lastError.model}
-                </div>
-                <pre className="whitespace-pre-wrap break-words text-[11px]">
-                  {debugSnapshot.orchestrator.lastError.message}
-                </pre>
-                {debugSnapshot.orchestrator.lastError.serverAttempts && (
-                  <pre className="whitespace-pre-wrap break-words text-[10px] bg-surface p-2 rounded border border-border text-primary">
-                    {JSON.stringify(debugSnapshot.orchestrator.lastError.serverAttempts, null, 2)}
-                  </pre>
-                )}
-              </div>
-            )}
-
-            {/* 3. Linha do Tempo Universal Automática da Sessão (sessionUniversalLogs) */}
-            <div className="p-3 rounded-lg bg-surface border border-border space-y-2">
-              <div className="font-bold text-accent border-b border-border pb-1">
-                3. LOG UNIVERSAL AUTOMÁTICO DA SESSÃO — REDE, IA, CONSOLE &amp; EXCEÇÕES (
-                {debugSnapshot.orchestrator.sessionUniversalLogs.length})
-              </div>
-              {debugSnapshot.orchestrator.sessionUniversalLogs.length === 0 ? (
-                <div className="text-muted">Nenhum evento registrado nesta sessão ainda.</div>
-              ) : (
-                <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                  {debugSnapshot.orchestrator.sessionUniversalLogs.map((uLog) => (
-                    <div
-                      key={uLog.id}
-                      className="p-2.5 rounded bg-surface-subtle border border-border space-y-1"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                        <span>
-                          [{uLog.isoTime}] [{uLog.category.toUpperCase()}] {uLog.source}
-                          {uLog.model ? ` | model=${uLog.model}` : ''}
-                          {uLog.url ? ` | url=${uLog.url}` : ''}
-                        </span>
-                        <span
-                          className={
-                            uLog.level === 'error'
-                              ? 'text-danger'
-                              : uLog.level === 'warn'
-                              ? 'text-accent'
-                              : 'text-success'
-                          }
-                        >
-                          {uLog.level.toUpperCase()}
-                          {typeof uLog.durationMs === 'number' ? ` (${uLog.durationMs}ms` : ''}
-                          {typeof uLog.status === 'number'
-                            ? `${typeof uLog.durationMs === 'number' ? ', ' : ' ('}HTTP ${uLog.status})`
-                            : typeof uLog.durationMs === 'number'
-                            ? ')'
-                            : ''}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-primary break-words">{uLog.message}</div>
-                      {uLog.attempts && uLog.attempts.length > 0 && (
-                        <pre className="text-[10px] text-secondary whitespace-pre-wrap break-words bg-surface p-1.5 rounded border border-border">
-                          Attempts: {JSON.stringify(uLog.attempts, null, 2)}
-                        </pre>
-                      )}
-                      {uLog.error && (
-                        <pre className="text-[11px] text-danger whitespace-pre-wrap break-words">
-                          Erro Completo: {uLog.error}
-                        </pre>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 4. Histórico Detalhado de Requisições de IA da Sessão */}
-            <div className="p-3 rounded-lg bg-surface border border-border space-y-2">
-              <div className="font-bold text-accent border-b border-border pb-1">
-                4. LOGS DE FLUXOS DE IA NA SESSÃO ({debugSnapshot.orchestrator.requestLogs.length})
-              </div>
-              {debugSnapshot.orchestrator.requestLogs.length === 0 ? (
-                <div className="text-muted">Nenhuma requisição disparada nesta sessão ainda.</div>
-              ) : (
-                <div className="space-y-2.5">
-                  {debugSnapshot.orchestrator.requestLogs.map((log) => (
-                    <div
-                      key={log.id}
-                      className="p-2.5 rounded bg-surface-subtle border border-border space-y-1"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                        <span>
-                          [{log.isoTime}] Fluxo={log.flow} | Solicitado={log.requestedModel} | Resolvido=
-                          {log.resolvedModel}
-                          {log.upstreamModelUsed ? ` (Upstream=${log.upstreamModelUsed})` : ''}
-                          {log.thinkingLevel ? ` | thinking=${log.thinkingLevel}` : ''}
-                        </span>
-                        <span
-                          className={
-                            log.outcome === 'error'
-                              ? 'text-danger'
-                              : log.outcome === 'fallback'
-                              ? 'text-accent'
-                              : 'text-success'
-                          }
-                        >
-                          {log.outcome.toUpperCase()} ({log.durationMs}ms, HTTP {log.httpStatus ?? 'N/A'})
-                        </span>
-                      </div>
-                      {log.statusTransitions.length > 0 && (
-                        <div className="text-[10px] text-secondary">
-                          Status: {log.statusTransitions.join(' -> ')}
-                        </div>
-                      )}
-                      {log.serverAttempts && log.serverAttempts.length > 0 && (
-                        <pre className="text-[10px] text-secondary whitespace-pre-wrap break-words bg-surface p-1.5 rounded border border-border">
-                          Tentativas no Servidor: {JSON.stringify(log.serverAttempts)}
-                        </pre>
-                      )}
-                      {log.errorMessage && (
-                        <pre className="text-[11px] text-danger whitespace-pre-wrap break-words">
-                          Erro Exato: {log.errorMessage}
-                        </pre>
-                      )}
-                      {log.responsePreview && (
-                        <div className="text-[10px] text-muted truncate">
-                          Resposta: {log.responsePreview}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 5. Dump Completo de Estado em JSON */}
-            <div className="p-3 rounded-lg bg-surface border border-border space-y-2">
-              <div className="font-bold text-accent border-b border-border pb-1">
-                5. DUMP COMPLETO DO ESTADO DA SESSÃO (JSON)
-              </div>
-              <pre className="text-[10px] text-secondary whitespace-pre-wrap break-words max-h-96 overflow-y-auto p-2 rounded bg-surface-subtle border border-border">
-                {JSON.stringify(debugSnapshot, null, 2)}
-              </pre>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 };

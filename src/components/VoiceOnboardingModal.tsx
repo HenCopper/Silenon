@@ -45,7 +45,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         typeof navigator.mediaDevices.getUserMedia === 'function'
       ) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // Release the hardware stream tracks immediately so SpeechRecognition can bind cleanly
+        // Release probe tracks so Gemini Live API capture initializes cleanly
         stream.getTracks().forEach(track => track.stop());
       }
 
@@ -57,7 +57,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
       setErrorMessage(
         'Não foi possível acessar o microfone. Verifique as permissões do navegador ou continue usando o modo de voz/texto.'
       );
-      // Even if getUserMedia was blocked in an iframe, allow user to proceed if SpeechRecognition is available
+      // Even if getUserMedia probe failed, mark onboarding done so the user can retry or type
       setVoiceOnboardingDone(true);
       onAuthorized();
     } finally {

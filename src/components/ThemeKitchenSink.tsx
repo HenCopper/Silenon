@@ -320,7 +320,7 @@ export const ThemeKitchenSink: React.FC<ThemeKitchenSinkProps> = ({
                 <span className="text-xs font-bold text-primary">
                   Tema Global Ativo: {activeConfig.name} ({activeConfig.subtitle})
                 </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-surface-subtle border border-border text-secondary">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-surface-subtle border border-border text-secondary">
                   html[data-theme="{currentActiveTheme}"]
                 </span>
               </div>
@@ -547,7 +547,7 @@ export const ThemeKitchenSink: React.FC<ThemeKitchenSinkProps> = ({
                 id="kitchen-sink-checkbox"
                 checked={checkboxChecked}
                 onChange={(e) => setCheckboxChecked(e.target.checked)}
-                className="w-4 h-4 rounded text-accent cursor-pointer"
+                className="w-4 h-4 rounded-lg text-accent cursor-pointer"
               />
               <label htmlFor="kitchen-sink-checkbox" className="text-xs text-primary font-medium cursor-pointer">
                 Exemplo de Checkbox interativo
@@ -660,7 +660,7 @@ export const ThemeKitchenSink: React.FC<ThemeKitchenSinkProps> = ({
                   {tokenName.replace('--theme-', '')}
                 </span>
                 <div 
-                  className="w-3.5 h-3.5 rounded-md border border-border shrink-0 shadow-xs"
+                  className="w-3.5 h-3.5 rounded-lg border border-border shrink-0 shadow-xs"
                   style={{ backgroundColor: tokenValue || 'transparent' }}
                   title={tokenValue}
                 />
