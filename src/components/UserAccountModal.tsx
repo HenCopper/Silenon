@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   User, 
   X, 
@@ -17,13 +18,18 @@ import {
   ArrowLeftRight,
   Pencil
 } from 'lucide-react';
-import { UserAccount, UserStatistics, SRSItem, UserBookmark, QuestionDatabase } from '../types/question';
+import { UserAccount, UserStatistics, SRSItem, UserBookmark, QuestionDatabase, ForeignLanguageOption } from '../types/question';
 import { LocalStorageManager } from '../lib/storage';
 import { checkStorageMetrics, requestPersistentStorage, StorageMetricsInfo } from '../lib/storageMetrics';
 import { ConfirmModal } from './ConfirmModal';
 import { HorizontalTabCarousel, HorizontalTabItem } from './ui/HorizontalTabCarousel';
+import { DraggablePillSwitcher, PillSwitcherItem } from './DraggablePillSwitcher';
 import { hasAnyAIKey } from '../lib/aiOrchestrator';
 import { trackTelemetryEvent } from '../lib/telemetry';
+import {
+  isWelcomeOnboardingDone,
+  markWelcomeOnboardingDone,
+} from './WelcomeOnboardingModal';
 import { 
   auth,
   signInWithGoogleReal,
@@ -50,6 +56,19 @@ interface UserAccountModalProps {
 }
 
 const AVATAR_OPTIONS = ['🎯', '⚖️', '👮', '💼', '🩺', '📚', '🚀', '🦁', '🦉', '⚡'];
+
+const FOREIGN_LANGUAGE_PILL_ITEMS: PillSwitcherItem<ForeignLanguageOption>[] = [
+  {
+    id: 'Inglês',
+    label: 'Inglês',
+    renderContent: () => <span className="truncate">Inglês</span>,
+  },
+  {
+    id: 'Espanhol',
+    label: 'Espanhol',
+    renderContent: () => <span className="truncate">Espanhol</span>,
+  },
+];
 
 type UserAccountTabId = 'profile' | 'storage' | 'profiles';
 const ACCOUNT_TAB_IDS: UserAccountTabId[] = ['profile', 'storage', 'profiles'];
@@ -89,6 +108,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   const [editTargetRole, setEditTargetRole] = useState('');
   const [editDailyGoalQuestions, setEditDailyGoalQuestions] = useState(30);
   const [editExperienceLevel, setEditExperienceLevel] = useState<UserAccount['experienceLevel']>('intermediario');
+  const [editForeignLanguage, setEditForeignLanguage] = useState<ForeignLanguageOption>('Inglês');
   const [editErrors, setEditErrors] = useState<{ name?: string; email?: string }>({});
 
   useEffect(() => {
@@ -103,7 +123,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         setStorageInfo(info);
       });
     }
-  }, [isOpen, account]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -115,6 +135,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
     setEditTargetRole(target.targetRole || '');
     setEditDailyGoalQuestions(target.dailyGoalQuestions);
     setEditExperienceLevel(target.experienceLevel);
+    setEditForeignLanguage(target.foreign_language === 'Espanhol' ? 'Espanhol' : 'Inglês');
     setEditErrors({});
   };
 
@@ -162,6 +183,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       targetRole: editTargetRole.trim(),
       dailyGoalQuestions: editDailyGoalQuestions,
       experienceLevel: editExperienceLevel,
+      foreign_language: editForeignLanguage,
     };
 
     const { savedAccount, profiles: updatedProfiles, isActiveProfile } =
@@ -227,6 +249,9 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       // Preserve local profile progress when upgrading a local profile to Google
       if (account.provider !== 'google' && account.id !== user.uid) {
         LocalStorageManager.copyProfileProgressIfEmpty(account.id, user.uid);
+        if (isWelcomeOnboardingDone(account.id)) {
+          markWelcomeOnboardingDone(user.uid);
+        }
       }
 
       // Save active Google account first so subsequent writes target user.uid's scoped keys
@@ -459,10 +484,20 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-canvas/80 backdrop-blur-xs">
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      onClick={() => {
+        if (!isGoogleLoading && !isSyncingCloud && !isPersisting) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 theme-backdrop-vignette"
+    >
       <div 
-        className="w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-2xl border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
+        onClick={(e) => e.stopPropagation()}
+        className="theme-modal-enter w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-2xl border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
@@ -523,10 +558,10 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             syncSuccessNotice,
             persistSuccessMsg,
           ]}
-          className="flex-1 min-h-0"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
           tabBarClassName="px-3 sm:px-5 gap-3 sm:gap-6"
           tabButtonClassName="text-[11px] sm:text-xs"
-          slideClassName="p-4 sm:p-5"
+          slideClassName="p-4 sm:p-5 overflow-x-hidden"
           ariaLabel="Seções da conta"
           tabs={[
             {
@@ -546,7 +581,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   }
                 }}
                 className="w-full grid grid-cols-4 gap-2 p-3 rounded-xl border border-border theme-card-subtle text-center hover:border-accent transition-all cursor-pointer group"
-                title="Clique para abrir o painel de Métricas e Estatísticas"
+                title="Clique para abrir o painel de Evolução"
               >
                 <div>
                   <div className="text-[10px] text-muted uppercase font-semibold group-hover:text-primary transition-colors">Resolvidas</div>
@@ -722,11 +757,21 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-bold text-primary theme-text-primary">
-                      <Lock className="w-3.5 h-3.5 text-warning" />
-                      <span>Progresso protegido no aparelho</span>
+                      <Lock
+                        className={`w-3.5 h-3.5 ${
+                          storageInfo?.isPersisted ? 'text-success' : 'text-warning'
+                        }`}
+                      />
+                      <span>
+                        {storageInfo?.isPersisted
+                          ? 'Progresso protegido'
+                          : 'Proteção ainda não ativada'}
+                      </span>
                     </div>
                     <p className="text-xs text-muted theme-text-muted mt-0.5 leading-relaxed">
-                      Seus dados estão protegidos contra limpeza automática do navegador.
+                      {storageInfo?.isPersisted
+                        ? 'O navegador não apagará seus dados automaticamente.'
+                        : 'Ative para evitar que o navegador apague seu histórico se faltar espaço.'}
                     </p>
                   </div>
                   {!storageInfo?.isPersisted && (
@@ -788,7 +833,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       value={newProfileName}
                       onChange={(e) => setNewProfileName(e.target.value)}
                       placeholder="Ex: Foco ENEM, Matemática, Revisão Final"
-                      className="flex-1 px-3 py-1.5 text-xs rounded-lg theme-input focus:outline-hidden focus:border-accent"
+                      className="flex-1 px-3 py-1.5 text-xs rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                     />
                     <button
                       type="button"
@@ -941,7 +986,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                   }
                                 }}
                                 placeholder="Seu nome ou identificação"
-                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input focus:outline-hidden ${
+                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden ${
                                   editErrors.name ? 'border-danger focus:border-danger' : 'focus:border-accent'
                                 }`}
                               />
@@ -966,7 +1011,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                   }
                                 }}
                                 placeholder="seu.email@exemplo.com"
-                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input focus:outline-hidden ${
+                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden ${
                                   editErrors.email ? 'border-danger focus:border-danger' : 'focus:border-accent'
                                 }`}
                               />
@@ -990,7 +1035,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 value={editTargetExam}
                                 onChange={(e) => setEditTargetExam(e.target.value)}
                                 placeholder="Ex: ENEM / Medicina"
-                                className="w-full px-3 py-2 text-sm rounded-lg theme-input focus:outline-hidden focus:border-accent"
+                                className="w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                               />
                             </div>
                             <div>
@@ -1002,7 +1047,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 value={editTargetRole}
                                 onChange={(e) => setEditTargetRole(e.target.value)}
                                 placeholder="Ex: Ciências da Natureza e Matemática"
-                                className="w-full px-3 py-2 text-sm rounded-lg theme-input focus:outline-hidden focus:border-accent"
+                                className="w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                               />
                             </div>
                           </div>
@@ -1040,6 +1085,43 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 <option value="faixa_preta">Domínio Pleno / Especialista</option>
                               </select>
                             </div>
+                          </div>
+
+                          {/* Foreign Language Option (ENEM Day 1) */}
+                          <div>
+                            <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              Língua estrangeira (ENEM 1º Dia)
+                            </label>
+                            <DraggablePillSwitcher<ForeignLanguageOption>
+                              items={FOREIGN_LANGUAGE_PILL_ITEMS}
+                              activeId={editForeignLanguage}
+                              dragThreshold={5}
+                              stopPointerDownPropagation={true}
+                              useFadeOpacity={true}
+                              title="Clique diretamente ou arraste para alternar a língua estrangeira"
+                              containerClassName="relative flex items-center w-full p-1 rounded-xl theme-card-subtle select-none touch-none"
+                              containerStyle={{ boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.05)' }}
+                              indicatorClassName="absolute rounded-lg bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none"
+                              buttonClassName={(isActiveOption) =>
+                                `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer select-none ${
+                                  isActiveOption
+                                    ? 'text-primary theme-text-primary font-bold'
+                                    : 'text-secondary theme-text-secondary hover:text-primary'
+                                }`
+                              }
+                              onSelect={(nextLang) => {
+                                setEditForeignLanguage(nextLang);
+                                if (isActive) {
+                                  const updatedActive: UserAccount = {
+                                    ...prof,
+                                    foreign_language: nextLang,
+                                  };
+                                  LocalStorageManager.saveUserAccount(updatedActive);
+                                  setProfiles(LocalStorageManager.getUserProfiles());
+                                  onUpdateAccount(updatedActive);
+                                }
+                              }}
+                            />
                           </div>
 
                           {/* Accordion Footer */}
@@ -1082,6 +1164,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         onConfirm={confirmDeleteProfile}
         onCancel={() => setProfileToDelete(null)}
       />
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { 
   Flame, 
   Search, 
@@ -15,7 +15,7 @@ import {
   Layers
 } from 'lucide-react';
 import { StudyMode, FilterState, UserStatistics, QuestionDatabase, UserAccount } from '../types/question';
-import { MemorizLogo } from './MemorizLogo';
+import { SilenonLogo } from './SilenonLogo';
 import { useTipsPreference } from './DisableTipsModal';
 
 interface SidebarProps {
@@ -78,6 +78,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [isStatusTreeOpen, setIsStatusTreeOpen] = useState(false);
   const [isSubjectsTreeOpen, setIsSubjectsTreeOpen] = useState(false);
   const { showTips } = useTipsPreference();
+  const sortedTopics = useMemo(
+    () =>
+      [...topics].sort((a, b) =>
+        a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+      ),
+    [topics]
+  );
 
   // Prevent background scrolling when sidebar is open
   useEffect(() => {
@@ -152,7 +159,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {isOpen && (
         <div 
           onClick={handleClose}
-          className="fixed inset-0 z-40 bg-canvas/80 backdrop-blur-xs transition-opacity"
+          className="fixed inset-0 z-40 theme-backdrop-vignette transition-opacity"
         />
       )}
 
@@ -203,7 +210,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           ) : (
             <div className="flex items-center gap-2.5">
-              <MemorizLogo size={28} />
+              <SilenonLogo size={28} />
               <span className="font-bold text-base text-primary">Silenon</span>
             </div>
           )}
@@ -553,7 +560,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </select>
               </div>
 
-              {topics.length > 0 && (
+              {sortedTopics.length > 0 && (
                 <div>
                   <label className="text-[10px] text-muted uppercase tracking-wider block mb-1 font-medium">
                     Tópico / Conteúdo
@@ -564,7 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="w-full px-2.5 py-1.5 theme-input rounded-lg text-xs"
                   >
                     <option value="all">Todos os Tópicos</option>
-                    {topics.map(t => (
+                    {sortedTopics.map(t => (
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>

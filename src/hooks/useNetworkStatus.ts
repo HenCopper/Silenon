@@ -22,7 +22,6 @@ export function useNetworkStatus(): NetworkStatus {
     if (typeof window === 'undefined') return;
 
     const handleOnline = () => {
-      console.log('[Network] Dispositivo online reconectado.');
       setIsOnline(true);
       // When connection is restored, trigger a single gentle check
       if ('serviceWorker' in navigator) {
@@ -33,7 +32,6 @@ export function useNetworkStatus(): NetworkStatus {
     };
 
     const handleOffline = () => {
-      console.log('[Network] Dispositivo offline. Modo estudo local ativo.');
       setIsOnline(false);
     };
 
@@ -58,7 +56,6 @@ export function useNetworkStatus(): NetworkStatus {
             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
               setWaitingWorker(newWorker);
               setHasUpdate(true);
-              console.log('[PWA] Nova versão disponível para ativação.');
             }
           });
         });

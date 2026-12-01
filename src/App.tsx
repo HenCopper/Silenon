@@ -4,11 +4,17 @@
  */
 
 import React from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, EyeOff, Check, X } from 'lucide-react';
 import { LocalStorageManager } from './lib/storage';
-import { getQuestionContentHash } from './lib/duplicateEngine';
+import { getQuestionContentHash, countUniqueQuestions } from './lib/duplicateEngine';
+import { FastSearchEngine } from './lib/searchEngine';
+import { isItemDueForReview } from './lib/srsEngine';
 import { applyThemeToDOM } from './hooks/useTheme';
-import { StudyMode } from './types/question';
+import { Question, StudyMode, ForeignLanguageOption, UserAccount } from './types/question';
+import {
+  isWelcomeOnboardingDone,
+  resetWelcomeOnboardingDone,
+} from './components/WelcomeOnboardingModal';
 
 // Custom Dedicated Hooks
 import { useTheme } from './hooks/useTheme';
@@ -23,11 +29,10 @@ import { Sidebar } from './components/Sidebar';
 import { QuestionCard } from './components/QuestionCard';
 import { AssociatedContextPanel } from './components/AssociatedContextPanel';
 import { PauseOverlay } from './components/PauseOverlay';
-import { CarouselDiagnosticOverlay } from './components/CarouselDiagnosticOverlay';
 import { DraggableModeSwitcher } from './components/DraggableModeSwitcher';
 import { InAppBrowserGuard } from './components/InAppBrowserGuard';
 import { SelectionAskPopover } from './components/SelectionAskPopover';
-import { hasAnyAIKey } from './lib/aiOrchestrator';
+import { hasAnyAIKey, setVoiceOnboardingDone } from './lib/aiOrchestrator';
 import { syncWindow } from './lib/mediaWindowCache';
 import {
   syncLoadingTipSession,
@@ -39,7 +44,7 @@ import {
   startTelemetryLifecycle,
   trackTelemetryEvent,
 } from './lib/telemetry';
-import { importQuestionBankFromZip } from './lib/zipBankImporter';
+import { importQuestionBankFromZip, resolveQuestionLanguageOption } from './lib/zipBankImporter';
 import { recordAppHealthIssue } from './lib/debugMonitor';
 
 // Lazy-loaded Secondary Views & Modals (Code Splitting)
@@ -71,6 +76,10 @@ const loadAdminDebugModal = () =>
   import('./components/AdminDebugModal').then((m) => ({ default: m.AdminDebugModal }));
 const loadSupportPortalPage = () =>
   import('./components/SupportPortalPage').then((m) => ({ default: m.SupportPortalPage }));
+const loadWelcomeOnboardingModal = () =>
+  import('./components/WelcomeOnboardingModal').then((m) => ({ default: m.WelcomeOnboardingModal }));
+const loadVoiceOnboardingModal = () =>
+  import('./components/VoiceOnboardingModal').then((m) => ({ default: m.VoiceOnboardingModal }));
 
 const SRSModeView = React.lazy(loadSRSModeView);
 const SimuladoView = React.lazy(loadSimuladoView);
@@ -86,6 +95,8 @@ const BYOKModal = React.lazy(loadBYOKModal);
 const GlobalAssistantPopover = React.lazy(loadGlobalAssistantPopover);
 const AdminDebugModal = React.lazy(loadAdminDebugModal);
 const SupportPortalPage = React.lazy(loadSupportPortalPage);
+const WelcomeOnboardingModal = React.lazy(loadWelcomeOnboardingModal);
+const VoiceOnboardingModal = React.lazy(loadVoiceOnboardingModal);
 
 export default function App() {
   // Verificação de ambiente local de desenvolvimento (sem dados pessoais ou e-mails hardcoded)
@@ -99,6 +110,30 @@ export default function App() {
   const { theme, setTheme, handleToggleTheme } = useTheme();
   const [pendingStriveQuote, setPendingStriveQuote] = React.useState<{ text: string; timestamp: number } | null>(null);
   const [isSimuladoActive, setIsSimuladoActive] = React.useState<boolean>(false);
+  const [isWelcomeOnboardingOpen, setIsWelcomeOnboardingOpen] = React.useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname || '/';
+    if (p === '/report' || p === '/report/') return false;
+    const initialProfileId = LocalStorageManager.getUserAccount().id;
+    return !isWelcomeOnboardingDone(initialProfileId);
+  });
+  const [isDebugVoiceOnboardingOpen, setIsDebugVoiceOnboardingOpen] = React.useState<boolean>(false);
+  const [forceGoogleNudgePreview, setForceGoogleNudgePreview] = React.useState<boolean>(false);
+  interface BlindAnswerEntry {
+    question: Question;
+    letter: string;
+    timeSpentSeconds: number;
+    strikes: string[];
+    strikeTimestamp: number;
+  }
+
+  const [isBlindMode, setIsBlindMode] = React.useState<boolean>(false);
+  const [blindAnswers, setBlindAnswers] = React.useState<Record<number, BlindAnswerEntry>>({});
+  const [blindSummaryBanner, setBlindSummaryBanner] = React.useState<{
+    total: number;
+    correct: number;
+    earnedXP: number;
+  } | null>(null);
 
   // SPA Route State (/ <-> /report without full page reload)
   const [currentPath, setCurrentPath] = React.useState<string>(() =>
@@ -123,9 +158,7 @@ export default function App() {
     isModeTransitioning,
     isDragging,
     carouselContainerRef,
-    rightVeilRef,
     slideRefs,
-    containerWidth,
     isCarouselMode,
     pixelOffset,
     slideWidthStyle,
@@ -183,6 +216,331 @@ export default function App() {
     handleUpdateDailyGoalXP,
   } = useStudyData({ currentMode });
 
+  const openBYOKModalRef = React.useRef<() => void>(() => {});
+
+  // User Account & Cloud Synchronization Hook (Progress, Databases & Encrypted Keys Vault)
+  const { userAccount, setUserAccount, firebaseUserEmail } = useUserAccount({
+    stats,
+    srsItems,
+    answers,
+    bookmarks,
+    databases,
+    onDatabasesRestored: (mergedDbs) => {
+      setDatabases(mergedDbs);
+    },
+    onEncryptedVaultDetected: () => {
+      openBYOKModalRef.current();
+    },
+  });
+
+  // Foreign language option ('Inglês' | 'Espanhol') derived from active profile with migration fallback from memoriz_foreign_language_option
+  const FOREIGN_LANGUAGE_STORAGE_KEY = 'memoriz_foreign_language_option';
+  const legacySavedLanguageOption = React.useMemo<ForeignLanguageOption>(() => {
+    try {
+      const saved = localStorage.getItem(FOREIGN_LANGUAGE_STORAGE_KEY);
+      if (saved === 'Espanhol' || saved === 'Inglês') {
+        return saved;
+      }
+      localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, 'Inglês');
+    } catch {
+      // ignore storage restrictions
+    }
+    return 'Inglês';
+  }, []);
+
+  const selectedLanguageOption: ForeignLanguageOption =
+    userAccount?.foreign_language === 'Espanhol' || userAccount?.foreign_language === 'Inglês'
+      ? userAccount.foreign_language
+      : legacySavedLanguageOption || 'Inglês';
+
+  const handleUpdateUserAccount = React.useCallback(
+    (updatedAccount: UserAccount) => {
+      const nextLang: ForeignLanguageOption =
+        updatedAccount.foreign_language === 'Espanhol' ? 'Espanhol' : 'Inglês';
+      const normalizedAccount: UserAccount = {
+        ...updatedAccount,
+        foreign_language: nextLang,
+      };
+      setUserAccount(normalizedAccount);
+      LocalStorageManager.saveUserAccount(normalizedAccount);
+      try {
+        localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, nextLang);
+      } catch {
+        // ignore storage restrictions
+      }
+      setFilters((prev) => {
+        if (
+          (prev.subject === 'Inglês' || prev.subject === 'Espanhol') &&
+          prev.subject !== nextLang
+        ) {
+          return { ...prev, subject: 'all' };
+        }
+        return prev;
+      });
+    },
+    [setUserAccount, setFilters]
+  );
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, selectedLanguageOption);
+    } catch {
+      // ignore storage restrictions
+    }
+    setFilters((prev) => {
+      if (
+        (prev.subject === 'Inglês' || prev.subject === 'Espanhol') &&
+        prev.subject !== selectedLanguageOption
+      ) {
+        return { ...prev, subject: 'all' };
+      }
+      return prev;
+    });
+  }, [selectedLanguageOption, setFilters]);
+
+  // Detect which databases contain both 'Inglês' and 'Espanhol' (via language_option or subject)
+  const bilingualDatabaseIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const db of databases) {
+      let hasIngles = false;
+      let hasEspanhol = false;
+      for (const q of db.questions) {
+        const lang = resolveQuestionLanguageOption(
+          q,
+          q.metadata?.subject,
+          q.metadata?.reference_code
+        );
+        if (lang === 'Inglês') hasIngles = true;
+        else if (lang === 'Espanhol') hasEspanhol = true;
+        if (hasIngles && hasEspanhol) {
+          ids.add(db.id);
+          break;
+        }
+      }
+    }
+    return ids;
+  }, [databases]);
+
+  // Detect automatically if the active bank has both 'Inglês' and 'Espanhol'
+  const hasForeignLanguageOption = React.useMemo(() => {
+    let hasIngles = false;
+    let hasEspanhol = false;
+    for (const q of activePoolQuestions) {
+      const lang = resolveQuestionLanguageOption(
+        q,
+        q.metadata?.subject,
+        q.metadata?.reference_code
+      );
+      if (lang === 'Inglês') hasIngles = true;
+      else if (lang === 'Espanhol') hasEspanhol = true;
+      if (hasIngles && hasEspanhol) return true;
+    }
+    return false;
+  }, [activePoolQuestions]);
+
+  const hasAnyBilingualBank = hasForeignLanguageOption || bilingualDatabaseIds.size > 0;
+
+  const isQuestionAllowedByLanguageOption = React.useCallback(
+    (q: Question): boolean => {
+      const dbId = q.database_id || 'default_main';
+      if (!hasForeignLanguageOption && !bilingualDatabaseIds.has(dbId)) {
+        return true;
+      }
+      const qLang = resolveQuestionLanguageOption(
+        q,
+        q.metadata?.subject,
+        q.metadata?.reference_code
+      );
+      if (!qLang) return true; // Common questions (06 to 90)
+      return qLang === selectedLanguageOption;
+    },
+    [hasForeignLanguageOption, bilingualDatabaseIds, selectedLanguageOption]
+  );
+
+  const validQuestions = React.useMemo(
+    () => (hasAnyBilingualBank ? questions.filter(isQuestionAllowedByLanguageOption) : questions),
+    [hasAnyBilingualBank, questions, isQuestionAllowedByLanguageOption]
+  );
+
+  const validActivePoolQuestions = React.useMemo(
+    () =>
+      hasAnyBilingualBank
+        ? activePoolQuestions.filter(isQuestionAllowedByLanguageOption)
+        : activePoolQuestions,
+    [hasAnyBilingualBank, activePoolQuestions, isQuestionAllowedByLanguageOption]
+  );
+
+  const validTotalPoolUniqueQuestions = React.useMemo(
+    () =>
+      hasAnyBilingualBank
+        ? countUniqueQuestions(validActivePoolQuestions)
+        : totalPoolUniqueQuestions,
+    [hasAnyBilingualBank, validActivePoolQuestions, totalPoolUniqueQuestions]
+  );
+
+  const validSearchEngine = React.useMemo(
+    () => (hasAnyBilingualBank ? new FastSearchEngine(validQuestions) : searchEngine),
+    [hasAnyBilingualBank, validQuestions, searchEngine]
+  );
+
+  const validFilteredQuestions = React.useMemo(() => {
+    if (!hasAnyBilingualBank) return filteredQuestions;
+    const indices = validSearchEngine.filter(filters, srsItems, bookmarks, lastAnswerMap);
+    return indices
+      .map((idx) => validQuestions[idx])
+      .filter((q): q is Question => Boolean(q));
+  }, [hasAnyBilingualBank, filteredQuestions, validSearchEngine, filters, srsItems, bookmarks, lastAnswerMap, validQuestions]);
+
+  const { subjectCounts: validSubjectCounts, statusCounts: validStatusCounts } = React.useMemo(() => {
+    if (!hasAnyBilingualBank) {
+      return { subjectCounts, statusCounts };
+    }
+    return validSearchEngine.getFacetCounts(filters, srsItems, bookmarks, lastAnswerMap);
+  }, [hasAnyBilingualBank, subjectCounts, statusCounts, validSearchEngine, filters, srsItems, bookmarks, lastAnswerMap]);
+
+  const validErrorCount = React.useMemo(() => {
+    if (!hasAnyBilingualBank) return errorCount;
+    const wrongHashes = new Set<string>();
+    for (const q of validQuestions) {
+      const last = lastAnswerMap[q.sequence_id];
+      if (last && !last.is_correct) {
+        wrongHashes.add(getQuestionContentHash(q));
+      }
+    }
+    return wrongHashes.size;
+  }, [hasAnyBilingualBank, errorCount, validQuestions, lastAnswerMap]);
+
+  const validSrsDueCount = React.useMemo(() => {
+    if (!hasAnyBilingualBank) return srsDueCount;
+    const dueHashes = new Set<string>();
+    for (const q of validQuestions) {
+      if (isItemDueForReview(srsItems[q.sequence_id])) {
+        dueHashes.add(getQuestionContentHash(q));
+      }
+    }
+    return dueHashes.size;
+  }, [hasAnyBilingualBank, srsDueCount, validQuestions, srsItems]);
+
+  const validStats = React.useMemo(() => {
+    if (!hasAnyBilingualBank) return stats;
+    const excludedLang: ForeignLanguageOption =
+      selectedLanguageOption === 'Inglês' ? 'Espanhol' : 'Inglês';
+    let excludedAnswered = 0;
+    let excludedCorrect = 0;
+    let excludedWrong = 0;
+
+    for (const q of questions) {
+      if (isQuestionAllowedByLanguageOption(q)) continue;
+      const hist = answers[q.sequence_id];
+      if (hist && hist.length > 0) {
+        for (const rec of hist) {
+          excludedAnswered++;
+          if (rec.is_correct) excludedCorrect++;
+          else excludedWrong++;
+        }
+      }
+    }
+
+    const nextSubjectStats = { ...(stats.subject_stats || {}) };
+    delete nextSubjectStats[excludedLang];
+
+    return {
+      ...stats,
+      total_answered: Math.max(0, (stats.total_answered || 0) - excludedAnswered),
+      total_correct: Math.max(0, (stats.total_correct || 0) - excludedCorrect),
+      total_wrong: Math.max(0, (stats.total_wrong || 0) - excludedWrong),
+      subject_stats: nextSubjectStats,
+    };
+  }, [hasAnyBilingualBank, stats, selectedLanguageOption, questions, isQuestionAllowedByLanguageOption, answers]);
+
+  React.useEffect(() => {
+    if (currentIndex >= validFilteredQuestions.length && validFilteredQuestions.length > 0) {
+      setCurrentIndex(validFilteredQuestions.length - 1);
+    }
+  }, [validFilteredQuestions.length, currentIndex, setCurrentIndex]);
+
+  const validCurrentIndex =
+    validFilteredQuestions.length > 0
+      ? Math.min(currentIndex, validFilteredQuestions.length - 1)
+      : 0;
+  const validCurrentQuestion: Question | undefined = validFilteredQuestions[validCurrentIndex] ?? currentQuestion;
+
+  // Track the previously viewed question ID whenever validCurrentQuestion changes
+  const prevViewedQuestionIdRef = React.useRef<number | null>(null);
+  const [lastViewedQuestionId, setLastViewedQuestionId] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    const currentId = validCurrentQuestion?.sequence_id ?? null;
+    if (
+      currentId !== null &&
+      prevViewedQuestionIdRef.current !== null &&
+      prevViewedQuestionIdRef.current !== currentId
+    ) {
+      setLastViewedQuestionId(prevViewedQuestionIdRef.current);
+    }
+    if (currentId !== null) {
+      prevViewedQuestionIdRef.current = currentId;
+    }
+  }, [validCurrentQuestion?.sequence_id]);
+
+  const handleAddDatabaseWithLanguageOption = React.useCallback(
+    (
+      newDb: { name: string; filename?: string; databaseId?: string; questions: Question[] },
+      activateImmediately: boolean
+    ) => {
+      const preparedQuestions = newDb.questions.map((q) => {
+        const langOpt = resolveQuestionLanguageOption(
+          q,
+          q.metadata?.subject,
+          q.metadata?.reference_code
+        );
+        if (!langOpt) return q;
+        const rawRef = String(q.metadata?.reference_code || `Q-${q.sequence_id}`).trim();
+        const suffix = langOpt === 'Inglês' ? 'ING' : 'ESP';
+        const hasLangInRef = /(?:^|[-_])(ING|INGLES|EN|ESP|ESPANHOL|ES)(?:$|[-_])/i.test(rawRef);
+        const safeRef = hasLangInRef ? rawRef : `${rawRef}-${suffix}`;
+        return {
+          ...q,
+          metadata: {
+            ...q.metadata,
+            reference_code: safeRef,
+            language_option: langOpt,
+          },
+        };
+      });
+
+      handleAddDatabase({ ...newDb, questions: preparedQuestions }, activateImmediately);
+
+      setDatabases((prevDbs) => {
+        if (prevDbs.length === 0) return prevDbs;
+        const lastDb = prevDbs[prevDbs.length - 1];
+        if (!lastDb || lastDb.questions.length !== preparedQuestions.length) return prevDbs;
+        let didPatch = false;
+        const patchedQuestions = lastDb.questions.map((q, idx) => {
+          const langOpt = preparedQuestions[idx]?.metadata?.language_option;
+          if (langOpt && q.metadata?.language_option !== langOpt) {
+            didPatch = true;
+            return {
+              ...q,
+              metadata: {
+                ...q.metadata,
+                language_option: langOpt,
+              },
+            };
+          }
+          return q;
+        });
+        if (!didPatch) return prevDbs;
+        const updatedDbs = [
+          ...prevDbs.slice(0, -1),
+          { ...lastDb, questions: patchedQuestions },
+        ];
+        LocalStorageManager.saveDatabases(updatedDbs);
+        return updatedDbs;
+      });
+    },
+    [handleAddDatabase, setDatabases]
+  );
+
   const scrollPracticeSlideToTop = React.useCallback(() => {
     slideRefs.current[0]?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [slideRefs]);
@@ -193,9 +551,9 @@ export default function App() {
   }, [setCurrentIndex, scrollPracticeSlideToTop]);
 
   const handleNextQuestion = React.useCallback(() => {
-    setCurrentIndex(i => Math.min(filteredQuestions.length - 1, i + 1));
+    setCurrentIndex(i => Math.min(Math.max(0, validFilteredQuestions.length - 1), i + 1));
     scrollPracticeSlideToTop();
-  }, [setCurrentIndex, filteredQuestions.length, scrollPracticeSlideToTop]);
+  }, [setCurrentIndex, validFilteredQuestions.length, scrollPracticeSlideToTop]);
 
   const attemptOpenAdminDebugRef = React.useRef<() => void>(() => {});
 
@@ -228,37 +586,37 @@ export default function App() {
   } = useModals({
     currentMode,
     onSelectMode: handleSelectMode,
-    filteredQuestionsLength: filteredQuestions.length,
+    filteredQuestionsLength: validFilteredQuestions.length,
     onNavigatePrevQuestion: handlePrevQuestion,
     onNavigateNextQuestion: handleNextQuestion,
-    onToggleBookmark: () => handleToggleBookmark(),
+    onToggleBookmark: () => handleToggleBookmark(validCurrentQuestion),
     onAttemptOpenAdminDebug: () => attemptOpenAdminDebugRef.current(),
   });
 
-  // 5. User Account & Cloud Synchronization Hook (Progress, Databases & Encrypted Keys Vault)
-  const { userAccount, setUserAccount, firebaseUserEmail } = useUserAccount({
-    stats,
-    srsItems,
-    answers,
-    bookmarks,
-    databases,
-    onDatabasesRestored: (mergedDbs) => {
-      setDatabases(mergedDbs);
-    },
-    onEncryptedVaultDetected: () => {
-      setIsBYOKModalOpen(true);
-    },
-  });
+  openBYOKModalRef.current = () => {
+    setIsBYOKModalOpen(true);
+  };
 
   const effectiveFirebaseEmail = firebaseUserEmail || auth.currentUser?.email || null;
   const isTelemetryAdmin = isTelemetryAdminUser(effectiveFirebaseEmail);
+  const canOpenAdminDebug = isTelemetryAdmin || isDevEnvironment;
 
   const handleAttemptOpenAdminDebug = React.useCallback(() => {
     const emailNow = firebaseUserEmail || auth.currentUser?.email || null;
-    if (!isTelemetryAdminUser(emailNow)) return;
+    if (!isTelemetryAdminUser(emailNow) && !isDevEnvironment) return;
     setIsAppInfoOpen(false);
     setIsAdminDebugOpen((prev) => !prev);
-  }, [firebaseUserEmail, setIsAppInfoOpen, setIsAdminDebugOpen]);
+  }, [firebaseUserEmail, isDevEnvironment, setIsAppInfoOpen, setIsAdminDebugOpen]);
+
+  // Automatically open Welcome Onboarding when switching to or creating a profile that has not completed it
+  React.useEffect(() => {
+    if (isReportRoute) return;
+    if (!isWelcomeOnboardingDone(userAccount.id)) {
+      setIsUserAccountModalOpen(false);
+      setIsAppInfoOpen(false);
+      setIsWelcomeOnboardingOpen(true);
+    }
+  }, [userAccount.id, isReportRoute, setIsUserAccountModalOpen, setIsAppInfoOpen]);
 
   const handleNavigateToReport = React.useCallback(() => {
     setIsAppInfoOpen(false);
@@ -287,14 +645,126 @@ export default function App() {
     return startTelemetryLifecycle();
   }, []);
 
+  // Track mode_view only after staying >= 3s in the same study mode
+  React.useEffect(() => {
+    if (isReportRoute) return;
+    const timerId = window.setTimeout(() => {
+      void trackTelemetryEvent('mode_view', currentMode);
+    }, 3000);
+    return () => window.clearTimeout(timerId);
+  }, [currentMode, isReportRoute]);
+
+  // Track theme changes (skipping initial mount)
+  const prevThemeRef = React.useRef(theme);
+  React.useEffect(() => {
+    if (prevThemeRef.current !== theme) {
+      prevThemeRef.current = theme;
+      void trackTelemetryEvent('feature_used', `theme:${theme}`);
+    }
+  }, [theme]);
+
+  const blindAnswersRef = React.useRef(blindAnswers);
+  blindAnswersRef.current = blindAnswers;
+
+  // Clear blind answers buffer when active user profile changes
+  React.useEffect(() => {
+    blindAnswersRef.current = {};
+    setBlindAnswers({});
+    setBlindSummaryBanner(null);
+  }, [userAccount.id]);
+
   // Telemetry-wrapped study action handlers
   const handleAnswerWithTelemetry = React.useCallback(
-    (questionId: number, selectedLetter: string, timeSpentSeconds: number) => {
-      handleAnswer(questionId, selectedLetter, timeSpentSeconds);
-      void trackTelemetryEvent('question_answered', `Q#${questionId} (${selectedLetter})`);
+    (
+      letter: string,
+      timeSpentSeconds: number,
+      answeredStrikes?: string[],
+      targetQuestionOverride?: Question,
+      eliminatedOptionsTimestamp?: number
+    ) => {
+      const effectiveTarget = targetQuestionOverride || validCurrentQuestion;
+      handleAnswer(
+        letter,
+        timeSpentSeconds,
+        answeredStrikes,
+        effectiveTarget,
+        eliminatedOptionsTimestamp
+      );
+      const qid = effectiveTarget?.sequence_id;
+      void trackTelemetryEvent('question_answered', `Q#${qid ?? '?'} (${letter})`);
     },
-    [handleAnswer]
+    [handleAnswer, validCurrentQuestion]
   );
+
+  const handleBlindSelect = React.useCallback(
+    (
+      letter: string,
+      timeSpentSeconds: number,
+      answeredStrikes: string[],
+      strikeTimestamp: number
+    ) => {
+      if (!validCurrentQuestion) return;
+      const nextMap = {
+        ...blindAnswersRef.current,
+        [validCurrentQuestion.sequence_id]: {
+          question: validCurrentQuestion,
+          letter,
+          timeSpentSeconds,
+          strikes: answeredStrikes,
+          strikeTimestamp,
+        },
+      };
+      blindAnswersRef.current = nextMap;
+      setBlindAnswers(nextMap);
+    },
+    [validCurrentQuestion]
+  );
+
+  const handleFinalizeBlindMode = React.useCallback(() => {
+    const entries: BlindAnswerEntry[] = Object.values(blindAnswersRef.current);
+    if (entries.length === 0) {
+      setIsBlindMode(false);
+      return;
+    }
+
+    let correctCount = 0;
+    let totalXP = 0;
+    for (const entry of entries) {
+      const isCorrect = entry.letter === entry.question.resolution.deduced_answer;
+      if (isCorrect) correctCount += 1;
+      totalXP += isCorrect ? 15 : 5;
+      handleAnswerWithTelemetry(
+        entry.letter,
+        entry.timeSpentSeconds,
+        entry.strikes,
+        entry.question,
+        entry.strikeTimestamp
+      );
+    }
+
+    blindAnswersRef.current = {};
+    setBlindAnswers({});
+    setIsBlindMode(false);
+    setBlindSummaryBanner({
+      total: entries.length,
+      correct: correctCount,
+      earnedXP: totalXP,
+    });
+  }, [handleAnswerWithTelemetry]);
+
+  const handleToggleBlindMode = React.useCallback(() => {
+    if (isBlindMode) {
+      if (Object.keys(blindAnswersRef.current).length > 0) {
+        handleFinalizeBlindMode();
+      } else {
+        setIsBlindMode(false);
+      }
+    } else {
+      setBlindSummaryBanner(null);
+      setIsBlindMode(true);
+      void trackTelemetryEvent('feature_used', 'blind_mode_on');
+    }
+  }, [isBlindMode, handleFinalizeBlindMode]);
 
   const handleRecordSRSAnswerWithTelemetry = React.useCallback(
     (questionId: number, isCorrect: boolean, timeSpentSeconds: number) => {
@@ -327,7 +797,7 @@ export default function App() {
       setShowGoogleNudge(false);
       return;
     }
-    const answered = stats.total_answered || 0;
+    const answered = validStats.total_answered || 0;
     const isMilestone = answered >= 5 && (answered === 5 || (answered - 5) % 20 === 0);
     if (!isMilestone) return;
 
@@ -341,7 +811,7 @@ export default function App() {
     } catch {
       setShowGoogleNudge(true);
     }
-  }, [userAccount.provider, stats.total_answered, isSimuladoActive]);
+  }, [userAccount.provider, validStats.total_answered, isSimuladoActive]);
 
   // PWA Share Target (/share-zip-target -> Cache -> ?shared_zip=1) & File Handlers (launchQueue)
   const [zipImportBanner, setZipImportBanner] = React.useState<{
@@ -349,8 +819,8 @@ export default function App() {
     message: string;
   } | null>(null);
 
-  const handleAddDatabaseRef = React.useRef(handleAddDatabase);
-  handleAddDatabaseRef.current = handleAddDatabase;
+  const handleAddDatabaseRef = React.useRef(handleAddDatabaseWithLanguageOption);
+  handleAddDatabaseRef.current = handleAddDatabaseWithLanguageOption;
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -445,10 +915,10 @@ export default function App() {
 
   // Synchronize sliding window media cache in Practice Mode
   React.useEffect(() => {
-    if (currentMode === 'practice' && filteredQuestions.length > 0) {
-      syncWindow(filteredQuestions, currentIndex);
+    if (currentMode === 'practice' && validFilteredQuestions.length > 0) {
+      syncWindow(validFilteredQuestions, validCurrentIndex);
     }
-  }, [currentMode, filteredQuestions, currentIndex]);
+  }, [currentMode, validFilteredQuestions, validCurrentIndex]);
 
   // Pre-mount loading tips stock sync, next-tip staging & silent AI replenishment
   const prevTipStateRef = React.useRef<{ profileId: string; errorSignature: string } | null>(null);
@@ -461,7 +931,7 @@ export default function App() {
 
     const { errorSignature } = syncLoadingTipSession({
       profileId,
-      questions,
+      questions: validQuestions,
       answers,
       activeDatabaseId: filters.database_id,
       consumeDisplayedTip: isInitialRun,
@@ -484,7 +954,7 @@ export default function App() {
     const timerId = window.setTimeout(() => {
       void maybeReplenishLoadingTipsInBackground({
         profileId,
-        questions,
+        questions: validQuestions,
         answers,
         activeDatabaseId: filters.database_id,
         triggerReason,
@@ -492,7 +962,7 @@ export default function App() {
     }, isInitialRun ? 1400 : 300);
 
     return () => window.clearTimeout(timerId);
-  }, [isLoadingDefaultBanks, userAccount.id, questions, answers, filters.database_id]);
+  }, [isLoadingDefaultBanks, userAccount.id, validQuestions, answers, filters.database_id]);
 
   // Idle Prefetching of primary secondary chunks after Practice Mode mounts
   const [shouldMountSecondarySlides, setShouldMountSecondarySlides] = React.useState(false);
@@ -554,20 +1024,20 @@ export default function App() {
       <Header
         currentMode={currentMode}
         onSelectMode={handleSelectMode}
-        stats={stats}
+        stats={validStats}
         theme={theme}
         onToggleTheme={handleToggleTheme}
         onOpenShortcuts={() => setIsShortcutsOpen(true)}
         onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
         onOpenAppInfo={() => setIsAppInfoOpen(true)}
         onOpenXPPerformance={() => setIsXPPerformanceOpen(true)}
-        errorCount={errorCount}
-        srsDueCount={srsDueCount}
+        errorCount={validErrorCount}
+        srsDueCount={validSrsDueCount}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen(open => !open)}
         filters={filters}
-        currentQuestionIndex={currentIndex}
-        totalQuestions={filteredQuestions.length}
+        currentQuestionIndex={validCurrentIndex}
+        totalQuestions={validFilteredQuestions.length}
         isPaused={isPaused}
         onTogglePause={() => setIsPaused(p => !p)}
         userAccount={userAccount}
@@ -594,9 +1064,9 @@ export default function App() {
         databases={databases}
         activeDatabaseId={filters.database_id}
         onChangeDatabase={handleSelectDatabase}
-        stats={stats}
-        errorCount={errorCount}
-        srsDueCount={srsDueCount}
+        stats={validStats}
+        errorCount={validErrorCount}
+        srsDueCount={validSrsDueCount}
         onOpenShortcuts={() => setIsShortcutsOpen(true)}
         onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
         onOpenAppInfo={() => setIsAppInfoOpen(true)}
@@ -606,14 +1076,14 @@ export default function App() {
         isDevUser={isDevUser}
         filters={filters}
         onChangeFilters={setFilters}
-        subjects={searchEngine.subjects}
-        examBoards={searchEngine.examBoards}
-        years={searchEngine.years}
-        topics={searchEngine.topics}
-        subjectCounts={subjectCounts}
-        statusCounts={statusCounts}
-        totalFiltered={filteredQuestions.length}
-        totalAll={totalPoolUniqueQuestions}
+        subjects={validSearchEngine.subjects}
+        examBoards={validSearchEngine.examBoards}
+        years={validSearchEngine.years}
+        topics={validSearchEngine.topics}
+        subjectCounts={validSubjectCounts}
+        statusCounts={validStatusCounts}
+        totalFiltered={validFilteredQuestions.length}
+        totalAll={validTotalPoolUniqueQuestions}
       />
 
       {/* Main Content Area with Independent Scrollable Mode Slides */}
@@ -651,11 +1121,15 @@ export default function App() {
                       maxWidth: slideWidthStyle,
                       flexShrink: 0,
                       boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'practice' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
                     }}
                   >
                     <div
                       className={
-                        currentQuestion?.associated_context?.has_associated_context
+                        validCurrentQuestion?.associated_context?.has_associated_context
                           ? 'max-w-7xl mx-auto w-full space-y-4'
                           : 'max-w-4xl mx-auto w-full space-y-4'
                       }
@@ -691,7 +1165,7 @@ export default function App() {
                             Tentar Novamente
                           </button>
                         </div>
-                      ) : filteredQuestions.length === 0 ? (
+                      ) : validFilteredQuestions.length === 0 ? (
                         <div className="theme-card border border-border rounded-xl p-10 text-center space-y-3 shadow-xs">
                           <div className="w-12 h-12 bg-surface-subtle text-muted border border-border rounded-lg flex items-center justify-center mx-auto text-xl font-bold">
                             ∅
@@ -719,58 +1193,120 @@ export default function App() {
                             Restaurar Todos os Filtros
                           </button>
                         </div>
-                      ) : currentQuestion ? (
-                        <div
-                          className={
-                            currentQuestion.associated_context?.has_associated_context
-                              ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 w-full items-start'
-                              : 'w-full'
-                          }
-                        >
-                          {/* Left Split: Texto de Apoio com altura livre e rolagem natural junto com o slide */}
-                          {currentQuestion.associated_context?.has_associated_context && (
-                            <div className="lg:col-span-5 w-full">
-                              <AssociatedContextPanel
-                                context={currentQuestion.associated_context}
-                              />
+                      ) : validCurrentQuestion ? (
+                        <div className="space-y-3 w-full">
+                          {/* Compact Practice Blind Mode Status Banner (only shown when active or summary is visible) */}
+                          {(isBlindMode || blindSummaryBanner) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-border text-xs">
+                              {isBlindMode ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent">
+                                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Modo Ocultar gabarito ativo</span>
+                                  </span>
+                                  <div className="flex items-center gap-2 ml-auto">
+                                    <span className="text-[11px] text-secondary font-medium tabular-nums">
+                                      {Object.keys(blindAnswers).length === 0
+                                        ? 'Marque suas escolhas para revelar ao final'
+                                        : `${Object.keys(blindAnswers).length} ${
+                                            Object.keys(blindAnswers).length === 1
+                                              ? 'questão marcada'
+                                              : 'questões marcadas'
+                                          }`}
+                                    </span>
+                                    {Object.keys(blindAnswers).length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={handleFinalizeBlindMode}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-btn-accent text-[11px] font-semibold cursor-pointer shadow-xs transition-opacity hover:opacity-95"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Finalizar e revelar gabarito</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              ) : blindSummaryBanner ? (
+                                <div className="flex items-center justify-between gap-2 w-full text-[11px] text-success font-semibold">
+                                  <span>
+                                    Gabarito revelado: {blindSummaryBanner.correct}/
+                                    {blindSummaryBanner.total} acertos (+{blindSummaryBanner.earnedXP} XP)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setBlindSummaryBanner(null)}
+                                    className="p-0.5 rounded-md text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                                    aria-label="Fechar resumo"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : null}
                             </div>
                           )}
 
-                          {/* Right Split: Question Card & Resolutions */}
                           <div
                             className={
-                              currentQuestion.associated_context?.has_associated_context
-                                ? 'lg:col-span-7 w-full'
+                              validCurrentQuestion.associated_context?.has_associated_context
+                                ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 w-full items-start'
                                 : 'w-full'
                             }
                           >
-                            <QuestionCard
-                              key={userAccount.id}
-                              question={currentQuestion}
-                              currentIndex={currentIndex}
-                              totalFiltered={filteredQuestions.length}
-                              onPrev={handlePrevQuestion}
-                              onNext={handleNextQuestion}
-                              onAnswer={handleAnswerWithTelemetry}
-                              lastAnswer={lastAnswerMap[currentQuestion.sequence_id]}
-                              srsItem={srsItems[currentQuestion.sequence_id]}
-                              onRateSRS={handleRateSRS}
-                              isBookmarked={!!bookmarks[currentQuestion.sequence_id]}
-                              bookmarkData={bookmarks[currentQuestion.sequence_id]}
-                              onToggleBookmark={handleToggleBookmark}
-                              onSaveNote={handleSaveNote}
-                              strikes={strikes[currentQuestion.sequence_id] || []}
-                              onToggleStrike={handleToggleStrike}
-                              onSetStrikes={handleSetStrikes}
-                              isPaused={isPracticeTimerPaused}
-                              initialElapsedSeconds={
-                                unansweredTimes[currentQuestion.sequence_id] || 0
+                            {/* Left Split: Texto de Apoio com altura livre e rolagem natural junto com o slide */}
+                            {validCurrentQuestion.associated_context?.has_associated_context && (
+                              <div className="lg:col-span-5 w-full">
+                                <AssociatedContextPanel
+                                  context={validCurrentQuestion.associated_context}
+                                />
+                              </div>
+                            )}
+
+                            {/* Right Split: Question Card & Resolutions */}
+                            <div
+                              className={
+                                validCurrentQuestion.associated_context?.has_associated_context
+                                  ? 'lg:col-span-7 w-full'
+                                  : 'w-full'
                               }
-                              onUpdateElapsedSeconds={(secs) => {
-                                handleUpdateElapsedSeconds(currentQuestion.sequence_id, secs);
-                              }}
-                              onOpenAIAssistant={() => setIsBYOKModalOpen(true)}
-                            />
+                            >
+                              <QuestionCard
+                                key={userAccount.id}
+                                question={validCurrentQuestion}
+                                currentIndex={validCurrentIndex}
+                                totalFiltered={validFilteredQuestions.length}
+                                onPrev={handlePrevQuestion}
+                                onNext={handleNextQuestion}
+                                onAnswer={handleAnswerWithTelemetry}
+                                lastAnswer={lastAnswerMap[validCurrentQuestion.sequence_id]}
+                                srsItem={srsItems[validCurrentQuestion.sequence_id]}
+                                onRateSRS={(rating) => handleRateSRS(rating, validCurrentQuestion)}
+                                isBookmarked={!!bookmarks[validCurrentQuestion.sequence_id]}
+                                bookmarkData={bookmarks[validCurrentQuestion.sequence_id]}
+                                onToggleBookmark={() => handleToggleBookmark(validCurrentQuestion)}
+                                onSaveNote={(note) => handleSaveNote(note, validCurrentQuestion.sequence_id)}
+                                strikes={strikes[validCurrentQuestion.sequence_id] || []}
+                                onToggleStrike={(letter) =>
+                                  handleToggleStrike(letter, validCurrentQuestion.sequence_id)
+                                }
+                                onSetStrikes={handleSetStrikes}
+                                isPaused={isPracticeTimerPaused}
+                                initialElapsedSeconds={
+                                  unansweredTimes[validCurrentQuestion.sequence_id] || 0
+                                }
+                                onUpdateElapsedSeconds={(secs) => {
+                                  handleUpdateElapsedSeconds(validCurrentQuestion.sequence_id, secs);
+                                }}
+                                onOpenAIAssistant={() => setIsBYOKModalOpen(true)}
+                                blindMode={isBlindMode}
+                                onToggleBlindMode={handleToggleBlindMode}
+                                blindSelectedLetter={
+                                  blindAnswers[validCurrentQuestion.sequence_id]?.letter
+                                }
+                                onBlindSelect={handleBlindSelect}
+                                onFinishBlindList={handleFinalizeBlindMode}
+                                blindAnsweredCount={Object.keys(blindAnswers).length}
+                              />
+                            </div>
                           </div>
                         </div>
                       ) : null}
@@ -789,18 +1325,22 @@ export default function App() {
                       maxWidth: slideWidthStyle,
                       flexShrink: 0,
                       boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'srs' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
                     }}
                   >
                     <div className="max-w-7xl mx-auto w-full">
                       {(shouldMountSecondarySlides || currentMode === 'srs') && (
                         <React.Suspense fallback={null}>
                           <SRSModeView
-                            questions={questions}
+                            questions={validQuestions}
                             srsItems={srsItems}
                             isPaused={isSRSTimerPaused}
                             onSaveSRS={handleSaveSRSFromView}
                             onRecordAnswer={handleRecordSRSAnswerWithTelemetry}
-                            streakDays={stats.streak_days}
+                            streakDays={validStats.streak_days}
                             onExit={() => handleSelectMode('practice')}
                           />
                         </React.Suspense>
@@ -820,13 +1360,17 @@ export default function App() {
                       maxWidth: slideWidthStyle,
                       flexShrink: 0,
                       boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'error_notebook' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
                     }}
                   >
                     <div className="max-w-7xl mx-auto w-full">
                       {(shouldMountSecondarySlides || currentMode === 'error_notebook') && (
                         <React.Suspense fallback={null}>
                           <ErrorNotebookView
-                            questions={questions}
+                            questions={validQuestions}
                             lastAnswers={lastAnswerMap}
                             onStartPracticeQuestion={(q) => {
                               setFilters({
@@ -840,7 +1384,7 @@ export default function App() {
                               });
                               handleSelectMode('practice');
                               const targetHash = getQuestionContentHash(q);
-                              const idx = filteredQuestions.findIndex(
+                              const idx = validFilteredQuestions.findIndex(
                                 (item) =>
                                   item.sequence_id === q.sequence_id ||
                                   getQuestionContentHash(item) === targetHash
@@ -882,13 +1426,17 @@ export default function App() {
                       maxWidth: slideWidthStyle,
                       flexShrink: 0,
                       boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'simulado' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
                     }}
                   >
                     <div className="max-w-7xl mx-auto w-full">
                       {(shouldMountSecondarySlides || currentMode === 'simulado') && (
                         <React.Suspense fallback={null}>
                           <SimuladoView
-                            questions={activePoolQuestions}
+                            questions={validActivePoolQuestions}
                             lastAnswers={answers}
                             isPaused={isSimuladoTimerPaused}
                             onRecordSimuladoResult={handleRecordSimuladoWithTelemetry}
@@ -912,14 +1460,18 @@ export default function App() {
                       maxWidth: slideWidthStyle,
                       flexShrink: 0,
                       boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'metrics' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
                     }}
                   >
                     <div className="max-w-7xl mx-auto w-full">
                       {(shouldMountSecondarySlides || currentMode === 'metrics') && (
                         <React.Suspense fallback={null}>
                           <MetricsDashboard
-                            stats={stats}
-                            questions={questions}
+                            stats={validStats}
+                            questions={validQuestions}
                             srsItems={srsItems}
                             answers={answers}
                             onResetProgress={handleResetAllProgress}
@@ -966,7 +1518,7 @@ export default function App() {
             databases={databases}
             activeDatabaseId={filters.database_id}
             onSelectDatabase={handleSelectDatabase}
-            onAddDatabase={handleAddDatabase}
+            onAddDatabase={handleAddDatabaseWithLanguageOption}
             onRenameDatabase={handleRenameDatabase}
             onDeleteDatabase={handleDeleteDatabase}
             onRestoreDefault={handleRestoreDefaultDatabases}
@@ -988,7 +1540,7 @@ export default function App() {
           <AppInfoModal
             isOpen={isAppInfoOpen}
             onClose={() => setIsAppInfoOpen(false)}
-            totalQuestions={questions.length}
+            totalQuestions={validQuestions.length}
             currentMode={currentMode}
             isDevUser={isDevUser}
             onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
@@ -997,10 +1549,36 @@ export default function App() {
             onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
             onAttemptOpenAdminDebug={handleAttemptOpenAdminDebug}
             onNavigateToReport={handleNavigateToReport}
+            onOpenWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(true)}
             onOpenKitchenSink={() => {
               setIsAppInfoOpen(false);
               handleSelectMode('kitchen_sink');
             }}
+          />
+        )}
+
+        {isWelcomeOnboardingOpen && (
+          <WelcomeOnboardingModal
+            isOpen={isWelcomeOnboardingOpen}
+            onClose={() => setIsWelcomeOnboardingOpen(false)}
+            profileId={userAccount.id}
+            theme={theme}
+            onSelectTheme={handleToggleTheme}
+            dailyGoalXP={validStats.daily_goal_xp}
+            onUpdateDailyGoalXP={handleUpdateDailyGoalXP}
+            databasesCount={databases.length}
+            totalQuestions={validQuestions.length}
+            onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
+            userAccount={userAccount}
+            onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
+          />
+        )}
+
+        {isDebugVoiceOnboardingOpen && (
+          <VoiceOnboardingModal
+            isOpen={isDebugVoiceOnboardingOpen}
+            onClose={() => setIsDebugVoiceOnboardingOpen(false)}
+            onAuthorized={() => setIsDebugVoiceOnboardingOpen(false)}
           />
         )}
 
@@ -1009,8 +1587,8 @@ export default function App() {
             isOpen={isUserAccountModalOpen}
             onClose={() => setIsUserAccountModalOpen(false)}
             account={userAccount}
-            onUpdateAccount={setUserAccount}
-            stats={stats}
+            onUpdateAccount={handleUpdateUserAccount}
+            stats={validStats}
             onNavigateToMetrics={() => handleSelectMode('metrics')}
             onDatabasesUpdated={(mergedDbs) => setDatabases(mergedDbs)}
             onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
@@ -1022,7 +1600,7 @@ export default function App() {
           <XPPerformanceModal
             isOpen={isXPPerformanceOpen}
             onClose={() => setIsXPPerformanceOpen(false)}
-            stats={stats}
+            stats={validStats}
             onUpdateGoal={handleUpdateDailyGoalXP}
           />
         )}
@@ -1039,26 +1617,43 @@ export default function App() {
             isOpen={isGlobalAssistantOpen}
             onClose={() => setIsGlobalAssistantOpen(false)}
             onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
-            stats={stats}
+            stats={validStats}
             answers={answers}
-            questions={questions}
-            currentQuestion={currentQuestion}
+            questions={validQuestions}
+            currentQuestion={validCurrentQuestion}
+            unansweredTimes={unansweredTimes}
+            lastViewedQuestionId={lastViewedQuestionId}
             pendingQuote={pendingStriveQuote}
             onConsumePendingQuote={() => setPendingStriveQuote(null)}
           />
         )}
 
-        {isAdminDebugOpen && isTelemetryAdmin && (
+        {isAdminDebugOpen && canOpenAdminDebug && (
           <AdminDebugModal
             isOpen={isAdminDebugOpen}
             onClose={() => setIsAdminDebugOpen(false)}
             userEmail={effectiveFirebaseEmail}
+            isDevEnvironment={isDevEnvironment}
+            activeProfileId={userAccount.id}
+            activeProfileName={userAccount.name}
+            onInvokeWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(true)}
+            onInvokeVoiceOnboarding={() => setIsDebugVoiceOnboardingOpen(true)}
+            onInvokeKitchenSink={() => handleSelectMode('kitchen_sink')}
+            onInvokeGoogleNudge={() => {
+              setShowGoogleNudge(true);
+              setForceGoogleNudgePreview(true);
+            }}
+            onInvokeReportPortal={handleNavigateToReport}
+            onResetCurrentProfileOnboardingFlags={() => {
+              resetWelcomeOnboardingDone(userAccount.id);
+              setVoiceOnboardingDone(false);
+            }}
           />
         )}
       </React.Suspense>
 
       {/* Discreet Non-Blocking Google Login Nudge (never shown during active Simulado, clear of voice mic button) */}
-      {showGoogleNudge && !isSimuladoActive && userAccount.provider !== 'google' && (
+      {(forceGoogleNudgePreview || (showGoogleNudge && !isSimuladoActive && userAccount.provider !== 'google')) && (
         <div
           role="status"
           className="fixed bottom-24 lg:bottom-24 right-3 sm:right-5 z-30 max-w-xs sm:max-w-sm p-3.5 rounded-2xl bg-surface border border-border shadow-xl flex flex-col gap-2.5 animate-in fade-in duration-200"
@@ -1074,7 +1669,10 @@ export default function App() {
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowGoogleNudge(false)}
+              onClick={() => {
+                setShowGoogleNudge(false);
+                setForceGoogleNudgePreview(false);
+              }}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
             >
               Agora não
@@ -1083,6 +1681,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setShowGoogleNudge(false);
+                setForceGoogleNudgePreview(false);
                 setIsUserAccountModalOpen(true);
               }}
               className="px-3 py-1.5 rounded-lg text-[11px] font-semibold theme-btn-accent cursor-pointer transition-opacity hover:opacity-90"
@@ -1140,34 +1739,23 @@ export default function App() {
         onResume={() => setIsPaused(false)}
       />
 
-      {/* Mobile Floating Bottom Mode Switcher Bar (< lg / compact style) */}
+      {/* Mobile Floating Bottom Mode Switcher Bar (< lg / compact style, landscape-safe) */}
       <nav 
         aria-label="Navegação de modos de estudo"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-transparent pointer-events-none pb-[max(0.75rem,env(safe-area-inset-bottom))] px-3 select-none flex justify-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-transparent pointer-events-none pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(max-height:500px)]:pb-1.5 px-3 select-none flex justify-center"
       >
-        <div className="w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/90 backdrop-blur-xl border border-border">
+        <div className="w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/95 border border-border [@media(max-height:500px)]:scale-[0.94] [@media(max-height:500px)]:origin-bottom">
           <DraggableModeSwitcher
             variant="bottom-bar"
             currentMode={currentMode}
             onSelectMode={handleSelectMode}
-            srsDueCount={srsDueCount}
-            errorCount={errorCount}
+            srsDueCount={validSrsDueCount}
+            errorCount={validErrorCount}
             dragProgress={modeDragProgress}
             onDragProgress={handleModeDragProgress}
           />
         </div>
       </nav>
-
-      {/* Real-time Carousel Diagnostic Tooling & Overlay (Oculto por padrão; ativado apenas com parâmetro explícito ?diag=1) */}
-      {isDevEnvironment && typeof window !== 'undefined' && window.location.search.includes('diag=1') && (
-        <CarouselDiagnosticOverlay
-          containerWidth={containerWidth}
-          carouselContainerRef={carouselContainerRef}
-          slideRefs={slideRefs}
-          rightVeilRef={rightVeilRef}
-          currentMode={currentMode}
-        />
-      )}
     </div>
   );
 }

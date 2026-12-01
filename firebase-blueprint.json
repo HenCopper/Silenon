@@ -160,23 +160,42 @@
         },
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID or anon",
+          "description": "Anonymous UID marker (always anon)",
           "maxLength": 128
         },
         "email": {
           "type": "string",
-          "description": "Authenticated Google email if signed in",
+          "description": "Anonymous empty email field",
           "maxLength": 150
         },
         "displayName": {
           "type": "string",
-          "description": "Display name or local fallback label",
+          "description": "Anonymous display label",
           "maxLength": 100
         },
         "provider": {
           "type": "string",
-          "description": "Session authentication provider",
+          "description": "Session authentication provider marker",
           "enum": ["google", "local"]
+        },
+        "userHash": {
+          "type": "string",
+          "description": "Short deterministic SHA-256 hash of user identity (or anon) for multi-device grouping without PII",
+          "maxLength": 32
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Current Silenon application version",
+          "maxLength": 32
+        },
+        "deviceType": {
+          "type": "string",
+          "description": "Client device form factor",
+          "enum": ["mobile", "desktop"]
+        },
+        "isPwa": {
+          "type": "boolean",
+          "description": "Whether running in standalone PWA mode"
         },
         "online": {
           "type": "boolean",
@@ -262,7 +281,18 @@
         "type": {
           "type": "string",
           "description": "Telemetry event category",
-          "enum": ["app_open", "google_login", "question_answered", "simulado_completed", "quat_used", "strive_used"]
+          "enum": [
+            "app_open",
+            "google_login",
+            "question_answered",
+            "simulado_completed",
+            "quat_used",
+            "strive_used",
+            "mode_view",
+            "ai_model_error",
+            "feature_used",
+            "app_crash"
+          ]
         },
         "sessionId": {
           "type": "string",
@@ -276,18 +306,23 @@
         },
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID or anon",
+          "description": "Anonymous UID marker (always anon)",
           "maxLength": 128
         },
         "email": {
           "type": "string",
-          "description": "Email if signed in",
+          "description": "Anonymous empty email field",
           "maxLength": 150
         },
         "provider": {
           "type": "string",
           "description": "Provider status",
           "enum": ["google", "local"]
+        },
+        "userHash": {
+          "type": "string",
+          "description": "Short deterministic SHA-256 hash of user identity (or anon)",
+          "maxLength": 32
         },
         "detail": {
           "type": "string",

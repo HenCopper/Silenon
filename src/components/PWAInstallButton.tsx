@@ -70,11 +70,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       {/* Modal with instructions (particularly for iOS Safari or instructions) */}
       {showIOSModal && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-xs animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 theme-backdrop-vignette"
           onClick={() => setShowIOSModal(false)}
         >
           <div 
-            className="theme-modal w-full max-w-md rounded-2xl p-6 shadow-2xl relative space-y-4"
+            className="theme-modal theme-modal-enter w-full max-w-md rounded-2xl p-6 shadow-2xl relative space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}

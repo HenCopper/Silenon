@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, Filter, RotateCcw, Tag, Calendar, Building2, CheckCircle2, XCircle, Bookmark, Clock, Sparkles } from 'lucide-react';
+import { Search, Filter, RotateCcw, Tag, Calendar, Building2, CheckCircle2, XCircle, Bookmark, Clock } from 'lucide-react';
 import { FilterState } from '../types/question';
 import { useTipsPreference } from './DisableTipsModal';
 
@@ -39,6 +39,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 
   const handleReset = () => {
     onChangeFilters({
+      database_id: filters.database_id || 'all',
       subject: 'all',
       exam_board: 'all',
       year: 'all',

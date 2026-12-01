@@ -15,12 +15,14 @@ import {
   ArrowLeft, 
   ArrowRight, 
   Scissors, 
-  Sparkles,
+  FileCheck2,
   Tag,
   Building,
   Calendar,
   Layers,
-  ChevronRight
+  ChevronRight,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { getMasteryPercentage, getMasteryBadge } from '../lib/srsEngine';
 import { ResolutionSection } from './ResolutionSection';
@@ -138,6 +140,56 @@ export function isEliminatedOptionsExpired(
   return (Date.now() - strikeTime) > expirationMs;
 }
 
+const LIST_OR_ROMAN_PREFIX_REGEX =
+  /^(?:[-•*]\s+|\d+[.)]\s+|(?:I{1,3}|IV|VI{0,3}|IX|X)(?:[.)]|\s*[-–—])\s+)/;
+
+export function formatStemText(raw: string): string {
+  if (!raw) return '';
+  const normalized = String(raw).replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+
+  const paragraphs = normalized.split(/\n\s*\n+/);
+
+  const formattedParagraphs = paragraphs.map((paragraph) => {
+    const lines = paragraph
+      .split('\n')
+      .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+      .filter((line) => line.length > 0);
+
+    if (lines.length <= 1) {
+      return lines[0] || '';
+    }
+
+    const totalChars = lines.reduce((sum, line) => sum + line.length, 0);
+    const avgLen = totalChars / lines.length;
+    const hasListOrRomanLine = lines.some((line) => LIST_OR_ROMAN_PREFIX_REGEX.test(line));
+    const linesEndingWithPeriod = lines.filter((line) => /[.!?]$/.test(line)).length;
+    const isPoemOrStanza =
+      lines.length >= 2 &&
+      avgLen < 45 &&
+      !hasListOrRomanLine &&
+      linesEndingWithPeriod < lines.length;
+
+    if (isPoemOrStanza) {
+      return lines.join('\n');
+    }
+
+    let acc = lines[0];
+    for (let i = 1; i < lines.length; i++) {
+      const currentLine = lines[i];
+      if (LIST_OR_ROMAN_PREFIX_REGEX.test(currentLine)) {
+        acc += `\n${currentLine}`;
+      } else {
+        acc += ` ${currentLine}`;
+      }
+    }
+
+    return acc.replace(/[ \t]{2,}/g, ' ');
+  });
+
+  return formattedParagraphs.join('\n\n');
+}
+
 interface QuestionCardProps {
   question: Question;
   currentIndex: number;
@@ -169,6 +221,17 @@ interface QuestionCardProps {
   eliminatedOptionsExpirationMs?: number;
   onOpenAIAssistant?: () => void;
   allowRetryWrong?: boolean;
+  blindMode?: boolean;
+  onToggleBlindMode?: () => void;
+  blindSelectedLetter?: string;
+  onBlindSelect?: (
+    letter: string,
+    timeSpentSeconds: number,
+    answeredStrikes: string[],
+    strikeTimestamp: number
+  ) => void;
+  onFinishBlindList?: () => void;
+  blindAnsweredCount?: number;
 }
 
 export const QuestionCard: React.FC<QuestionCardProps> = ({
@@ -196,6 +259,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   eliminatedOptionsExpirationMs = DEFAULT_ELIMINATED_OPTIONS_EXPIRATION_MS,
   onOpenAIAssistant,
   allowRetryWrong = false,
+  blindMode = false,
+  onToggleBlindMode,
+  blindSelectedLetter,
+  onBlindSelect,
+  onFinishBlindList,
+  blindAnsweredCount = 0,
 }) => {
   const [selectedLetter, setSelectedLetter] = useState<string>('');
   const [showResolution, setShowResolution] = useState<boolean>(false);
@@ -248,12 +317,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   }, [lastAnswer, strikes, eliminatedOptionsExpirationMs]);
 
   const isAnswered = !!lastAnswer;
+  const isBlindActiveForQuestion = blindMode && !isAnswered;
   const isSolvedCorrectly = isAnswered && lastAnswer.is_correct === true;
   const isAnsweredWrong = isAnswered && lastAnswer.is_correct === false;
   const isLockedByAnswer = isSolvedCorrectly || (!allowRetryWrong && isAnsweredWrong);
-  const isShowingOfficialResolution = isSolvedCorrectly && showResolution;
-  const isShowingWrongPracticeResolution = !allowRetryWrong && isAnsweredWrong && showResolution;
-  const isInteractionLocked = isShowingOfficialResolution || (!allowRetryWrong && isAnswered);
+  const isShowingOfficialResolution = !isBlindActiveForQuestion && isSolvedCorrectly && showResolution;
+  const isShowingWrongPracticeResolution = !isBlindActiveForQuestion && !allowRetryWrong && isAnsweredWrong && showResolution;
+  const isInteractionLocked = !isBlindActiveForQuestion && (isShowingOfficialResolution || (!allowRetryWrong && isAnswered));
 
   // Active strikes to display:
   // 1. When locked in Practice or official resolution is shown: immutable snapshot of strikes when answered
@@ -421,6 +491,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         setSelectedLetter(lastAnswer.selected_letter);
         setShowResolution(true);
         activeTimeElapsedRef.current = lastAnswer.time_spent_seconds || 0;
+      } else if (blindMode && blindSelectedLetter) {
+        setSelectedLetter(blindSelectedLetter);
+        setShowResolution(false);
+        activeTimeElapsedRef.current = initialElapsedSeconds ?? 0;
       } else {
         setSelectedLetter('');
         setShowResolution(false);
@@ -434,7 +508,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       }
       activeTimeElapsedRef.current = lastAnswer.time_spent_seconds || 0;
     }
-  }, [question.sequence_id, lastAnswer, eliminatedOptionsExpirationMs, initialElapsedSeconds, allowRetryWrong]);
+  }, [question.sequence_id, lastAnswer, eliminatedOptionsExpirationMs, initialElapsedSeconds, allowRetryWrong, blindMode, blindSelectedLetter]);
+
+  // Sync local selection when blindSelectedLetter updates for the active question
+  useEffect(() => {
+    if (isBlindActiveForQuestion) {
+      setSelectedLetter(blindSelectedLetter || '');
+      setShowResolution(false);
+    }
+  }, [isBlindActiveForQuestion, blindSelectedLetter]);
 
   const handleStrike = (letter: string) => {
     if (isInteractionLocked) return;
@@ -477,7 +559,25 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     }
   };
 
+  const recordBlindChoice = (letter: string) => {
+    if (!onBlindSelect) return;
+    const finalTime = Math.max(1, activeTimeElapsedRef.current);
+    const strikeMoment = lastStrikeActionTimestampRef.current || Date.now();
+    onBlindSelect(letter, finalTime, currentDisplayedStrikes, strikeMoment);
+  };
+
   const handleSubmit = () => {
+    if (isBlindActiveForQuestion) {
+      if (selectedLetter) {
+        recordBlindChoice(selectedLetter);
+      }
+      if (currentIndex < totalFiltered - 1) {
+        onNext();
+      } else if (onFinishBlindList && (blindAnsweredCount > 0 || Boolean(selectedLetter))) {
+        onFinishBlindList();
+      }
+      return;
+    }
     if (isLockedByAnswer) {
       if (lastAnswer) {
         setSelectedLetter(lastAnswer.selected_letter);
@@ -605,6 +705,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     } else {
       // Left click / tap on unstriked option selects it
       setSelectedLetter(letter);
+      if (isBlindActiveForQuestion) {
+        recordBlindChoice(letter);
+      }
     }
   };
 
@@ -624,15 +727,22 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         if (question.options.some(o => o.letter.toUpperCase() === key)) {
           e.preventDefault();
           setSelectedLetter(key);
+          if (isBlindActiveForQuestion) {
+            recordBlindChoice(key);
+          }
         }
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (isSolvedCorrectly && !showResolution) {
+        if (isBlindActiveForQuestion) {
+          if (selectedLetter || (currentIndex >= totalFiltered - 1 && blindAnsweredCount > 0)) {
+            handleSubmit();
+          }
+        } else if (isSolvedCorrectly && !showResolution) {
           handleToggleResolution();
         } else if (!isLockedByAnswer && selectedLetter) {
           handleSubmit();
         }
-      } else if (isSolvedCorrectly && (e.key.toLowerCase() === 'g')) {
+      } else if (!isBlindActiveForQuestion && isSolvedCorrectly && (e.key.toLowerCase() === 'g')) {
         e.preventDefault();
         handleToggleResolution();
       }
@@ -640,7 +750,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAnswered, isSolvedCorrectly, isLockedByAnswer, isInteractionLocked, showResolution, selectedLetter, question.options, isPaused, lastAnswer]);
+  }, [isAnswered, isBlindActiveForQuestion, isSolvedCorrectly, isLockedByAnswer, isInteractionLocked, showResolution, selectedLetter, question.options, isPaused, lastAnswer, currentIndex, totalFiltered, blindAnsweredCount]);
 
   return (
     <div className="theme-card border border-border rounded-xl p-6 sm:p-8 space-y-6 shadow-xs">
@@ -691,8 +801,37 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             </button>
           </div>
 
-          {/* Right: Standardized Timer & Bookmark */}
+          {/* Right: Standardized Timer, Ocultar Gabarito & Bookmark */}
           <div className="flex items-center gap-2 text-xs shrink-0 ml-auto">
+            {onToggleBlindMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onToggleBlindMode();
+                }}
+                aria-pressed={blindMode}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors cursor-pointer select-none ${
+                  blindMode
+                    ? 'bg-accent-subtle text-accent border-accent-subtle-border font-semibold'
+                    : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-border font-medium'
+                }`}
+                title={
+                  blindMode
+                    ? 'Ocultar gabarito ativo — clique para desativar'
+                    : 'Ocultar gabarito para responder sem revelar imediatamente'
+                }
+              >
+                {blindMode ? (
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>Ocultar gabarito</span>
+              </button>
+            )}
+
             {/* Subcomponente isolado e memoizado: zero re-renderizações da questão a cada segundo */}
             <QuestionTimerBadge
               isPaused={isPaused}
@@ -780,7 +919,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         data-question-selectable="true"
         className="text-primary theme-text-primary text-base leading-relaxed whitespace-pre-line font-medium"
       >
-        {question.stem.full_text}
+        {formatStemText(question.stem.full_text)}
       </div>
 
       {/* Bibliographic source below stem when there is no media */}
@@ -863,7 +1002,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           } else if (isAttemptedWrong) {
             cardStyle = 'theme-option-wrong font-medium';
           } else if (isSelected) {
-            cardStyle = 'theme-option-selected font-medium shadow-xs';
+            cardStyle = 'theme-option-selected border-[1.5px] border-accent font-medium shadow-xs';
           }
 
           return (
@@ -987,7 +1126,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
       {/* Wrong Answer Feedback Notice (Exclusively in Caderno de Erros retry mode) */}
       {allowRetryWrong && !isSolvedCorrectly && lastAnswer && !lastAnswer.is_correct && (
-        <div className="p-3 rounded-xl border border-danger-border bg-danger-bg text-danger text-xs flex items-center justify-between gap-2.5 animate-in fade-in duration-150">
+        <div className="p-3 rounded-lg border border-danger-border bg-danger-bg text-danger text-xs flex items-center justify-between gap-2.5 animate-in fade-in duration-150">
           <div className="flex items-center gap-2">
             <XCircle className="w-4 h-4 shrink-0 text-danger" />
             <span>
@@ -1024,13 +1163,37 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {isSolvedCorrectly ? (
+          {isBlindActiveForQuestion ? (
+            currentIndex < totalFiltered - 1 ? (
+              <button
+                id="blind-next-question-btn"
+                onClick={handleSubmit}
+                disabled={!selectedLetter}
+                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+                title="Confirmar escolha e avançar (Enter)"
+              >
+                <span>{selectedLetter ? `Marcada (${selectedLetter}) • Próxima` : 'Marque uma alternativa'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                id="blind-finish-list-btn"
+                onClick={handleSubmit}
+                disabled={!selectedLetter && blindAnsweredCount === 0}
+                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+                title="Finalizar e revelar o gabarito das questões marcadas (Enter)"
+              >
+                <Check className="w-4 h-4" />
+                <span>Finalizar e revelar gabarito</span>
+              </button>
+            )
+          ) : isSolvedCorrectly ? (
             <button
               id="toggle-resolution-btn"
               onClick={handleToggleResolution}
               className="flex items-center gap-1.5 px-4 py-2 bg-accent-subtle text-accent border border-accent/20 hover:bg-accent/15 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <FileCheck2 className="w-3.5 h-3.5" />
               <span>{showResolution ? 'Ocultar Gabarito (G)' : 'Ver Gabarito Comentado (G)'}</span>
             </button>
           ) : !allowRetryWrong && isAnsweredWrong ? (
@@ -1069,9 +1232,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         />
       )}
 
-      {/* Socratic Voice & Reasoning Bar ("A Fagulha") - Exclusively at the Bottom of QuestionCard */}
+      {/* Socratic Voice & Reasoning Bar ("Otto") - Exclusively at the Bottom of QuestionCard */}
       <QuestionVoiceBar
         question={question}
+        selectedLetter={selectedLetter}
+        eliminatedOptions={currentDisplayedStrikes}
+        onSelectOption={(letter) => handleOptionClick(letter, currentDisplayedStrikes.includes(letter))}
+        onStrikeOption={(letter) => handleStrike(letter)}
+        onToggleStrikeOption={(letter) => handleToggleStrikeOption(letter)}
         onRequireAPIKey={() => {
           if (onOpenAIAssistant) {
             onOpenAIAssistant();

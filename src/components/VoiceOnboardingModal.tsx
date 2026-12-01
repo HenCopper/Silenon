@@ -89,7 +89,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
 
         {/* Header */}
         <div className="flex items-center gap-3.5 pr-6">
-          <div className="w-12 h-12 rounded-2xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
+          <div className="w-12 h-12 rounded-xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
             <Mic className="w-6 h-6" />
           </div>
           <div className="space-y-0.5">
@@ -110,7 +110,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         {/* Call to Action below the container */}
         <div className="space-y-1">
           <p className="text-xs sm:text-sm font-semibold text-accent leading-snug">
-            <span className="block">Use o Quat e permita que analisemos suas dificuldades!</span>
+            <span className="block">Use o Otto e permita que analisemos suas dificuldades!</span>
             <span className="block">Como você faria essa questão?</span>
           </p>
         </div>

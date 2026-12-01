@@ -21,6 +21,8 @@ export interface QuestionTRIMetadata {
   difficulty_label: string;
 }
 
+export type ForeignLanguageOption = 'Inglês' | 'Espanhol';
+
 export interface QuestionMetadata {
   reference_code: string;
   subject: string;
@@ -32,6 +34,7 @@ export interface QuestionMetadata {
   exam_name: string;
   role: string;
   language?: string;
+  language_option?: 'Inglês' | 'Espanhol' | null;
   habilidade_inep?: string;
   co_item?: number;
   in_item_aban?: boolean;
@@ -219,6 +222,7 @@ export interface UserAccount {
   targetRole?: string;
   dailyGoalQuestions: number;
   experienceLevel: 'iniciante' | 'intermediario' | 'avancado' | 'faixa_preta';
+  foreign_language?: ForeignLanguageOption;
   createdAt: string;
   lastLoginAt: string;
   isCloudSyncEnabled: boolean;

@@ -17,8 +17,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  RotateCcw,
-  Sparkles
+  RotateCcw
 } from 'lucide-react';
 import { PendantLightFixture, VerifiedSpinningBadge } from './ErrorAnimations';
 

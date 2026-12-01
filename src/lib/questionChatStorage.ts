@@ -10,6 +10,11 @@ export interface QuestionChatInteraction {
   studentTranscript: string;
   aiInternalReasoning: string;
   aiSpokenResponse: string;
+  whiteboardMarkdown?: string;
+  strikeOptions?: string[];
+  highlightOption?: string;
+  glossary?: Record<string, string>;
+  hiddenDoubts?: string[];
   responseType: SocraticResponseType;
   tags: string[];
   blockingTags: string[];
@@ -89,6 +94,11 @@ export async function saveQuestionInteraction(params: {
   studentTranscript: string;
   aiInternalReasoning: string;
   aiSpokenResponse: string;
+  whiteboardMarkdown?: string;
+  strikeOptions?: string[];
+  highlightOption?: string;
+  glossary?: Record<string, string>;
+  hiddenDoubts?: string[];
   responseType: SocraticResponseType;
   blockingTags: string[];
   wasInterrupted?: boolean;
@@ -102,6 +112,11 @@ export async function saveQuestionInteraction(params: {
     studentTranscript: params.studentTranscript,
     aiInternalReasoning: params.aiInternalReasoning,
     aiSpokenResponse: params.aiSpokenResponse,
+    whiteboardMarkdown: params.whiteboardMarkdown || params.aiSpokenResponse,
+    strikeOptions: params.strikeOptions,
+    highlightOption: params.highlightOption,
+    glossary: params.glossary,
+    hiddenDoubts: params.hiddenDoubts,
     responseType: params.responseType,
     tags: params.questionTags,
     blockingTags: params.blockingTags,
@@ -144,6 +159,52 @@ export async function saveQuestionInteraction(params: {
   }
 
   return { thread: updatedThread, interaction: newInteraction };
+}
+
+export async function updateQuestionInteractionEnrichment(
+  questionId: number,
+  interactionId: string,
+  patch: {
+    glossary?: Record<string, string>;
+    hiddenDoubts?: string[];
+    whiteboardMarkdown?: string;
+  }
+): Promise<QuestionChatThreadRecord | null> {
+  try {
+    const existing = await getQuestionThread(questionId);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const updatedInteractions = existing.interactions.map((item) => {
+      if (item.id !== interactionId) return item;
+      return {
+        ...item,
+        ...(patch.glossary ? { glossary: patch.glossary } : {}),
+        ...(patch.hiddenDoubts ? { hiddenDoubts: patch.hiddenDoubts } : {}),
+        ...(patch.whiteboardMarkdown ? { whiteboardMarkdown: patch.whiteboardMarkdown } : {}),
+        updatedAt: now,
+      };
+    });
+
+    const updatedThread: QuestionChatThreadRecord = {
+      ...existing,
+      interactions: updatedInteractions,
+      updatedAt: now,
+    };
+
+    const db = await openQuestionChatsDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(QUESTION_THREADS_STORE, 'readwrite');
+      const store = tx.objectStore(QUESTION_THREADS_STORE);
+      const req = store.put(updatedThread);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+
+    return updatedThread;
+  } catch {
+    return null;
+  }
 }
 
 /**

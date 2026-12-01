@@ -5,21 +5,41 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+interface WindowWithPWAPrompt extends Window {
+  __deferredPWAInstallPrompt?: BeforeInstallPromptEvent | null;
+  __pwaAppInstalled?: boolean;
+}
+
+function getEarlyDeferredPrompt(): BeforeInstallPromptEvent | null {
+  if (typeof window === 'undefined') return null;
+  return (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt || null;
+}
+
+function getInitialInstalledState(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as WindowWithPWAPrompt;
+  return Boolean(
+    win.__pwaAppInstalled === true ||
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    getEarlyDeferredPrompt()
+  );
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => getInitialInstalledState());
   const [isIOS, setIsIOS] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [effectiveType, setEffectiveType] = useState<string>('');
 
   useEffect(() => {
-    // Detect if already running in standalone (PWA installed) mode
-    const isStandalone =
-      typeof window !== 'undefined' &&
-      (window.matchMedia('(display-mode: standalone)').matches ||
-        (window.navigator as unknown as { standalone?: boolean }).standalone === true);
-
-    setIsInstalled(Boolean(isStandalone));
+    setIsInstalled(getInitialInstalledState());
+    const currentEarlyPrompt = getEarlyDeferredPrompt();
+    if (currentEarlyPrompt) {
+      setDeferredPrompt(currentEarlyPrompt);
+    }
 
     // Online / Offline state tracking
     const updateOnline = () => {
@@ -44,10 +64,14 @@ export function usePWAInstall() {
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const promptEvent = e as BeforeInstallPromptEvent;
+      (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt = promptEvent;
+      setDeferredPrompt(promptEvent);
     };
 
     const handleAppInstalled = () => {
+      (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt = null;
+      (window as WindowWithPWAPrompt).__pwaAppInstalled = true;
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
@@ -64,11 +88,14 @@ export function usePWAInstall() {
   }, []);
 
   const install = async () => {
-    if (!deferredPrompt) return false;
+    const promptToUse = deferredPrompt || getEarlyDeferredPrompt();
+    if (!promptToUse) return false;
     try {
-      await deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
+      await promptToUse.prompt();
+      const { outcome } = await promptToUse.userChoice;
       if (outcome === 'accepted') {
+        (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt = null;
+        (window as WindowWithPWAPrompt).__pwaAppInstalled = true;
         setIsInstalled(true);
         setDeferredPrompt(null);
         return true;

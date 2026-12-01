@@ -37,8 +37,8 @@ service cloud.firestore {
       return data.provider is string && data.provider in ['google', 'local']
         && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
         && (
-          (!isSignedIn() && data.uid == 'anon' && data.provider == 'local')
-          || (isSignedIn() && (data.uid == request.auth.uid || data.uid == 'anon'))
+          (data.uid == 'anon' && data.provider == 'local')
+          || (isSignedIn() && data.uid == request.auth.uid)
         );
     }
 
@@ -49,13 +49,18 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'sessionId', 'visitorId', 'uid', 'email', 'displayName',
-          'provider', 'online', 'startedAt', 'lastSeenAt', 'dateKey', 'userAgent', 'path'
+          'provider', 'userHash', 'appVersion', 'deviceType', 'isPwa',
+          'online', 'startedAt', 'lastSeenAt', 'dateKey', 'userAgent', 'path'
         ])
         && data.sessionId is string && data.sessionId == sessionId && data.sessionId.size() <= 128
         && data.visitorId is string && data.visitorId.size() > 0 && data.visitorId.size() <= 128
         && data.email is string && data.email.size() <= 150
         && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 100
         && isValidTelemetryUidAndProvider(data)
+        && (!('userHash' in data) || (data.userHash is string && data.userHash.size() > 0 && data.userHash.size() <= 32))
+        && (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() > 0 && data.appVersion.size() <= 32))
+        && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'desktop']))
+        && (!('isPwa' in data) || (data.isPwa is bool))
         && data.online is bool
         && data.startedAt is number && data.startedAt > 0
         && data.lastSeenAt is number && data.lastSeenAt > 0
@@ -87,24 +92,31 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'eventId', 'type', 'sessionId', 'visitorId', 'uid',
-          'email', 'provider', 'detail', 'createdAt', 'dateKey'
+          'email', 'provider', 'userHash', 'detail', 'createdAt', 'dateKey'
         ])
         && data.eventId is string && data.eventId == eventId && data.eventId.size() <= 128
         && data.type is string && data.type in [
           'app_open', 'google_login', 'question_answered',
-          'simulado_completed', 'quat_used', 'strive_used'
+          'simulado_completed', 'quat_used', 'strive_used',
+          'mode_view', 'ai_model_error', 'feature_used', 'app_crash'
         ]
         && data.sessionId is string && isValidId(data.sessionId)
         && data.visitorId is string && data.visitorId.size() > 0 && data.visitorId.size() <= 128
         && data.email is string && data.email.size() <= 150
         && isValidTelemetryUidAndProvider(data)
+        && (!('userHash' in data) || (data.userHash is string && data.userHash.size() > 0 && data.userHash.size() <= 32))
         && data.detail is string && data.detail.size() <= 240
         && data.createdAt is number && data.createdAt > 0
         && isValidDateKey(data.dateKey);
     }
 
     function isValidUserProfile(data) {
-      return data.userId is string && data.userId.size() <= 128
+      return data.keys().hasOnly([
+          'userId', 'name', 'email', 'avatar', 'targetExam', 'targetRole',
+          'dailyGoalQuestions', 'experienceLevel', 'isCloudSyncEnabled',
+          'provider', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId.size() <= 128
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && data.email is string && data.email.size() <= 150
         && data.avatar is string && data.avatar.size() <= 500
@@ -113,7 +125,9 @@ service cloud.firestore {
         && data.dailyGoalQuestions is number && data.dailyGoalQuestions >= 1 && data.dailyGoalQuestions <= 1000
         && data.experienceLevel is string && data.experienceLevel in ['iniciante', 'intermediario', 'avancado', 'faixa_preta']
         && data.isCloudSyncEnabled is bool
-        && data.provider is string && data.provider in ['google', 'local'];
+        && data.provider is string && data.provider in ['google', 'local']
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 50))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50));
     }
 
     function isValidUserSyncData(data) {

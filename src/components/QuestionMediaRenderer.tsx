@@ -30,14 +30,94 @@ export function detectMediaRenderKind(
   return 'image';
 }
 
-function normalizeInlineSvg(rawSvg: string): string {
-  const svgStart = rawSvg.search(/<svg[\s>]/i);
-  const extracted = svgStart >= 0 ? rawSvg.slice(svgStart) : rawSvg;
+const FORBIDDEN_SVG_TAGS = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'base',
+  'meta',
+]);
 
-  return extracted
-    // Strip scripts and event handlers for safety
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+function isUnsafeSvgUri(rawValue: string): boolean {
+  const normalized = rawValue.replace(/[\u0000-\u0020\u007f-\u009f\s]+/g, '').toLowerCase();
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html')
+  );
+}
+
+function sanitizeSvgMarkup(rawSvg: string): string {
+  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return '';
+  }
+
+  const svgStart = rawSvg.search(/<svg[\s>]/i);
+  if (svgStart < 0) return '';
+  const extracted = rawSvg.slice(svgStart);
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(extracted, 'image/svg+xml');
+  if (doc.getElementsByTagName('parsererror').length > 0) {
+    return '';
+  }
+
+  const svgRoot = doc.documentElement;
+  if (!svgRoot || svgRoot.localName.toLowerCase() !== 'svg') {
+    return '';
+  }
+
+  const descendants = Array.from(svgRoot.getElementsByTagName('*'));
+  for (const el of descendants) {
+    if (FORBIDDEN_SVG_TAGS.has(el.localName.toLowerCase())) {
+      el.parentNode?.removeChild(el);
+    }
+  }
+
+  const cleanElements: Element[] = [svgRoot, ...Array.from(svgRoot.getElementsByTagName('*'))];
+  for (const el of cleanElements) {
+    const attrs = Array.from(el.attributes);
+    for (const attr of attrs) {
+      const attrNameLower = attr.name.toLowerCase();
+      const attrLocalLower = (attr.localName || attr.name).toLowerCase();
+
+      if (attrNameLower.startsWith('on') || attrLocalLower.startsWith('on')) {
+        if (attr.namespaceURI) {
+          el.removeAttributeNS(attr.namespaceURI, attr.localName);
+        } else {
+          el.removeAttribute(attr.name);
+        }
+        continue;
+      }
+
+      if (
+        attrNameLower === 'href' ||
+        attrNameLower === 'xlink:href' ||
+        attrLocalLower === 'href' ||
+        attrNameLower === 'src' ||
+        attrLocalLower === 'src'
+      ) {
+        if (isUnsafeSvgUri(attr.value)) {
+          if (attr.namespaceURI) {
+            el.removeAttributeNS(attr.namespaceURI, attr.localName);
+          } else {
+            el.removeAttribute(attr.name);
+          }
+        }
+      }
+    }
+  }
+
+  return new XMLSerializer().serializeToString(svgRoot);
+}
+
+function normalizeInlineSvg(rawSvg: string): string {
+  const sanitized = sanitizeSvgMarkup(rawSvg);
+  if (!sanitized) return '';
+
+  return sanitized
     // Replace hardcoded dark strokes/fills (#111111, #000000, #111, #000, rgb(0,0,0), black) with currentColor
     .replace(/#(?:111111|000000|111|000)\b/gi, 'currentColor')
     .replace(/rgb\(\s*(?:0\s*,\s*0\s*,\s*0|17\s*,\s*17\s*,\s*17)\s*\)/gi, 'currentColor')
@@ -68,6 +148,7 @@ export function preloadSvgMarkup(resolvedUrl: string, rawUrl?: string): Promise<
     .then((rawText) => {
       if (!/<svg[\s>]/i.test(rawText)) return null;
       const normalized = normalizeInlineSvg(rawText);
+      if (!normalized) return null;
       svgMarkupCache.set(resolvedUrl, normalized);
       if (rawUrl) {
         svgMarkupCache.set(rawUrl, normalized);

@@ -1,3 +1,16 @@
+export interface DebugLastInteraction {
+  action: 'click' | 'keydown';
+  targetSummary: string;
+  timestamp: number;
+  isoTime: string;
+}
+
+export interface DebugActiveOperation {
+  id: string;
+  label: string;
+  startedAt: number;
+}
+
 export interface AppHealthIssue {
   id: string;
   timestamp: number;
@@ -5,6 +18,10 @@ export interface AppHealthIssue {
   category: 'error' | 'rejection' | 'freeze' | 'storage' | 'zip' | 'sw';
   message: string;
   detail?: string;
+  activeOperations?: string[];
+  lastInteraction?: string;
+  viewContext?: string;
+  attribution?: string;
 }
 
 export interface NetworkInspectionEntry {
@@ -33,6 +50,9 @@ export interface DebugMonitorSnapshot {
   droppedFrames: number;
   longTaskCount: number;
   totalFreezeMs: number;
+  currentViewContext: string;
+  lastInteraction: DebugLastInteraction | null;
+  activeOperations: DebugActiveOperation[];
   healthIssues: AppHealthIssue[];
   networkEntries: NetworkInspectionEntry[];
 }
@@ -48,6 +68,9 @@ const monitorState: {
   droppedFrames: number;
   longTaskCount: number;
   totalFreezeMs: number;
+  currentViewContext: string;
+  lastInteraction: DebugLastInteraction | null;
+  activeOperations: Map<string, { label: string; startedAt: number }>;
   healthIssues: AppHealthIssue[];
   networkEntries: NetworkInspectionEntry[];
   listeners: Set<() => void>;
@@ -58,6 +81,9 @@ const monitorState: {
   droppedFrames: 0,
   longTaskCount: 0,
   totalFreezeMs: 0,
+  currentViewContext: '',
+  lastInteraction: null,
+  activeOperations: new Map(),
   healthIssues: [],
   networkEntries: [],
   listeners: new Set(),
@@ -71,6 +97,132 @@ function notifyListeners() {
       // Ignore subscriber errors
     }
   }
+}
+
+export function beginDebugOperation(id: string, label: string): void {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+  monitorState.activeOperations.set(cleanId, {
+    label: String(label || cleanId).trim().slice(0, 120),
+    startedAt: Date.now(),
+  });
+}
+
+export function endDebugOperation(id: string): void {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+  monitorState.activeOperations.delete(cleanId);
+}
+
+export function setDebugViewContext(context: string): void {
+  monitorState.currentViewContext = String(context || '').trim().slice(0, 120);
+}
+
+function summarizeDomElementTarget(target: EventTarget | null): string {
+  if (!target || typeof (target as Element).tagName !== 'string') {
+    return 'window';
+  }
+  const el = target as HTMLElement;
+  const interactiveEl =
+    (typeof el.closest === 'function'
+      ? (el.closest('button, a, input, select, textarea, [role="button"], [role="tab"], [id]') as HTMLElement | null)
+      : null) || el;
+  const tag = (interactiveEl.tagName || el.tagName || 'element').toLowerCase();
+  const idAttr = interactiveEl.id ? `#${interactiveEl.id}` : el.id ? `#${el.id}` : '';
+  const aria =
+    interactiveEl.getAttribute?.('aria-label') ||
+    interactiveEl.getAttribute?.('title') ||
+    interactiveEl.getAttribute?.('placeholder') ||
+    '';
+  const rawText = (aria || interactiveEl.innerText || interactiveEl.textContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const shortLabel = rawText ? ` "${rawText.slice(0, 60)}"` : '';
+  return `<${tag}${idAttr}>${shortLabel}`.slice(0, 90);
+}
+
+function inferViewContextFromDom(): string {
+  if (monitorState.currentViewContext) {
+    return monitorState.currentViewContext;
+  }
+  if (typeof document === 'undefined') return '';
+  try {
+    const activeDialog = document.querySelector('[role="dialog"][aria-label]');
+    const dialogLabel = activeDialog?.getAttribute('aria-label') || '';
+    const activeTab = document.querySelector('[role="tab"][aria-selected="true"]');
+    const tabText = (activeTab?.textContent || '').replace(/\s+/g, ' ').trim();
+    const parts = [
+      typeof window !== 'undefined' ? window.location.pathname : '',
+      dialogLabel ? `Modal: ${dialogLabel}` : '',
+      tabText ? `Aba: ${tabText}` : '',
+    ].filter(Boolean);
+    return parts.join(' · ').slice(0, 120);
+  } catch {
+    return '';
+  }
+}
+
+function collectCurrentActiveOperationLabels(now: number = Date.now()): string[] {
+  const labels: string[] = [];
+  monitorState.activeOperations.forEach((op) => {
+    const elapsed = Math.max(0, now - op.startedAt);
+    labels.push(`${op.label} (${elapsed}ms)`);
+  });
+
+  for (const net of monitorState.networkEntries) {
+    if (net.status === 'PENDING' || net.status === 'CONNECTING') {
+      const elapsed = Math.max(0, now - net.timestamp);
+      const shortUrl = net.url.replace(/^https?:\/\/[^/]+/i, '').slice(0, 65) || net.url.slice(0, 65);
+      const netLabel = `${net.method} ${shortUrl} (${elapsed}ms)`;
+      if (!labels.some((l) => l.includes(shortUrl))) {
+        labels.push(netLabel);
+      }
+    }
+  }
+  return labels;
+}
+
+function formatLastInteractionSummary(now: number = Date.now()): string {
+  const last = monitorState.lastInteraction;
+  if (!last) return 'Nenhuma interação registrada';
+  const deltaMs = Math.max(0, now - last.timestamp);
+  return `${last.action} em ${last.targetSummary} (há ${deltaMs}ms)`;
+}
+
+function buildExecutionContextSnapshot(
+  now: number = Date.now(),
+  extraAttribution?: string
+): {
+  activeOperations: string[];
+  lastInteraction: string;
+  viewContext?: string;
+  attribution?: string;
+  formattedHeader: string;
+} {
+  const activeOps = collectCurrentActiveOperationLabels(now);
+  const lastInteraction = formatLastInteractionSummary(now);
+  const viewContext = inferViewContextFromDom() || undefined;
+  const opsLine =
+    activeOps.length > 0 ? activeOps.join(' | ') : 'Nenhuma assíncrona ativa';
+
+  const headerLines = [
+    `Operações ativas: ${opsLine}`,
+    `Última ação: ${lastInteraction}`,
+  ];
+  if (viewContext) {
+    headerLines.push(`Contexto: ${viewContext}`);
+  }
+  if (extraAttribution) {
+    headerLines.push(`Atribuição: ${extraAttribution}`);
+  }
+
+  return {
+    activeOperations: activeOps,
+    lastInteraction,
+    viewContext,
+    attribution: extraAttribution,
+    formattedHeader: headerLines.join('\n'),
+  };
 }
 
 export function maskSecretValue(val: string): string {
@@ -164,15 +316,30 @@ function sanitizeJsonTextPayload(raw: string, maxChars: number = 12000): string 
 export function recordAppHealthIssue(
   category: AppHealthIssue['category'],
   message: string,
-  detail?: string
+  detail?: string,
+  extraMeta?: { attribution?: string }
 ): void {
+  const now = Date.now();
+  const ctx = buildExecutionContextSnapshot(now, extraMeta?.attribution);
+  const rawDetail = detail ? String(detail).trim() : '';
+  const alreadyHasHeader = rawDetail.startsWith('Operações ativas:');
+  const combinedDetail = alreadyHasHeader
+    ? rawDetail
+    : rawDetail
+    ? `${ctx.formattedHeader}\n${rawDetail}`
+    : ctx.formattedHeader;
+
   const entry: AppHealthIssue = {
-    id: `health_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: Date.now(),
-    isoTime: new Date().toISOString(),
+    id: `health_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: now,
+    isoTime: new Date(now).toISOString(),
     category,
     message: String(message || 'Falha desconhecida'),
-    detail: detail ? String(detail).slice(0, 2000) : undefined,
+    detail: combinedDetail.slice(0, 2400),
+    activeOperations: ctx.activeOperations,
+    lastInteraction: ctx.lastInteraction,
+    viewContext: ctx.viewContext,
+    attribution: ctx.attribution,
   };
   monitorState.healthIssues = [entry, ...monitorState.healthIssues].slice(0, MAX_HEALTH_ISSUES);
   notifyListeners();
@@ -211,17 +378,23 @@ function safeOverrideWindowProperty<K extends keyof (Window & typeof globalThis)
   }
 }
 
-export function initDebugMonitor(): void {
-  if (typeof window === 'undefined' || monitorState.initialized) return;
-  monitorState.initialized = true;
+let fpsRafId: number | null = null;
+let fpsRunning = false;
 
-  // 1. Live FPS & Dropped Frames via rAF
+export function startFpsMonitor(): void {
+  if (typeof window === 'undefined' || fpsRunning) return;
+  fpsRunning = true;
+
   let frameCount = 0;
   let windowStart = performance.now();
   let lastFrameTime = windowStart;
   let frameDeltasSum = 0;
 
   const tickFps = (now: number) => {
+    if (!fpsRunning) {
+      fpsRafId = null;
+      return;
+    }
     const delta = now - lastFrameTime;
     lastFrameTime = now;
     frameCount++;
@@ -240,11 +413,76 @@ export function initDebugMonitor(): void {
       windowStart = now;
       notifyListeners();
     }
-    window.requestAnimationFrame(tickFps);
+    fpsRafId = window.requestAnimationFrame(tickFps);
   };
-  window.requestAnimationFrame(tickFps);
 
-  // 2. UI Freezes via PerformanceObserver ('longtask')
+  fpsRafId = window.requestAnimationFrame(tickFps);
+}
+
+export function stopFpsMonitor(): void {
+  fpsRunning = false;
+  if (typeof window !== 'undefined' && fpsRafId !== null) {
+    window.cancelAnimationFrame(fpsRafId);
+    fpsRafId = null;
+  }
+}
+
+function extractLongTaskAttribution(entry: any): string {
+  const baseInfo = `entry=${entry?.name || 'self'} startTime=${Math.round(entry?.startTime || 0)}ms`;
+  const attrList = Array.isArray(entry?.attribution) ? entry.attribution : [];
+  if (attrList.length === 0) return baseInfo;
+  const attrParts = attrList
+    .map((a: any) => {
+      const cType = a?.containerType || '';
+      const cName = a?.containerName || '';
+      const cId = a?.containerId ? `#${a.containerId}` : '';
+      const cSrc = a?.containerSrc ? ` src=${a.containerSrc}` : '';
+      const raw = `${cType}${cName ? `:${cName}` : ''}${cId}${cSrc}`.trim();
+      return raw || a?.name || '';
+    })
+    .filter(Boolean);
+  return attrParts.length > 0 ? `${baseInfo} (${attrParts.join(', ')})` : baseInfo;
+}
+
+export function initDebugMonitor(): void {
+  if (typeof window === 'undefined' || monitorState.initialized) return;
+  monitorState.initialized = true;
+
+  // 0. Passive Global Interaction Tracker (capture phase)
+  try {
+    window.addEventListener(
+      'pointerdown',
+      (ev) => {
+        const now = Date.now();
+        monitorState.lastInteraction = {
+          action: 'click',
+          targetSummary: summarizeDomElementTarget(ev.target),
+          timestamp: now,
+          isoTime: new Date(now).toISOString(),
+        };
+      },
+      { capture: true, passive: true }
+    );
+
+    window.addEventListener(
+      'keydown',
+      (ev) => {
+        const now = Date.now();
+        const keyLabel = ev.key ? `[${ev.key}] ` : '';
+        monitorState.lastInteraction = {
+          action: 'keydown',
+          targetSummary: `${keyLabel}${summarizeDomElementTarget(ev.target)}`.slice(0, 90),
+          timestamp: now,
+          isoTime: new Date(now).toISOString(),
+        };
+      },
+      { capture: true, passive: true }
+    );
+  } catch {
+    // Ignore interaction listener errors
+  }
+
+  // 1. UI Freezes via PerformanceObserver ('longtask')
   if (typeof PerformanceObserver !== 'undefined') {
     try {
       const supported = (PerformanceObserver as any).supportedEntryTypes || [];
@@ -256,10 +494,12 @@ export function initDebugMonitor(): void {
               monitorState.longTaskCount += 1;
               monitorState.totalFreezeMs += dur;
               if (dur >= 120) {
+                const attribution = extractLongTaskAttribution(entry);
                 recordAppHealthIssue(
                   'freeze',
                   `Travamento de UI (LongTask ${dur}ms)`,
-                  `entry=${entry.name || 'self'} startTime=${Math.round(entry.startTime)}ms`
+                  undefined,
+                  { attribution }
                 );
               } else {
                 notifyListeners();
@@ -358,6 +598,8 @@ export function initDebugMonitor(): void {
 
     const entryId = `net_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const t0 = performance.now();
+    const cleanShortUrl = sanitizeUrlSecrets(urlStr).replace(/^https?:\/\/[^/]+/i, '').slice(0, 60) || sanitizeUrlSecrets(urlStr).slice(0, 60);
+    beginDebugOperation(entryId, `fetch ${method} ${cleanShortUrl}`);
 
     pushNetworkEntry({
       id: entryId,
@@ -374,6 +616,7 @@ export function initDebugMonitor(): void {
     try {
       const response = await originalFetch(input, init);
       const latencyMs = Math.round(performance.now() - t0);
+      endDebugOperation(entryId);
 
       updateNetworkEntry(entryId, (prev) => ({
         ...prev,
@@ -404,6 +647,7 @@ export function initDebugMonitor(): void {
       return response;
     } catch (err: any) {
       const latencyMs = Math.round(performance.now() - t0);
+      endDebugOperation(entryId);
       updateNetworkEntry(entryId, (prev) => ({
         ...prev,
         status: 'ERR',
@@ -521,12 +765,19 @@ export function initDebugMonitor(): void {
 }
 
 export function getDebugMonitorSnapshot(): DebugMonitorSnapshot {
+  const activeOperations: DebugActiveOperation[] = [];
+  monitorState.activeOperations.forEach((val, id) => {
+    activeOperations.push({ id, label: val.label, startedAt: val.startedAt });
+  });
   return {
     fps: monitorState.fps,
     avgFrameMs: monitorState.avgFrameMs,
     droppedFrames: monitorState.droppedFrames,
     longTaskCount: monitorState.longTaskCount,
     totalFreezeMs: monitorState.totalFreezeMs,
+    currentViewContext: inferViewContextFromDom(),
+    lastInteraction: monitorState.lastInteraction ? { ...monitorState.lastInteraction } : null,
+    activeOperations,
     healthIssues: [...monitorState.healthIssues],
     networkEntries: [...monitorState.networkEntries],
   };

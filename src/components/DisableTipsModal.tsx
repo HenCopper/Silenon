@@ -75,11 +75,11 @@ export const DisableTipsModal: React.FC<DisableTipsModalProps> = ({ isOpen, onCl
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[1250] flex items-center justify-center p-4 bg-overlay/70 backdrop-blur-sm animate-in fade-in duration-150"
+      className="fixed inset-0 z-[1250] flex items-center justify-center p-4 theme-backdrop-vignette"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-surface theme-bg-surface border border-border theme-border shadow-2xl p-6 space-y-5 animate-in zoom-in-95 duration-150"
+        className="w-full max-w-md rounded-2xl bg-surface theme-bg-surface border border-border theme-border shadow-2xl p-6 space-y-5 theme-modal-enter"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

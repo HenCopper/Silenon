@@ -1,9 +1,9 @@
 import { getAIKeys } from './aiOrchestrator';
 
-export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'models/gemini-3.5-transcribe-live';
+export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'models/gemini-3.8-live';
 
 const LIVE_WS_CONSTRAINED_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const LIVE_WS_DIRECT_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
@@ -179,7 +179,7 @@ export class GeminiLiveTranscriber {
 
     if (this.isClosed) return;
 
-    // 3. Abre WebSocket bidirecional com Gemini Live API (models/gemini-3.5-transcribe-live)
+    // 3. Abre WebSocket bidirecional com Gemini Live API (models/gemini-3.8-live)
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
@@ -203,11 +203,9 @@ export class GeminiLiveTranscriber {
           setup: {
             model: GEMINI_LIVE_TRANSCRIBE_MODEL,
             generationConfig: {
-              responseModalities: ['TEXT'],
+              responseModalities: ['AUDIO'],
             },
-            inputAudioTranscription: {
-              languageCodes: ['pt-BR'],
-            },
+            inputAudioTranscription: {},
           },
         };
         ws.send(JSON.stringify(setupPayload));
@@ -365,10 +363,12 @@ export class GeminiLiveTranscriber {
       this.ws.send(
         JSON.stringify({
           realtimeInput: {
-            audio: {
-              mimeType: 'audio/pcm;rate=16000',
-              data: base64Audio,
-            },
+            mediaChunks: [
+              {
+                mimeType: 'audio/pcm;rate=16000',
+                data: base64Audio,
+              },
+            ],
           },
         })
       );

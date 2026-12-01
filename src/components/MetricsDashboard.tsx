@@ -4,8 +4,8 @@ import { UserStatistics, SRSItem, Question, UserAnswerRecord } from '../types/qu
 import { 
   BarChart3, 
   Flame, 
-  Award, 
-  Sparkles, 
+  Medal, 
+  ClipboardCheck, 
   TrendingUp, 
   RotateCcw,
   AlertTriangle,
@@ -76,7 +76,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
         <div>
           <h2 className="text-xl font-semibold text-primary theme-text-primary flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-accent" />
-            <span>Desempenho e Retenção</span>
+            <span>Sua Evolução</span>
           </h2>
         </div>
 
@@ -94,11 +94,11 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
       {showResetConfirm && typeof document !== 'undefined' && createPortal(
         <div
           id="reset-progress-modal"
-          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-xs animate-in fade-in duration-150"
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 theme-backdrop-vignette"
           onClick={() => setShowResetConfirm(false)}
         >
           <div
-            className="w-full max-w-md theme-card border border-border rounded-2xl p-6 shadow-2xl space-y-4"
+            className="w-full max-w-md theme-card border border-border rounded-2xl p-6 shadow-2xl space-y-4 theme-modal-enter"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3.5">
@@ -177,22 +177,22 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
           </div>
           <div className="relative z-10">
             <div className="text-2xl sm:text-3xl md:text-2xl lg:text-3xl xl:text-4xl font-extrabold text-primary theme-text-primary tracking-tight">
-              {stats?.streak_days || 1} dias
+              {(stats?.streak_days ?? 1) === 1 ? '1 dia' : `${stats?.streak_days ?? 1} dias`}
             </div>
             <div className="text-[11px] sm:text-xs text-muted theme-text-muted mt-0.5 sm:mt-1 font-medium truncate">
-              Recorde: {stats?.streak_days || 1} dias
+              Recorde: {(stats?.streak_days ?? 1) === 1 ? '1 dia' : `${stats?.streak_days ?? 1} dias`}
             </div>
           </div>
         </div>
 
-        {/* 3. Produção Total */}
+        {/* 3. XP Acumulado */}
         <div className="relative overflow-hidden aspect-square flex flex-col justify-between theme-card border border-border rounded-2xl p-4 sm:p-5 shadow-xs">
           <div className={WATERMARK_WRAPPER}>
-            <Award className={WATERMARK_ICON} />
+            <Medal className={WATERMARK_ICON} />
           </div>
           <div className="relative z-10">
             <span className="text-xs sm:text-sm font-semibold text-secondary theme-text-secondary">
-              Produção Total
+              XP Acumulado
             </span>
           </div>
           <div className="relative z-10">
@@ -208,7 +208,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
         {/* 4. Simulados Feitos */}
         <div className="relative overflow-hidden aspect-square flex flex-col justify-between theme-card border border-border rounded-2xl p-4 sm:p-5 shadow-xs">
           <div className={WATERMARK_WRAPPER}>
-            <Sparkles className={WATERMARK_ICON} />
+            <ClipboardCheck className={WATERMARK_ICON} />
           </div>
           <div className="relative z-10">
             <span className="text-xs sm:text-sm font-semibold text-secondary theme-text-secondary">

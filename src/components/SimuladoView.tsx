@@ -11,7 +11,7 @@ import {
   XCircle, 
   ArrowRight, 
   ArrowLeft, 
-  Award, 
+  Trophy, 
   Flag, 
   HelpCircle, 
   Eye, 
@@ -901,8 +901,8 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
 
         {/* In-App Confirmation Modal for Finishing Simulado */}
         {showFinishConfirm && step === 'active' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-xs animate-in fade-in duration-150">
-            <div className="theme-card rounded-xl p-5 max-w-sm w-full space-y-4 shadow-xl">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 theme-backdrop-vignette">
+            <div className="theme-card theme-modal-enter rounded-xl p-5 max-w-sm w-full space-y-4 shadow-xl">
               <div className="flex items-start gap-3">
                 <div className="p-2 bg-danger-bg text-danger border border-danger-border rounded-lg">
                   <Timer className="w-5 h-5" />
@@ -1153,7 +1153,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
       <div className="max-w-3xl mx-auto py-6 space-y-6" id="simulado-results-view">
         <div className="text-center space-y-2">
           <div className="w-14 h-14 bg-accent-subtle text-accent rounded-xl flex items-center justify-center mx-auto border border-accent/30">
-            <Award className="w-7 h-7" />
+            <Trophy className="w-7 h-7" />
           </div>
           <h2 className="text-xl font-semibold text-primary">
             Resultado do Simulado

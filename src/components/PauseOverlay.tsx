@@ -27,13 +27,13 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
     <div
       id="pause-screen-overlay"
       onClick={onResume}
-      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-canvas/80 backdrop-blur-sm transition-opacity duration-150 cursor-pointer select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6 theme-backdrop-vignette cursor-pointer select-none"
       role="dialog"
       aria-modal="true"
       aria-label="Tela de Pausa"
     >
       <div 
-        className="flex flex-col items-center text-center space-y-4 max-w-xs theme-modal p-6 rounded-2xl shadow-xl border border-border"
+        className="flex flex-col items-center text-center space-y-4 max-w-xs theme-modal theme-modal-enter p-6 rounded-2xl shadow-xl border border-border"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-xl font-medium tracking-tight text-primary theme-text-primary">

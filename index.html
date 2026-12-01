@@ -9,7 +9,7 @@
     <meta property="og:description" content="Plataforma offline de fixação acelerada de conteúdo, filtros ultra-rápidos e banco de questões estruturado em JSON." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#f1f5f9" />
+    <meta name="theme-color" content="#e9eff5" />
     
     <!-- Mobile & PWA optimization (iOS & Android) -->
     <link rel="manifest" href="/manifest.json" />
@@ -46,10 +46,10 @@
           }
           t = t === 'amber' ? 'night' : (t === 'sepia' ? 'reading' : t);
           var C = {
-            light:   { b: '#f1f5f9', t: '#0f172a', a: '#2f7596', ac: '#ffffff' },
-            dark:    { b: '#07090e', t: '#f8fafc', a: '#6366f1', ac: '#ffffff' },
-            reading: { b: '#fbf5e8', t: '#2b1d0c', a: '#854d0e', ac: '#ffffff' },
-            night:   { b: '#100300', t: '#ff7733', a: '#ff2b00', ac: '#100300' }
+            light:   { b: '#e9eff5', t: '#0d1626', a: '#254878', ac: '#ffffff' },
+            dark:    { b: '#0c0e12', t: '#e9edf2', a: '#647fa3', ac: '#0c0e12' },
+            reading: { b: '#e5d8bf', t: '#261b10', a: '#6e472b', ac: '#f0e6d2' },
+            night:   { b: '#100a07', t: '#e9dcc8', a: '#d0a459', ac: '#100a07' }
           };
           var c = C[t] || C.light;
           var s = document.documentElement.style;
@@ -58,12 +58,6 @@
           s.setProperty('--theme-text-primary', c.t);
           s.setProperty('--theme-accent', c.a);
           s.setProperty('--theme-accent-contrast', c.ac);
-          var basePeak = 100 + Math.floor(Math.random() * 36);
-          s.setProperty('--si-peak-y', '-' + basePeak + 'px');
-          s.setProperty('--si-peak-s-bottom', '-' + (100 + Math.floor(Math.random() * 36)) + 'px');
-          s.setProperty('--si-peak-i-stem', '-' + (100 + Math.floor(Math.random() * 36)) + 'px');
-          s.setProperty('--si-peak-s-top', '-' + (100 + Math.floor(Math.random() * 36)) + 'px');
-          s.setProperty('--si-peak-i-dot', '-' + (100 + Math.floor(Math.random() * 36)) + 'px');
           document.documentElement.setAttribute('data-theme', t);
           if (t === 'dark') document.documentElement.classList.add('dark');
           var m = document.querySelector('meta[name="theme-color"]');
@@ -72,8 +66,20 @@
       })();
 
       window.__preloaderStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      window.__logoBounceFinished = false;
+      window.__logoDrawFinished = false;
       window.__preloaderDismissed = false;
+      window.__deferredPWAInstallPrompt = null;
+      window.__pwaAppInstalled = false;
+
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__deferredPWAInstallPrompt = e;
+      });
+
+      window.addEventListener('appinstalled', function() {
+        window.__deferredPWAInstallPrompt = null;
+        window.__pwaAppInstalled = true;
+      });
 
       window.__signalReady = function(onComplete) {
         if (window.__preloaderDismissed) {
@@ -88,64 +94,56 @@
           return;
         }
 
-        // 1. Revela o app imediatamente atrás do logo: desvanece apenas fundo, pontinhos e micro-dica em 100ms
-        preloader.setAttribute('data-app-ready', 'true');
-        preloader.style.setProperty('pointer-events', 'none', 'important');
-        preloader.style.setProperty('background-color', 'transparent', 'important');
+        var prefersReducedMotion = false;
+        try {
+          prefersReducedMotion = Boolean(
+            window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          );
+        } catch (e) {}
 
-        var fadeTargets = preloader.querySelectorAll('#preloader-backdrop, #preloader-tip, .preloader-dots');
-        for (var i = 0; i < fadeTargets.length; i++) {
-          var el = fadeTargets[i];
-          el.style.setProperty('transition', 'opacity 100ms ease', 'important');
-          el.style.setProperty('opacity', '0', 'important');
-          el.style.setProperty('pointer-events', 'none', 'important');
-        }
-
-        // 2. Mantém somente o SVG do logo centralizado até a animação de lançamento/quique (1200ms) terminar por completo
-        var logoEl = document.getElementById('preloader-logo');
-        var finishLogoAndRemove = function() {
+        var fadeOutAndRemove = function() {
           if (!preloader.parentNode) {
             if (onComplete) onComplete();
             return;
           }
-          if (logoEl) {
-            logoEl.style.setProperty('transition', 'opacity 220ms ease', 'important');
-            logoEl.style.setProperty('opacity', '0', 'important');
-          }
+          preloader.setAttribute('data-app-ready', 'true');
+          preloader.style.setProperty('pointer-events', 'none', 'important');
+          preloader.style.setProperty('transition', 'opacity 150ms ease', 'important');
+          preloader.style.setProperty('opacity', '0', 'important');
           setTimeout(function() {
             if (preloader.parentNode) {
               preloader.parentNode.removeChild(preloader);
             }
             if (onComplete) onComplete();
-          }, 230);
+          }, 160);
         };
 
         var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         var elapsed = Math.max(0, now - (window.__preloaderStart || 0));
-        var totalAnimMs = 1220; // 180ms delay + 1020ms duration of si-emerge-i-dot + 20ms buffer
+        var totalAnimMs = prefersReducedMotion ? 0 : 580;
 
-        if (window.__logoBounceFinished || elapsed >= totalAnimMs) {
-          finishLogoAndRemove();
+        if (prefersReducedMotion || window.__logoDrawFinished || elapsed >= totalAnimMs) {
+          fadeOutAndRemove();
         } else {
           var doneCalled = false;
           var triggerOnce = function() {
             if (doneCalled) return;
             doneCalled = true;
-            finishLogoAndRemove();
+            fadeOutAndRemove();
           };
-          var dotPiece = preloader.querySelector('.si-slit-i-dot');
-          if (dotPiece) {
-            dotPiece.addEventListener('animationend', triggerOnce, { once: true });
+          var dotSwell = preloader.querySelector('.si-swell-i-dot');
+          if (dotSwell) {
+            dotSwell.addEventListener('animationend', triggerOnce, { once: true });
           }
-          setTimeout(triggerOnce, Math.max(100, totalAnimMs - elapsed));
+          setTimeout(triggerOnce, Math.max(40, totalAnimMs - elapsed + 20));
         }
       };
     </script>
     <style>
-      html[data-theme="light"] { --theme-bg: #f1f5f9; --theme-app-bg: #f1f5f9; --theme-text-primary: #0f172a; --theme-accent: #2f7596; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
-      html[data-theme="dark"] { --theme-bg: #07090e; --theme-app-bg: #07090e; --theme-text-primary: #f8fafc; --theme-accent: #6366f1; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
-      html[data-theme="reading"], html[data-theme="sepia"] { --theme-bg: #fbf5e8; --theme-app-bg: #fbf5e8; --theme-text-primary: #2b1d0c; --theme-accent: #854d0e; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
-      html[data-theme="night"], html[data-theme="amber"] { --theme-bg: #100300; --theme-app-bg: #100300; --theme-surface-elevated: #260900; --theme-border-strong: #801c00; --theme-text-primary: #ff7733; --theme-accent: #ff2b00; --theme-accent-contrast: #100300; --silenon-mark-bg: var(--theme-surface-elevated); --silenon-mark-fg: var(--theme-text-primary); --silenon-mark-dot: var(--theme-accent); }
+      html[data-theme="light"] { --theme-bg: #e9eff5; --theme-app-bg: #e9eff5; --theme-surface: #f7fafe; --theme-surface-elevated: #f7fafe; --theme-surface-subtle: #dde6f0; --theme-border: #becada; --theme-border-strong: #a6b7cc; --theme-text-primary: #0d1626; --theme-text-secondary: #43526b; --theme-accent: #254878; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
+      html[data-theme="dark"] { --theme-bg: #0c0e12; --theme-app-bg: #0c0e12; --theme-surface: #14181f; --theme-surface-elevated: #14181f; --theme-surface-subtle: #1c222b; --theme-border: #2a323f; --theme-border-strong: #394456; --theme-text-primary: #e9edf2; --theme-text-secondary: #919aa6; --theme-accent: #647fa3; --theme-accent-contrast: #0c0e12; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
+      html[data-theme="reading"], html[data-theme="sepia"] { --theme-bg: #e5d8bf; --theme-app-bg: #e5d8bf; --theme-surface: #f0e6d2; --theme-surface-elevated: #f0e6d2; --theme-surface-subtle: #dacab0; --theme-border: #bca889; --theme-border-strong: #a6906f; --theme-text-primary: #261b10; --theme-text-secondary: #5f4c37; --theme-accent: #6e472b; --theme-accent-contrast: #f0e6d2; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
+      html[data-theme="night"], html[data-theme="amber"] { --theme-bg: #100a07; --theme-app-bg: #100a07; --theme-surface: #1c140e; --theme-surface-elevated: #1c140e; --theme-surface-subtle: #2a2016; --theme-border: #423121; --theme-border-strong: #56402c; --theme-text-primary: #e9dcc8; --theme-text-secondary: #a59179; --theme-accent: #d0a459; --theme-accent-contrast: #100a07; --silenon-mark-bg: var(--theme-surface-elevated); --silenon-mark-fg: var(--theme-text-primary); --silenon-mark-dot: var(--theme-accent); }
 
       html, body {
         margin: 0;
@@ -153,8 +151,8 @@
         width: 100%;
         min-height: 100vh;
         min-height: 100dvh;
-        background-color: var(--theme-bg, var(--theme-app-bg, #100300));
-        color: var(--theme-text-primary, #ff7733);
+        background-color: var(--theme-bg, var(--theme-app-bg, #100a07));
+        color: var(--theme-text-primary, #e9dcc8);
         overflow-x: hidden;
       }
       html:has(#app-preloader:not([data-app-ready="true"])),
@@ -169,26 +167,9 @@
       #app-preloader * {
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
       }
-      html[data-theme="night"] #app-preloader img,
-      html[data-theme="amber"] #app-preloader img,
-      html[data-theme="night"] #app-preloader svg.emoji-filter,
-      html[data-theme="amber"] #app-preloader svg.emoji-filter {
-        filter: url(#circadian-zero-blue) !important;
-        -webkit-filter: url(#circadian-zero-blue) !important;
-      }
     </style>
   </head>
   <body class="bg-canvas text-primary antialiased h-[100dvh] overflow-hidden">
-    <!-- Hardware/SVG Circadian Zero-Blue Filter Definition (Monochromatic pure red luminance: R = 0.299R + 0.587G + 0.114B, G = 0, B = 0) -->
-    <svg width="0" height="0" class="absolute w-0 h-0 overflow-hidden pointer-events-none" aria-hidden="true">
-      <filter id="circadian-zero-blue" color-interpolation-filters="sRGB">
-        <feColorMatrix type="matrix" values="
-          0.299  0.587  0.114  0  0
-          0.000  0.000  0.000  0  0
-          0.000  0.000  0.000  0  0
-          0.000  0.000  0.000  1  0" />
-      </filter>
-    </svg>
 
     <div id="root"></div>
 
@@ -202,42 +183,54 @@
         style="position: absolute; inset: 0; background-color: var(--theme-bg, var(--theme-app-bg)); opacity: 1; z-index: 0;"
       ></div>
 
-      <!-- Marca limpa centralizada com lançamento e quique exclusivo na abertura (#app-preloader) -->
+      <!-- Marca limpa centralizada com contorno si-draw e preenchimento si-swell (#app-preloader) -->
       <div id="preloader-logo" style="position: relative; z-index: 1; width: 88px; height: 88px; margin-bottom: 22px; pointer-events: none;">
         <svg 
           viewBox="0 0 512 512" 
           width="88" 
           height="88" 
-          style="width: 88px; height: 88px; display: block; border-radius: 20px; overflow: visible;"
+          style="width: 88px; height: 88px; display: block; border-radius: 20px; overflow: hidden;"
           xmlns="http://www.w3.org/2000/svg"
         >
           <defs>
-            <clipPath id="silenon-slit-cut-preloader">
-              <rect x="-250" y="-250" width="1012" height="626" />
+            <clipPath id="clip-s-top">
+              <path d="M 328 136 H 124 V 264 L 328 216 V 168 L 176 204 V 184 H 328 Z" />
+            </clipPath>
+            <clipPath id="clip-s-bottom">
+              <path d="M 124 292 L 328 244 V 376 H 124 V 328 H 276 V 304 L 124 340 Z" />
+            </clipPath>
+            <clipPath id="clip-i-stem">
+              <path d="M 368 235 L 420 223 V 376 H 368 Z" />
+            </clipPath>
+            <clipPath id="clip-i-dot">
+              <path d="M 382 136 H 434 L 420 195 L 368 207 Z" />
             </clipPath>
           </defs>
+
           <rect class="silenon-mark-rect" width="512" height="512" rx="112" fill="var(--silenon-mark-bg, #080b12)" stroke="var(--theme-border-strong)" />
-          <g clip-path="url(#silenon-slit-cut-preloader)">
-            <path 
-              class="si-slit-piece si-slit-s-bottom"
-              d="M 124 292 L 328 244 V 376 H 124 V 328 H 276 V 304 L 124 340 Z" 
-              fill="var(--silenon-mark-fg, #ffffff)" 
-            />
-            <path 
-              class="si-slit-piece si-slit-i-stem"
-              d="M 368 235 L 420 223 V 376 H 368 Z" 
-              fill="var(--silenon-mark-fg, #ffffff)" 
-            />
-            <path 
-              class="si-slit-piece si-slit-s-top"
-              d="M 328 136 H 124 V 264 L 328 216 V 168 L 176 204 V 184 H 328 Z" 
-              fill="var(--silenon-mark-fg, #ffffff)" 
-            />
-            <path 
-              class="si-slit-piece si-slit-i-dot"
-              d="M 382 136 H 434 L 420 195 L 368 207 Z" 
-              fill="var(--silenon-mark-dot, #ff2b00)" 
-            />
+
+          <g clip-path="url(#clip-s-top)">
+            <path class="si-outline si-outline-s-top" pathLength="100" d="M 328 136 H 124 V 264 L 328 216 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-outline si-outline-s-top" pathLength="100" d="M 176 184 H 260.44 L 176 204 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-swell si-swell-s-top" d="M 124 136 H 328" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-swell si-swell-s-top" d="M 124 264 L 328 216" stroke="var(--silenon-mark-fg, #ffffff)" />
+          </g>
+
+          <g clip-path="url(#clip-s-bottom)">
+            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 124 292 L 328 244 V 376 H 124 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 174.67 328 H 276 V 304 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-swell si-swell-s-bottom" d="M 124 292 L 328 244" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-swell si-swell-s-bottom" d="M 124 376 H 328" stroke="var(--silenon-mark-fg, #ffffff)" />
+          </g>
+
+          <g clip-path="url(#clip-i-stem)">
+            <path class="si-outline si-outline-i-stem" pathLength="100" d="M 368 235 L 420 223 V 376 H 368 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-swell si-swell-i-stem" d="M 360 376 H 430" stroke="var(--silenon-mark-fg, #ffffff)" />
+          </g>
+
+          <g clip-path="url(#clip-i-dot)">
+            <path class="si-outline si-outline-i-dot" pathLength="100" d="M 382 136 H 434 L 420 195 L 368 207 Z" stroke="var(--silenon-mark-dot, #ff2b00)" />
+            <path class="si-swell si-swell-i-dot" d="M 360 207 L 430 190" stroke="var(--silenon-mark-dot, #ff2b00)" />
           </g>
         </svg>
       </div>
@@ -251,10 +244,10 @@
         <script>
           (function() {
             try {
-              var dotEl = document.querySelector('#app-preloader .si-slit-i-dot');
-              if (dotEl) {
-                dotEl.addEventListener('animationend', function() {
-                  window.__logoBounceFinished = true;
+              var dotSwellEl = document.querySelector('#app-preloader .si-swell-i-dot');
+              if (dotSwellEl) {
+                dotSwellEl.addEventListener('animationend', function() {
+                  window.__logoDrawFinished = true;
                 }, { once: true });
               }
               var tipEl = document.getElementById('preloader-tip');
@@ -287,61 +280,79 @@
             stroke: var(--theme-border-strong);
             stroke-width: 14px;
           }
-          #app-preloader .si-slit-piece {
-            transform-box: view-box;
-            will-change: transform;
+          #app-preloader .si-outline {
+            fill: none;
+            stroke-dasharray: 100;
+            stroke-dashoffset: 100;
+            stroke-width: 10;
+            stroke-linecap: square;
+            stroke-linejoin: miter;
+            opacity: 0;
           }
-          #app-preloader .si-slit-s-bottom {
-            transform-origin: 226px 376px;
-            animation: si-emerge-s-bottom 0.96s linear 0ms 1 both;
+          #app-preloader .si-outline-s-top {
+            animation: si-draw 300ms cubic-bezier(0.22, 1, 0.36, 1) 0ms 1 forwards;
           }
-          #app-preloader .si-slit-i-stem {
-            transform-origin: 394px 376px;
-            animation: si-emerge-i-stem 0.96s linear 60ms 1 both;
+          #app-preloader .si-outline-s-bottom {
+            animation: si-draw 300ms cubic-bezier(0.22, 1, 0.36, 1) 35ms 1 forwards;
           }
-          #app-preloader .si-slit-s-top {
-            transform-origin: 226px 376px;
-            animation: si-emerge-s-top 1.00s linear 120ms 1 both;
+          #app-preloader .si-outline-i-stem {
+            animation: si-draw 260ms cubic-bezier(0.22, 1, 0.36, 1) 70ms 1 forwards;
           }
-          #app-preloader .si-slit-i-dot {
-            transform-origin: 401px 376px;
-            animation: si-emerge-i-dot 1.02s linear 180ms 1 both;
+          #app-preloader .si-outline-i-dot {
+            animation: si-draw 240ms cubic-bezier(0.22, 1, 0.36, 1) 130ms 1 forwards;
           }
-          @keyframes si-emerge-s-bottom {
-            0%   { transform: translateY(150px) rotate(-9deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-            38%  { transform: translateY(var(--si-peak-s-bottom, var(--si-peak-y, -118px))) rotate(3.5deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            64%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            76%  { transform: translateY(-22px) rotate(-1.2deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            86%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            93%  { transform: translateY(-7px) rotate(0.4deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            100% { transform: translateY(0px) rotate(0deg); }
+          #app-preloader .si-swell {
+            fill: none;
+            stroke-width: 0;
+            stroke-linecap: square;
           }
-          @keyframes si-emerge-i-stem {
-            0%   { transform: translateY(170px) rotate(-7deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-            38%  { transform: translateY(var(--si-peak-i-stem, var(--si-peak-y, -118px))) rotate(2.8deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            64%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            76%  { transform: translateY(-22px) rotate(-1deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            86%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            93%  { transform: translateY(-7px) rotate(0.3deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            100% { transform: translateY(0px) rotate(0deg); }
+          #app-preloader .si-swell-s-top {
+            animation: si-swell-140 280ms cubic-bezier(0.35, 0, 0.2, 1) 250ms 1 forwards;
           }
-          @keyframes si-emerge-s-top {
-            0%   { transform: translateY(255px) rotate(-10deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-            38%  { transform: translateY(var(--si-peak-s-top, var(--si-peak-y, -118px))) rotate(4deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            64%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            76%  { transform: translateY(-22px) rotate(-1.4deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            86%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            93%  { transform: translateY(-7px) rotate(0.5deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            100% { transform: translateY(0px) rotate(0deg); }
+          #app-preloader .si-swell-s-bottom {
+            animation: si-swell-140 280ms cubic-bezier(0.35, 0, 0.2, 1) 285ms 1 forwards;
           }
-          @keyframes si-emerge-i-dot {
-            0%   { transform: translateY(255px) rotate(-8deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-            38%  { transform: translateY(var(--si-peak-i-dot, var(--si-peak-y, -118px))) rotate(3.5deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            64%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            76%  { transform: translateY(-22px) rotate(-1.1deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            86%  { transform: translateY(0px) rotate(0deg); animation-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1); }
-            93%  { transform: translateY(-7px) rotate(0.4deg); animation-timing-function: cubic-bezier(0.55, 0.055, 0.675, 0.19); }
-            100% { transform: translateY(0px) rotate(0deg); }
+          #app-preloader .si-swell-i-stem {
+            animation: si-swell-320 260ms cubic-bezier(0.35, 0, 0.2, 1) 300ms 1 forwards;
+          }
+          #app-preloader .si-swell-i-dot {
+            animation: si-swell-165 230ms cubic-bezier(0.35, 0, 0.2, 1) 350ms 1 forwards;
+          }
+          @keyframes si-draw {
+            0%   { stroke-dashoffset: 100; opacity: 1; }
+            100% { stroke-dashoffset: 0; opacity: 1; }
+          }
+          @keyframes si-swell-140 {
+            0%   { stroke-width: 0; }
+            100% { stroke-width: 140; }
+          }
+          @keyframes si-swell-165 {
+            0%   { stroke-width: 0; }
+            100% { stroke-width: 165; }
+          }
+          @keyframes si-swell-320 {
+            0%   { stroke-width: 0; }
+            100% { stroke-width: 320; }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            #app-preloader .si-outline {
+              animation: none !important;
+              stroke-dashoffset: 0 !important;
+              opacity: 1 !important;
+            }
+            #app-preloader .si-swell-s-top,
+            #app-preloader .si-swell-s-bottom {
+              animation: none !important;
+              stroke-width: 140 !important;
+            }
+            #app-preloader .si-swell-i-stem {
+              animation: none !important;
+              stroke-width: 320 !important;
+            }
+            #app-preloader .si-swell-i-dot {
+              animation: none !important;
+              stroke-width: 165 !important;
+            }
           }
         </style>
     </div>

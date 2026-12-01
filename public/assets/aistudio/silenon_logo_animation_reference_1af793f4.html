@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Silenon Logo Animation Reference</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+    }
+
+    svg {
+      width: min(65vw, 300px);
+      height: min(65vw, 300px);
+      display: block;
+    }
+
+    .si-outline {
+      fill: none;
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      stroke-width: 10;
+      stroke-linecap: square;
+      stroke-linejoin: miter;
+      opacity: 0;
+    }
+
+    .si-outline-s-top {
+      animation: si-draw 300ms cubic-bezier(0.22, 1, 0.36, 1) 0ms 1 forwards;
+    }
+    .si-outline-s-bottom {
+      animation: si-draw 300ms cubic-bezier(0.22, 1, 0.36, 1) 35ms 1 forwards;
+    }
+    .si-outline-i-stem {
+      animation: si-draw 260ms cubic-bezier(0.22, 1, 0.36, 1) 70ms 1 forwards;
+    }
+    .si-outline-i-dot {
+      animation: si-draw 240ms cubic-bezier(0.22, 1, 0.36, 1) 130ms 1 forwards;
+    }
+
+    .si-swell {
+      fill: none;
+      stroke-width: 0;
+      stroke-linecap: square;
+    }
+
+    .si-swell-s-top {
+      animation: si-swell-140 280ms cubic-bezier(0.35, 0, 0.2, 1) 250ms 1 forwards;
+    }
+    .si-swell-s-bottom {
+      animation: si-swell-140 280ms cubic-bezier(0.35, 0, 0.2, 1) 285ms 1 forwards;
+    }
+    .si-swell-i-stem {
+      animation: si-swell-320 260ms cubic-bezier(0.35, 0, 0.2, 1) 300ms 1 forwards;
+    }
+    .si-swell-i-dot {
+      animation: si-swell-165 230ms cubic-bezier(0.35, 0, 0.2, 1) 350ms 1 forwards;
+    }
+
+    @keyframes si-draw {
+      0% { stroke-dashoffset: 100; opacity: 1; }
+      100% { stroke-dashoffset: 0; opacity: 1; }
+    }
+    @keyframes si-swell-140 {
+      0% { stroke-width: 0; }
+      100% { stroke-width: 140; }
+    }
+    @keyframes si-swell-165 {
+      0% { stroke-width: 0; }
+      100% { stroke-width: 165; }
+    }
+    @keyframes si-swell-320 {
+      0% { stroke-width: 0; }
+      100% { stroke-width: 320; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .si-outline {
+        animation: none;
+        stroke-dashoffset: 0;
+        opacity: 1;
+      }
+      .si-swell-s-top,
+      .si-swell-s-bottom {
+        animation: none;
+        stroke-width: 140;
+      }
+      .si-swell-i-stem {
+        animation: none;
+        stroke-width: 320;
+      }
+      .si-swell-i-dot {
+        animation: none;
+        stroke-width: 165;
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg viewBox="0 0 512 512" width="300" height="300" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <clipPath id="clip-s-top">
+        <path d="M 328 136 H 124 V 264 L 328 216 V 168 L 176 204 V 184 H 328 Z" />
+      </clipPath>
+      <clipPath id="clip-s-bottom">
+        <path d="M 124 292 L 328 244 V 376 H 124 V 328 H 276 V 304 L 124 340 Z" />
+      </clipPath>
+      <clipPath id="clip-i-stem">
+        <path d="M 368 235 L 420 223 V 376 H 368 Z" />
+      </clipPath>
+      <clipPath id="clip-i-dot">
+        <path d="M 382 136 H 434 L 420 195 L 368 207 Z" />
+      </clipPath>
+    </defs>
+
+    <g clip-path="url(#clip-s-top)">
+      <path class="si-outline si-outline-s-top" pathLength="100" d="M 328 136 H 124 V 264 L 328 216 Z" stroke="currentColor" />
+      <path class="si-outline si-outline-s-top" pathLength="100" d="M 176 184 H 260.44 L 176 204 Z" stroke="currentColor" />
+      <path class="si-swell si-swell-s-top" d="M 124 136 H 328" stroke="currentColor" />
+      <path class="si-swell si-swell-s-top" d="M 124 264 L 328 216" stroke="currentColor" />
+    </g>
+
+    <g clip-path="url(#clip-s-bottom)">
+      <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 124 292 L 328 244 V 376 H 124 Z" stroke="currentColor" />
+      <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 174.67 328 H 276 V 304 Z" stroke="currentColor" />
+      <path class="si-swell si-swell-s-bottom" d="M 124 292 L 328 244" stroke="currentColor" />
+      <path class="si-swell si-swell-s-bottom" d="M 124 376 H 328" stroke="currentColor" />
+    </g>
+
+    <g clip-path="url(#clip-i-stem)">
+      <path class="si-outline si-outline-i-stem" pathLength="100" d="M 368 235 L 420 223 V 376 H 368 Z" stroke="currentColor" />
+      <path class="si-swell si-swell-i-stem" d="M 360 376 H 430" stroke="currentColor" />
+    </g>
+
+    <g clip-path="url(#clip-i-dot)">
+      <path class="si-outline si-outline-i-dot" pathLength="100" d="M 382 136 H 434 L 420 195 L 368 207 Z" stroke="currentColor" />
+      <path class="si-swell si-swell-i-dot" d="M 360 207 L 430 190" stroke="currentColor" />
+    </g>
+  </svg>
+</body>
+</html>

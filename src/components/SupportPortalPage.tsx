@@ -10,14 +10,14 @@ import {
   ExternalLink,
   Sun,
   Moon,
-  BookOpen,
+  BookOpenText,
   Flame,
   Loader2,
   AlertCircle,
 } from 'lucide-react';
 import { collection, addDoc } from 'firebase/firestore';
 import { ThemeMode, StudyMode } from '../types/question';
-import { MemorizLogo } from './MemorizLogo';
+import { SilenonLogo } from './SilenonLogo';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { fetchWithTimeout } from '../lib/aiOrchestrator';
 import { applyThemeToDOM } from '../hooks/useTheme';
@@ -39,10 +39,14 @@ export const OFFICIAL_INSTAGRAM_URL =
 
 type ReportActionType = 'rating' | 'bug' | 'contact' | null;
 
+const WATERMARK_WRAPPER =
+  'absolute right-0 bottom-0 w-1/2 h-1/2 flex items-center justify-center pointer-events-none select-none z-0 text-accent opacity-20';
+const WATERMARK_ICON = 'w-[90%] h-[90%] stroke-[1.5]';
+
 const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; icon: React.ReactNode }> = [
   { id: 'light', label: 'Claro', icon: <Sun className="w-3.5 h-3.5" /> },
   { id: 'dark', label: 'Escuro', icon: <Moon className="w-3.5 h-3.5" /> },
-  { id: 'reading', label: 'Leitura', icon: <BookOpen className="w-3.5 h-3.5" /> },
+  { id: 'reading', label: 'Leitura', icon: <BookOpenText className="w-3.5 h-3.5" /> },
   { id: 'night', label: 'Noturno', icon: <Flame className="w-3.5 h-3.5" /> },
 ];
 
@@ -261,7 +265,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
       {/* Top Bar with Brand, Voltar ao Silenon & Top-Right Gear Theme Switcher */}
       <header className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl mx-auto flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5">
-          <MemorizLogo size={32} />
+          <SilenonLogo size={32} />
           <div>
             <h1 className="text-base sm:text-lg font-bold leading-none text-primary">
               Silenon
@@ -338,17 +342,17 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 </p>
               </div>
 
-              {/* 3 Main Action Buttons (1 column on mobile, 3 balanced square cards side-by-side on desktop) */}
+              {/* 3 Main Action Buttons (1 column on mobile, 3 balanced cards side-by-side on desktop with watermark icons) */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                 <button
                   type="button"
                   onClick={() => handleSelectAction('rating')}
-                  className="w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-row md:flex-col items-center md:items-start justify-start md:justify-between gap-3.5 md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <Star className="w-5 h-5" />
+                  <div className={WATERMARK_WRAPPER}>
+                    <Star className={WATERMARK_ICON} />
                   </div>
-                  <div className="flex-1 md:flex-initial min-w-0 space-y-1">
+                  <div className="relative z-10 min-w-0 space-y-1.5">
                     <div className="text-sm font-bold text-primary group-hover:text-accent transition-colors">
                       Avaliar
                     </div>
@@ -361,12 +365,12 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectAction('bug')}
-                  className="w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-row md:flex-col items-center md:items-start justify-start md:justify-between gap-3.5 md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <Bug className="w-5 h-5" />
+                  <div className={WATERMARK_WRAPPER}>
+                    <Bug className={WATERMARK_ICON} />
                   </div>
-                  <div className="flex-1 md:flex-initial min-w-0 space-y-1">
+                  <div className="relative z-10 min-w-0 space-y-1.5">
                     <div className="text-sm font-bold text-primary group-hover:text-accent transition-colors">
                       Reportar erro
                     </div>
@@ -379,12 +383,12 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectAction('contact')}
-                  className="w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-row md:flex-col items-center md:items-start justify-start md:justify-between gap-3.5 md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <MessageSquare className="w-5 h-5" />
+                  <div className={WATERMARK_WRAPPER}>
+                    <MessageSquare className={WATERMARK_ICON} />
                   </div>
-                  <div className="flex-1 md:flex-initial min-w-0 space-y-1">
+                  <div className="relative z-10 min-w-0 space-y-1.5">
                     <div className="text-sm font-bold text-primary group-hover:text-accent transition-colors">
                       Contatar o desenvolvedor
                     </div>
@@ -485,8 +489,8 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                         onChange={(e) => setSubject(e.target.value)}
                         placeholder={
                           activeAction === 'bug'
-                            ? 'Ex: Imagem na questão 42, importação de ZIP, etc.'
-                            : 'Ex: Sugestão de funcionalidade, dúvida, parceria...'
+                            ? 'Ex: Questão 42, imagem ou ZIP'
+                            : 'Ex: Sugestão, dúvida ou parceria'
                         }
                         className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
                       />
@@ -518,13 +522,13 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-secondary mb-1">
-                      Seu contato (e-mail ou rede social — opcional)
+                      E-mail ou WhatsApp (com DDD — opcional)
                     </label>
                     <input
                       type="text"
                       value={contactInfo}
                       onChange={(e) => setContactInfo(e.target.value)}
-                      placeholder="Ex: seu@email.com ou @seuusuario"
+                      placeholder="Ex: seu@email.com ou (11) 99999-9999"
                       className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
                     />
                   </div>

@@ -19,17 +19,17 @@ export interface LoadedDefaultZipBank extends ImportedZipBankResult {
 
 export const DEFAULT_ZIP_BANKS: DefaultZipBankSpec[] = [
   {
-    url: '/banks/ENEM_2023_Dia2_Caderno6_Cinza.zip',
+    url: 'https://cdn.jsdelivr.net/gh/HenCopper/silenon-acervo@main/bancos/oficiais/enem/2023/ENEM_2023_Dia2_Caderno6_Cinza.zip',
     filename: 'ENEM_2023_Dia2_Caderno6_Cinza.zip',
     isInitialActive: false,
   },
   {
-    url: '/banks/ENEM_2024_Dia2_Caderno7_Azul.zip',
+    url: 'https://cdn.jsdelivr.net/gh/HenCopper/silenon-acervo@main/bancos/oficiais/enem/2024/ENEM_2024_Dia2_Caderno7_Azul.zip',
     filename: 'ENEM_2024_Dia2_Caderno7_Azul.zip',
     isInitialActive: false,
   },
   {
-    url: '/banks/ENEM_2025_Dia2_Caderno8_Verde.zip',
+    url: 'https://cdn.jsdelivr.net/gh/HenCopper/silenon-acervo@main/bancos/oficiais/enem/2025/ENEM_2025_Dia2_Caderno8_Verde.zip',
     filename: 'ENEM_2025_Dia2_Caderno8_Verde.zip',
     isInitialActive: true,
   },
@@ -43,6 +43,8 @@ export function findMatchingDefaultDatabase(
   const targetStem = targetFilename.replace(/\.zip$/i, '');
   const yearMatch = spec.filename.match(/\b(20\d{2})\b/);
   const targetYear = yearMatch ? Number(yearMatch[1]) : null;
+  const isTargetDay1 = /(?:1\s*[º°o]?\s*dia|dia\s*1\b|[-_]d1[-_])/i.test(targetFilename);
+  const isTargetDay2 = /(?:2\s*[º°o]?\s*dia|dia\s*2\b|[-_]d2[-_])/i.test(targetFilename);
 
   return databases.find((db) => {
     if (!db) return false;
@@ -56,6 +58,15 @@ export function findMatchingDefaultDatabase(
     }
 
     if (db.is_default && targetYear !== null) {
+      const dbIsDay1 = /(?:1\s*[º°o]?\s*dia|dia\s*1\b|[-_]d1[-_])/i.test(
+        `${dbNameLower} ${db.filename || ''}`
+      );
+      const dbIsDay2 = /(?:2\s*[º°o]?\s*dia|dia\s*2\b|[-_]d2[-_])/i.test(
+        `${dbNameLower} ${db.filename || ''}`
+      );
+      if ((isTargetDay1 && dbIsDay2) || (isTargetDay2 && dbIsDay1)) {
+        return false;
+      }
       if (dbNameLower.includes('enem') && dbNameLower.includes(String(targetYear))) {
         return true;
       }

@@ -466,14 +466,14 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-canvas/85 backdrop-blur-xs animate-in fade-in duration-150"
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 theme-backdrop-vignette"
             onClick={closeModal}
             role="dialog"
             aria-modal="true"
             aria-label="Visualização original da imagem"
           >
             <div
-              className="theme-modal relative w-full max-w-4xl max-h-[92dvh] rounded-2xl border border-border bg-surface shadow-2xl p-3 sm:p-5 flex flex-col overflow-hidden"
+              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[92dvh] rounded-2xl border border-border bg-surface shadow-2xl p-3 sm:p-5 flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Discrete Top Toolbar */}

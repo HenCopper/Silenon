@@ -32,7 +32,7 @@ export const MODES: ModeItem[] = [
   { id: 'srs', label: 'Fixação', icon: Repeat },
   { id: 'error_notebook', label: 'Erros', icon: AlertTriangle },
   { id: 'simulado', label: 'Simulado', icon: Timer },
-  { id: 'metrics', label: 'Métricas', icon: BarChart3 },
+  { id: 'metrics', label: 'Evolução', icon: BarChart3 },
 ];
 
 export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({

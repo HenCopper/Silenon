@@ -393,14 +393,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         createPortal(
           <div
             data-strive-graph-modal="true"
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-canvas/85 backdrop-blur-xs animate-in fade-in duration-150"
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 theme-backdrop-vignette"
             onClick={() => setActiveGraphModal(null)}
             role="dialog"
             aria-modal="true"
             aria-label={activeGraphModal.title}
           >
             <div
-              className="theme-modal relative w-full max-w-4xl max-h-[90vh] max-h-[90dvh] rounded-2xl border border-border bg-surface shadow-2xl p-4 sm:p-6 flex flex-col items-center overflow-y-auto"
+              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[90vh] max-h-[90dvh] rounded-2xl border border-border bg-surface shadow-2xl p-4 sm:p-6 flex flex-col items-center overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="w-full flex items-center justify-between gap-3 mb-2">

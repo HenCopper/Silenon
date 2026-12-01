@@ -169,7 +169,9 @@ export class FastSearchEngine {
     this.subjects = Array.from(subjectSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
     this.examBoards = Array.from(boardSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
     this.years = Array.from(yearSet).sort((a, b) => b - a);
-    this.topics = Array.from(topicSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
+    this.topics = Array.from(topicSet).sort((a, b) =>
+      a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+    );
   }
 
   /**

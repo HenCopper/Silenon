@@ -16,16 +16,16 @@ export async function enforceLatestVersion(): Promise<boolean> {
     const currentStored = localStorage.getItem(BUILD_STORAGE_KEY);
 
     if (currentStored !== APP_BUILD_ID) {
-      console.log(`[VersionManager] Version mismatch detected (old: ${currentStored} -> new: ${APP_BUILD_ID}). Purging legacy caches...`);
-
-      // 1. Purge legacy Workbox/browser CacheStorage entries (preserving incoming PWA shared zip payload)
+      // 1. Purge legacy Workbox/browser CacheStorage entries (preserving incoming PWA shared zip payload and permanent Google Fonts cache)
       if ('caches' in window) {
         const cacheKeys = await window.caches.keys();
         await Promise.all(
           cacheKeys
-            .filter((key) => key !== 'silenon-shared-zip-v1')
+            .filter(
+              (key) =>
+                key !== 'silenon-shared-zip-v1' && key !== 'silenon-fonts-v1'
+            )
             .map(async (key) => {
-              console.log(`[VersionManager] Deleting cache: ${key}`);
               await window.caches.delete(key);
             })
         );

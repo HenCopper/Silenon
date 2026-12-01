@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { StudyMode } from '../types/question';
-import { runCarouselDiagnostic } from '../lib/carouselDiagnosticProbe';
 import { useHorizontalCarousel } from './useHorizontalCarousel';
 
 export const MODE_KEYS: StudyMode[] = ['practice', 'srs', 'error_notebook', 'simulado', 'metrics'];
@@ -148,22 +147,6 @@ export function useStudyCarousel({
     },
     [setIsModeTransitioning, setModeDragProgress]
   );
-
-  // Diagnostic tool integration in development mode
-  useEffect(() => {
-    if (!isDevEnvironment) return;
-    const timer = setTimeout(() => {
-      if (carouselContainerRef.current) {
-        runCarouselDiagnostic(
-          containerWidth,
-          carouselContainerRef.current,
-          slideRefs.current,
-          rightVeilRef.current
-        );
-      }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [containerWidth, currentMode, isDevEnvironment, carouselContainerRef]);
 
   // Sync mode with URL query parameter and persist active study mode
   useEffect(() => {

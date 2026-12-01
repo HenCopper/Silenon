@@ -198,7 +198,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     <AnimatePresence>
       {isOpen && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4 overflow-y-auto bg-canvas/80 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 overflow-y-auto theme-backdrop-vignette"
           onClick={onClose}
         >
           <motion.div
@@ -226,11 +226,11 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
               </h2>
 
               <p className="text-sm sm:text-base font-medium text-secondary theme-text-secondary leading-relaxed">
-                Use a Inteligência Artificial para lhe ajudar na reta final para a prova do Enem 2026.
+                Use a Inteligência Artificial para acelerar seus estudos, tirar dúvidas e revisar questões com profundidade.
               </p>
 
               <p className="text-xs text-muted theme-text-muted leading-relaxed">
-                É rápido, fácil e vantajoso, você só precisa ter mais de 18 anos e assistir a esse tutorial
+                É rápido, fácil e vantajoso, você só precisa ter mais de 18 anos e assistir aos tutoriais no fim desta tela
               </p>
             </div>
 

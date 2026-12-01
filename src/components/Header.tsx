@@ -7,7 +7,7 @@ import {
   Play
 } from 'lucide-react';
 import { StudyMode, UserStatistics, FilterState, ThemeMode, UserAccount } from '../types/question';
-import { MemorizLogo } from './MemorizLogo';
+import { SilenonLogo } from './SilenonLogo';
 import { DraggableModeSwitcher } from './DraggableModeSwitcher';
 import { DraggableThemeSwitcher } from './DraggableThemeSwitcher';
 import { GeminiIcon } from './icons/BrandIcons';
@@ -92,7 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
       case 'simulado':
         return 'Modo Simulado';
       case 'metrics':
-        return 'Métricas e Desempenho';
+        return 'Evolução';
       default:
         return 'Silenon';
     }
@@ -133,7 +133,7 @@ export const Header: React.FC<HeaderProps> = ({
               title="Sobre o Silenon e Instalação"
               aria-label="Abrir informações sobre o App"
             >
-              <MemorizLogo size={28} />
+              <SilenonLogo size={28} />
               <span className="text-base sm:text-lg font-bold tracking-tight text-primary theme-text-primary group-hover:text-accent transition-colors">
                 Silenon
               </span>

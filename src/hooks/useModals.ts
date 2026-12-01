@@ -67,8 +67,15 @@ export function useModals({
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Secret Developer Debug Suite shortcut: Alt + Shift + M (gated upstream to authorized email)
-      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
+      // Secret Developer Debug Suite shortcut: Alt + Shift + D or Alt + Shift + M (gated upstream to authorized email)
+      const shortcutKey = e.key.toLowerCase();
+      if (
+        e.altKey &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (shortcutKey === 'm' || shortcutKey === 'd')
+      ) {
         e.preventDefault();
         attemptAdminRef.current?.();
         return;
@@ -148,8 +155,8 @@ export function useModals({
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [
     currentMode, 
     filteredQuestionsLength, 

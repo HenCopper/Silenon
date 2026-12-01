@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" font-family="Plus Jakarta Sans, Inter, system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#07090e"/>
+      <stop offset="100%" stop-color="#0b101b"/>
+    </linearGradient>
+    <linearGradient id="boardGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#111726"/>
+      <stop offset="100%" stop-color="#0d121e"/>
+    </linearGradient>
+    <linearGradient id="ottoGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0.03"/>
+    </linearGradient>
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1120" height="620" fill="#04060a"/>
+
+  <!-- Subtle Title Above Device -->
+  <text x="64" y="40" fill="#94a3b8" font-size="13" font-weight="600" letter-spacing="0.04em">SILENON • MODO PAISAGEM (TELA CHEIA) — LOUSA AO VIVO DO OTTO</text>
+  <text x="1056" y="40" fill="#64748b" font-size="12" text-anchor="end">Proporção ideal: 42% Questão | 58% Lousa</text>
+
+  <!-- Landscape Phone Frame -->
+  <rect x="64" y="58" width="992" height="516" rx="34" fill="#161b26" stroke="#283244" stroke-width="2" filter="url(#softShadow)"/>
+  <!-- Camera / Sensor Pill on Left Bezel -->
+  <rect x="78" y="286" width="5" height="60" rx="2.5" fill="#273042"/>
+
+  <!-- App Screen Area (Fullscreen inside device) -->
+  <rect x="92" y="72" width="950" height="488" rx="22" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Minimalist Top Bar (44px) - Replaces full app header in landscape -->
+  <g>
+    <rect x="92" y="72" width="950" height="44" rx="22" fill="#0b0f18"/>
+    <rect x="92" y="96" width="950" height="20" fill="#0b0f18"/>
+    <line x1="92" y1="116" x2="1042" y2="116" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Mini Si Mark -->
+    <rect x="112" y="83" width="22" height="22" rx="6" fill="#080b12" stroke="#334155" stroke-width="1"/>
+    <path d="M123 89 H117 V94 L123 92 V90.5 L119 91.5 V90.8 H123 Z" fill="#ffffff"/>
+    <path d="M117 95.5 L123 93.8 V99 H117 V97.2 H121 V96.2 L117 97.5 Z" fill="#ffffff"/>
+    <rect x="125" y="93" width="2.2" height="6" fill="#ffffff"/>
+    <rect x="125" y="89" width="2.2" height="2.4" fill="#6366f1"/>
+
+    <text x="144" y="98" fill="#e2e8f0" font-size="12.5" font-weight="600">ENEM 2024 • Questão 14</text>
+    <rect x="304" y="85" width="72" height="18" rx="9" fill="#1e293b"/>
+    <text x="340" y="97.5" fill="#94a3b8" font-size="10.5" font-weight="500" text-anchor="middle">Física</text>
+
+    <!-- Right Minimal Controls -->
+    <rect x="860" y="82" width="102" height="24" rx="8" fill="#141b29" stroke="#263145" stroke-width="1"/>
+    <text x="911" y="97.5" fill="#94a3b8" font-size="11" font-weight="500" text-anchor="middle">Limpar lousa</text>
+
+    <rect x="970" y="82" width="52" height="24" rx="8" fill="#141b29" stroke="#263145" stroke-width="1"/>
+    <text x="996" y="97.5" fill="#cbd5e1" font-size="11" font-weight="600" text-anchor="middle">Sair</text>
+  </g>
+
+  <!-- LEFT COLUMN (42%): Fixed Scrollable Question -->
+  <g>
+    <rect x="108" y="130" width="384" height="416" rx="14" fill="#0d121c" stroke="#1e293b" stroke-width="1"/>
+    <text x="126" y="154" fill="#64748b" font-size="10.5" font-weight="700" letter-spacing="0.06em">ENUNCIADO</text>
+
+    <!-- Clean Simulated Question Text Lines -->
+    <text x="126" y="178" fill="#e2e8f0" font-size="12.5" font-weight="400">Um bloco de massa 2 kg desliza sem atrito</text>
+    <text x="126" y="197" fill="#e2e8f0" font-size="12.5" font-weight="400">a partir do repouso por uma rampa de altura</text>
+    <text x="126" y="216" fill="#e2e8f0" font-size="12.5" font-weight="400">h = 5 m. Considerando g = 10 m/s², qual a</text>
+    <text x="126" y="235" fill="#e2e8f0" font-size="12.5" font-weight="400">velocidade ao atingir a base?</text>
+
+    <!-- Options A - D (compact, B crossed out by Otto) -->
+    <!-- A -->
+    <rect x="126" y="260" width="348" height="42" rx="10" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+    <circle cx="148" cy="281" r="11" fill="#1e293b"/>
+    <text x="148" y="285" fill="#cbd5e1" font-size="11.5" font-weight="700" text-anchor="middle">A</text>
+    <text x="170" y="285" fill="#cbd5e1" font-size="12">5 m/s</text>
+
+    <!-- B (Strikethrough synced by Otto) -->
+    <rect x="126" y="310" width="348" height="42" rx="10" fill="#0f141e" stroke="#334155" stroke-width="1" stroke-dasharray="3 3" opacity="0.55"/>
+    <circle cx="148" cy="331" r="11" fill="#1e293b"/>
+    <text x="148" y="335" fill="#64748b" font-size="11.5" font-weight="700" text-anchor="middle">B</text>
+    <text x="170" y="335" fill="#64748b" font-size="12">8 m/s</text>
+    <line x1="168" y1="331" x2="215" y2="331" stroke="#ef4444" stroke-width="1.8"/>
+    <text x="458" y="335" fill="#f87171" font-size="10" text-anchor="end">eliminada</text>
+
+    <!-- C -->
+    <rect x="126" y="360" width="348" height="42" rx="10" fill="#131c31" stroke="#6366f1" stroke-width="1.4"/>
+    <circle cx="148" cy="381" r="11" fill="#6366f1"/>
+    <text x="148" y="385" fill="#ffffff" font-size="11.5" font-weight="700" text-anchor="middle">C</text>
+    <text x="170" y="385" fill="#f8fafc" font-size="12" font-weight="600">10 m/s</text>
+
+    <!-- D -->
+    <rect x="126" y="410" width="348" height="42" rx="10" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+    <circle cx="148" cy="431" r="11" fill="#1e293b"/>
+    <text x="148" y="435" fill="#cbd5e1" font-size="11.5" font-weight="700" text-anchor="middle">D</text>
+    <text x="170" y="435" fill="#cbd5e1" font-size="12">20 m/s</text>
+
+    <!-- E -->
+    <rect x="126" y="460" width="348" height="42" rx="10" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+    <circle cx="148" cy="481" r="11" fill="#1e293b"/>
+    <text x="148" y="485" fill="#cbd5e1" font-size="11.5" font-weight="700" text-anchor="middle">E</text>
+    <text x="170" y="485" fill="#cbd5e1" font-size="12">100 m/s</text>
+
+    <text x="300" y="530" fill="#475569" font-size="10.5" text-anchor="middle">Questão fixa e rolável à esquerda</text>
+  </g>
+
+  <!-- RIGHT COLUMN (58%): OTTO'S LIVE WHITEBOARD -->
+  <g>
+    <rect x="506" y="130" width="522" height="416" rx="16" fill="url(#boardGrad)" stroke="#243047" stroke-width="1.2"/>
+
+    <!-- Subtle Dot Grid Texture inside the Board -->
+    <g fill="#334155" opacity="0.28">
+      <circle cx="536" cy="160" r="1"/><circle cx="566" cy="160" r="1"/><circle cx="596" cy="160" r="1"/><circle cx="626" cy="160" r="1"/><circle cx="656" cy="160" r="1"/><circle cx="686" cy="160" r="1"/><circle cx="716" cy="160" r="1"/><circle cx="746" cy="160" r="1"/><circle cx="776" cy="160" r="1"/><circle cx="806" cy="160" r="1"/><circle cx="836" cy="160" r="1"/><circle cx="866" cy="160" r="1"/><circle cx="896" cy="160" r="1"/><circle cx="926" cy="160" r="1"/><circle cx="956" cy="160" r="1"/><circle cx="986" cy="160" r="1"/>
+      <circle cx="536" cy="190" r="1"/><circle cx="566" cy="190" r="1"/><circle cx="596" cy="190" r="1"/><circle cx="626" cy="190" r="1"/><circle cx="656" cy="190" r="1"/><circle cx="686" cy="190" r="1"/><circle cx="716" cy="190" r="1"/><circle cx="746" cy="190" r="1"/><circle cx="776" cy="190" r="1"/><circle cx="806" cy="190" r="1"/><circle cx="836" cy="190" r="1"/><circle cx="866" cy="190" r="1"/><circle cx="896" cy="190" r="1"/><circle cx="926" cy="190" r="1"/><circle cx="956" cy="190" r="1"/><circle cx="986" cy="190" r="1"/>
+      <circle cx="536" cy="220" r="1"/><circle cx="566" cy="220" r="1"/><circle cx="596" cy="220" r="1"/><circle cx="626" cy="220" r="1"/><circle cx="656" cy="220" r="1"/><circle cx="686" cy="220" r="1"/><circle cx="716" cy="220" r="1"/><circle cx="746" cy="220" r="1"/><circle cx="776" cy="220" r="1"/><circle cx="806" cy="220" r="1"/><circle cx="836" cy="220" r="1"/><circle cx="866" cy="220" r="1"/><circle cx="896" cy="220" r="1"/><circle cx="926" cy="220" r="1"/><circle cx="956" cy="220" r="1"/><circle cx="986" cy="220" r="1"/>
+      <circle cx="536" cy="250" r="1"/><circle cx="566" cy="250" r="1"/><circle cx="596" cy="250" r="1"/><circle cx="626" cy="250" r="1"/><circle cx="656" cy="250" r="1"/><circle cx="686" cy="250" r="1"/><circle cx="716" cy="250" r="1"/><circle cx="746" cy="250" r="1"/><circle cx="776" cy="250" r="1"/><circle cx="806" cy="250" r="1"/><circle cx="836" cy="250" r="1"/><circle cx="866" cy="250" r="1"/><circle cx="896" cy="250" r="1"/><circle cx="926" cy="250" r="1"/><circle cx="956" cy="250" r="1"/><circle cx="986" cy="250" r="1"/>
+      <circle cx="536" cy="280" r="1"/><circle cx="566" cy="280" r="1"/><circle cx="596" cy="280" r="1"/><circle cx="626" cy="280" r="1"/><circle cx="656" cy="280" r="1"/><circle cx="686" cy="280" r="1"/><circle cx="716" cy="280" r="1"/><circle cx="746" cy="280" r="1"/><circle cx="776" cy="280" r="1"/><circle cx="806" cy="280" r="1"/><circle cx="836" cy="280" r="1"/><circle cx="866" cy="280" r="1"/><circle cx="896" cy="280" r="1"/><circle cx="926" cy="280" r="1"/><circle cx="956" cy="280" r="1"/><circle cx="986" cy="280" r="1"/>
+      <circle cx="536" cy="310" r="1"/><circle cx="566" cy="310" r="1"/><circle cx="596" cy="310" r="1"/><circle cx="626" cy="310" r="1"/><circle cx="656" cy="310" r="1"/><circle cx="686" cy="310" r="1"/><circle cx="716" cy="310" r="1"/><circle cx="746" cy="310" r="1"/><circle cx="776" cy="310" r="1"/><circle cx="806" cy="310" r="1"/><circle cx="836" cy="310" r="1"/><circle cx="866" cy="310" r="1"/><circle cx="896" cy="310" r="1"/><circle cx="926" cy="310" r="1"/><circle cx="956" cy="310" r="1"/><circle cx="986" cy="310" r="1"/>
+      <circle cx="536" cy="340" r="1"/><circle cx="566" cy="340" r="1"/><circle cx="596" cy="340" r="1"/><circle cx="626" cy="340" r="1"/><circle cx="656" cy="340" r="1"/><circle cx="686" cy="340" r="1"/><circle cx="716" cy="340" r="1"/><circle cx="746" cy="340" r="1"/><circle cx="776" cy="340" r="1"/><circle cx="806" cy="340" r="1"/><circle cx="836" cy="340" r="1"/><circle cx="866" cy="340" r="1"/><circle cx="896" cy="340" r="1"/><circle cx="926" cy="340" r="1"/><circle cx="956" cy="340" r="1"/><circle cx="986" cy="340" r="1"/>
+      <circle cx="536" cy="370" r="1"/><circle cx="566" cy="370" r="1"/><circle cx="596" cy="370" r="1"/><circle cx="626" cy="370" r="1"/><circle cx="656" cy="370" r="1"/><circle cx="686" cy="370" r="1"/><circle cx="716" cy="370" r="1"/><circle cx="746" cy="370" r="1"/><circle cx="776" cy="370" r="1"/><circle cx="806" cy="370" r="1"/><circle cx="836" cy="370" r="1"/><circle cx="866" cy="370" r="1"/><circle cx="896" cy="370" r="1"/><circle cx="926" cy="370" r="1"/><circle cx="956" cy="370" r="1"/><circle cx="986" cy="370" r="1"/>
+      <circle cx="536" cy="400" r="1"/><circle cx="566" cy="400" r="1"/><circle cx="596" cy="400" r="1"/><circle cx="626" cy="400" r="1"/><circle cx="656" cy="400" r="1"/><circle cx="686" cy="400" r="1"/><circle cx="716" cy="400" r="1"/><circle cx="746" cy="400" r="1"/><circle cx="776" cy="400" r="1"/><circle cx="806" cy="400" r="1"/><circle cx="836" cy="400" r="1"/><circle cx="866" cy="400" r="1"/><circle cx="896" cy="400" r="1"/><circle cx="926" cy="400" r="1"/><circle cx="956" cy="400" r="1"/><circle cx="986" cy="400" r="1"/>
+    </g>
+
+    <!-- Board Header Tag -->
+    <text x="530" y="158" fill="#6366f1" font-size="10.5" font-weight="700" letter-spacing="0.06em">LOUSA AO VIVO</text>
+    <text x="1004" y="158" fill="#64748b" font-size="10.5" text-anchor="end">Sincronizada com a fala</text>
+
+    <!-- Step 1 Card on Board -->
+    <rect x="530" y="176" width="474" height="62" rx="12" fill="#151d2e" stroke="#24314a" stroke-width="1"/>
+    <text x="546" y="198" fill="#94a3b8" font-size="11" font-weight="600">1. Conservação de energia (sem atrito)</text>
+    <text x="546" y="222" fill="#f8fafc" font-size="16" font-weight="700" font-family="Georgia, serif">m · g · h  =  ½ · m · v²</text>
+
+    <!-- Step 2 Card on Board + Minimalist Diagram -->
+    <rect x="530" y="252" width="286" height="104" rx="12" fill="#151d2e" stroke="#24314a" stroke-width="1"/>
+    <text x="546" y="274" fill="#94a3b8" font-size="11" font-weight="600">2. A massa cancela dos dois lados</text>
+    <text x="546" y="302" fill="#a5b4fc" font-size="17" font-weight="700" font-family="Georgia, serif">v = √(2 · g · h)</text>
+    <text x="546" y="330" fill="#cbd5e1" font-size="12.5">v = √(2 · 10 · 5) = <tspan fill="#34d399" font-weight="700">10 m/s</tspan></text>
+
+    <!-- Minimalist Ramp Diagram on Board -->
+    <rect x="828" y="252" width="176" height="104" rx="12" fill="#151d2e" stroke="#24314a" stroke-width="1"/>
+    <line x1="848" y1="334" x2="984" y2="334" stroke="#475569" stroke-width="1.5"/>
+    <line x1="848" y1="274" x2="848" y2="334" stroke="#475569" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <line x1="848" y1="274" x2="964" y2="334" stroke="#6366f1" stroke-width="2.2" stroke-linecap="round"/>
+    <rect x="854" y="264" width="14" height="14" rx="3" transform="rotate(27 861 271)" fill="#f8fafc"/>
+    <text x="838" y="308" fill="#94a3b8" font-size="10">h=5m</text>
+    <text x="944" y="324" fill="#34d399" font-size="10" font-weight="700">v?</text>
+
+    <!-- Step 3 Active Prompt Line -->
+    <rect x="530" y="368" width="474" height="40" rx="10" fill="#192238" stroke="#6366f1" stroke-width="1" stroke-opacity="0.6"/>
+    <circle cx="548" cy="388" r="4" fill="#6366f1"/>
+    <text x="562" y="392" fill="#e2e8f0" font-size="12">Qual alternativa bate com 10 m/s? (B já foi descartada)</text>
+
+    <!-- BOTTOM DOCK INSIDE BOARD: OTTO CHARACTER + VOICE CONTROLS -->
+    <rect x="524" y="468" width="486" height="62" rx="16" fill="#0b0f18" stroke="#28354f" stroke-width="1.2"/>
+
+    <!-- OTTO CHARACTER (Minimalist geometric squircle + visor eyes + accent pulse, neither alien nor human) -->
+    <g transform="translate(540, 477)">
+      <circle cx="22" cy="22" r="24" fill="url(#ottoGlow)"/>
+      <!-- Outer body (Silênon-inspired squircle) -->
+      <rect x="2" y="2" width="40" height="40" rx="13" fill="#131926" stroke="#6366f1" stroke-width="1.6"/>
+      <!-- Visor screen -->
+      <rect x="8" y="10" width="28" height="19" rx="7" fill="#070a10"/>
+      <!-- Two calm expressive geometric eyes -->
+      <rect x="14" y="15" width="4.5" height="9" rx="2.25" fill="#f8fafc"/>
+      <rect x="25.5" y="15" width="4.5" height="9" rx="2.25" fill="#f8fafc"/>
+      <!-- Subtle Silenon-dot accent bar (pulses when speaking) -->
+      <rect x="18" y="33.5" width="8" height="3" rx="1.5" fill="#6366f1"/>
+    </g>
+
+    <!-- Otto Name + Live State + Minimalist Sound Wave -->
+    <text x="596" y="494" fill="#f8fafc" font-size="13" font-weight="700">Otto</text>
+    <text x="631" y="494" fill="#818cf8" font-size="11" font-weight="600">• explicando passo 2</text>
+    <!-- 4 minimalist audio bars -->
+    <rect x="596" y="505" width="3" height="10" rx="1.5" fill="#6366f1"/>
+    <rect x="602" y="502" width="3" height="16" rx="1.5" fill="#818cf8"/>
+    <rect x="608" y="506" width="3" height="8" rx="1.5" fill="#6366f1"/>
+    <rect x="614" y="504" width="3" height="12" rx="1.5" fill="#818cf8"/>
+    <text x="626" y="513" fill="#94a3b8" font-size="11">"Repara que a massa corta..."</text>
+
+    <!-- Right Dock Buttons (Mic / Type) -->
+    <rect x="888" y="481" width="54" height="36" rx="10" fill="#161f30" stroke="#28354f" stroke-width="1"/>
+    <text x="915" y="503" fill="#cbd5e1" font-size="11" font-weight="600" text-anchor="middle">Texto</text>
+
+    <rect x="948" y="481" width="50" height="36" rx="10" fill="#6366f1"/>
+    <!-- Mic icon simple -->
+    <rect x="970" y="490" width="6" height="10" rx="3" fill="#ffffff"/>
+    <path d="M966 497 A7 7 0 0 0 980 497" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="973" y1="504" x2="973" y2="508" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+</svg>

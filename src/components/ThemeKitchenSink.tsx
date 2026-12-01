@@ -2,11 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { 
   Palette, 
   ArrowLeft, 
+  ArrowRight,
   Sun, 
   Moon, 
   BookOpen, 
   Eye, 
-  Sparkles, 
   RotateCcw, 
   CheckCircle2, 
   XCircle, 
@@ -452,7 +452,7 @@ export const ThemeKitchenSink: React.FC<ThemeKitchenSinkProps> = ({
             </span>
             <div className="flex flex-wrap items-center gap-2.5">
               <PrimaryButton size="md">
-                <Sparkles className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5" />
                 <span>Ação Primária (MD)</span>
               </PrimaryButton>
               <PrimaryButton size="sm">

@@ -4,7 +4,7 @@ import { requestGeminiLiveEphemeralToken } from './geminiLiveTranscribe';
 export const GEMINI_LIVE_AUDIO_MODEL = 'models/gemini-3.8-live';
 
 const LIVE_WS_CONSTRAINED_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const LIVE_WS_DIRECT_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 

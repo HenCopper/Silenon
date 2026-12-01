@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Sun, Moon, BookOpen, Eye } from 'lucide-react';
+import { Sun, Moon, BookOpenText, Eye } from 'lucide-react';
 import { ThemeMode } from '../types/question';
 import { applyInterpolatedTheme, clearInterpolatedTheme } from '../lib/themeInterpolator';
 import { DraggablePillSwitcher, PillSwitcherItem } from './DraggablePillSwitcher';
@@ -17,10 +17,10 @@ interface ThemeItem {
 }
 
 export const THEMES: ThemeItem[] = [
-  { id: 'light', label: 'LightTheme', icon: Sun },
-  { id: 'dark', label: 'DarkTheme', icon: Moon },
-  { id: 'reading', label: 'ReadingTheme', icon: BookOpen },
-  { id: 'night', label: 'NightTheme', icon: Eye },
+  { id: 'light', label: 'Claro', icon: Sun },
+  { id: 'dark', label: 'Escuro', icon: Moon },
+  { id: 'reading', label: 'Leitura', icon: BookOpenText },
+  { id: 'night', label: 'Noturno', icon: Eye },
 ];
 
 export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({

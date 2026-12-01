@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ExternalLink, Copy, Check, Compass } from 'lucide-react';
-import { MemorizLogo } from './MemorizLogo';
+import { SilenonLogo } from './SilenonLogo';
 
 const SESSION_DISMISS_KEY = 'silenon_inapp_guard_dismissed_v1';
 
@@ -89,13 +89,11 @@ export const InAppBrowserGuard: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="inapp-browser-guard-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/95 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 theme-backdrop-vignette overflow-y-auto"
     >
-      <div className="w-full max-w-md rounded-2xl bg-surface border border-border p-6 sm:p-7 shadow-2xl text-center space-y-5 my-auto">
+      <div className="theme-modal-enter w-full max-w-md rounded-2xl bg-surface border border-border p-6 sm:p-7 shadow-2xl text-center space-y-5 my-auto">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-16 h-16 rounded-2xl bg-accent-subtle border border-accent-subtle-border flex items-center justify-center text-accent shadow-xs">
-            <MemorizLogo className="w-10 h-10" />
-          </div>
+          <SilenonLogo size={56} />
 
           <div className="space-y-1.5">
             <h2

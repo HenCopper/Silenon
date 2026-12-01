@@ -4,15 +4,18 @@ interface ErrorAnimationsProps {
   isPageSettled?: boolean;
 }
 
-/**
- * PendantLightFixture
- * Renders the 3-lamp hanging chandelier SVG at the top of the screen.
- * Generates an architectural point-by-point vector assembly animation:
- * 1. Ceiling anchor points lock in at the top ceiling boundary.
- * 2. Vector paths and intermediate nodes descend sequentially from top to bottom.
- * 3. Filaments ignite sequentially inside each lamp hood with zero coordinate displacement.
- * 4. Solidifies smoothly into the 25% opacity watermark.
- */
+type SvgTraceStyle = React.CSSProperties & {
+  '--path-len': string;
+  '--dur': string;
+  '--del': string;
+};
+
+const svgTraceStyle = (len: string, dur: string, del: string): SvgTraceStyle => ({
+  '--path-len': len,
+  '--dur': dur,
+  '--del': del,
+});
+
 /**
  * PendantLightFixture
  * Renders the 3-lamp hanging chandelier SVG (#Capa_1 geometric structure) at the top of the screen.
@@ -102,11 +105,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="13.56"
             x2="630.51"
             y2="13.56"
-            style={{
-              ['--path-len' as any]: '461.02',
-              ['--dur' as any]: '0.461s',
-              ['--del' as any]: '0s',
-            }}
+            style={svgTraceStyle('461.02', '0.461s', '0s')}
           />
 
           {/* Nível 1: Descida dos suportes da base (Y = 13.56 -> 67.8) | L = 54.24 | Dur = 0.054s | Delay = 0.461s */}
@@ -117,11 +116,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="13.56"
             x2="223.73"
             y2="67.8"
-            style={{
-              ['--path-len' as any]: '54.24',
-              ['--dur' as any]: '0.054s',
-              ['--del' as any]: '0.461s',
-            }}
+            style={svgTraceStyle('54.24', '0.054s', '0.461s')}
           />
           <line
             id="Linah-Direita-da-Base"
@@ -130,11 +125,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="13.56"
             x2="576.27"
             y2="67.8"
-            style={{
-              ['--path-len' as any]: '54.24',
-              ['--dur' as any]: '0.054s',
-              ['--del' as any]: '0.461s',
-            }}
+            style={svgTraceStyle('54.24', '0.054s', '0.461s')}
           />
 
           {/* Nível 2: Linha Principal da Base (Y = 67.8) | L = 352.54 | Dur = 0.353s | Delay = 0.515s */}
@@ -145,11 +136,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="67.8"
             x2="576.27"
             y2="67.8"
-            style={{
-              ['--path-len' as any]: '352.54',
-              ['--dur' as any]: '0.353s',
-              ['--del' as any]: '0.515s',
-            }}
+            style={svgTraceStyle('352.54', '0.353s', '0.515s')}
           />
 
           {/* =========================================================================
@@ -162,11 +149,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="67.8"
             x2="264.41"
             y2="298.31"
-            style={{
-              ['--path-len' as any]: '230.51',
-              ['--dur' as any]: '0.231s',
-              ['--del' as any]: '0.868s',
-            }}
+            style={svgTraceStyle('230.51', '0.231s', '0.868s')}
           />
           <line
             id="Corrente-Direita"
@@ -175,11 +158,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="67.8"
             x2="535.59"
             y2="433.9"
-            style={{
-              ['--path-len' as any]: '366.10',
-              ['--dur' as any]: '0.366s',
-              ['--del' as any]: '0.868s',
-            }}
+            style={svgTraceStyle('366.10', '0.366s', '0.868s')}
           />
           <line
             id="Corrente-do-Meio"
@@ -188,11 +167,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
             y1="67.8"
             x2="400"
             y2="569.49"
-            style={{
-              ['--path-len' as any]: '501.69',
-              ['--dur' as any]: '0.502s',
-              ['--del' as any]: '0.868s',
-            }}
+            style={svgTraceStyle('501.69', '0.502s', '0.868s')}
           />
 
           {/* =========================================================================
@@ -211,11 +186,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="298.31"
               x2="291.53"
               y2="298.31"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.099s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.099s')}
             />
             <line
               id="Bocal-Esquerdo-LadoE"
@@ -224,11 +195,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="298.31"
               x2="237.29"
               y2="385.38"
-              style={{
-                ['--path-len' as any]: '87.07',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.153s',
-              }}
+              style={svgTraceStyle('87.07', '0.087s', '1.153s')}
             />
             <line
               id="Bocal-Esquerdo-LadoD"
@@ -237,11 +204,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="298.31"
               x2="291.53"
               y2="385.38"
-              style={{
-                ['--path-len' as any]: '87.07',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.153s',
-              }}
+              style={svgTraceStyle('87.07', '0.087s', '1.153s')}
             />
             <line
               id="Bocal-Esquerdo-Trava"
@@ -250,22 +213,14 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="352.54"
               x2="291.53"
               y2="352.54"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.240s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.240s')}
             />
             {/* Bulbo contínuo sem quebras */}
             <path
               id="Bulbo-Esquerdo"
               className={`fixture-vector ${isPageSettled ? 'fixture-drawing' : 'fixture-static'}`}
               d="M237.35,385.28c-23.98,10.45-40.74,34.36-40.74,62.18,0,37.44,30.35,67.8,67.8,67.8s67.8-30.35,67.8-67.8c0-27.82-16.76-51.73-40.74-62.18"
-              style={{
-                ['--path-len' as any]: '295.34',
-                ['--dur' as any]: '0.295s',
-                ['--del' as any]: '1.294s',
-              }}
+              style={svgTraceStyle('295.34', '0.295s', '1.294s')}
             />
             {/* Filamento */}
             <g
@@ -308,11 +263,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="433.9"
               x2="562.71"
               y2="433.9"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.234s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.234s')}
             />
             <line
               id="Bocal-Direito-LadoE"
@@ -321,11 +272,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="433.9"
               x2="508.47"
               y2="520.98"
-              style={{
-                ['--path-len' as any]: '87.08',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.288s',
-              }}
+              style={svgTraceStyle('87.08', '0.087s', '1.288s')}
             />
             <line
               id="Bocal-Direito-LadoD"
@@ -334,11 +281,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="433.9"
               x2="562.71"
               y2="520.98"
-              style={{
-                ['--path-len' as any]: '87.08',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.288s',
-              }}
+              style={svgTraceStyle('87.08', '0.087s', '1.288s')}
             />
             <line
               id="Bocal-Direito-Trava"
@@ -347,22 +290,14 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="488.14"
               x2="562.71"
               y2="488.14"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.375s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.375s')}
             />
             {/* Bulbo contínuo sem quebras */}
             <path
               id="Bulbo-Direito"
               className={`fixture-vector ${isPageSettled ? 'fixture-drawing' : 'fixture-static'}`}
               d="M508.54,520.87c-23.98,10.45-40.74,34.36-40.74,62.18,0,37.44,30.35,67.8,67.8,67.8s67.8-30.35,67.8-67.8c0-27.82-16.76-51.73-40.74-62.18"
-              style={{
-                ['--path-len' as any]: '295.34',
-                ['--dur' as any]: '0.295s',
-                ['--del' as any]: '1.429s',
-              }}
+              style={svgTraceStyle('295.34', '0.295s', '1.429s')}
             />
             {/* Filamento */}
             <g
@@ -405,11 +340,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="569.49"
               x2="427.12"
               y2="569.49"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.370s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.370s')}
             />
             <line
               id="Bocal-Central-LadoE"
@@ -418,11 +349,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="569.49"
               x2="372.88"
               y2="656.57"
-              style={{
-                ['--path-len' as any]: '87.08',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.424s',
-              }}
+              style={svgTraceStyle('87.08', '0.087s', '1.424s')}
             />
             <line
               id="Bocal-Central-LadoD"
@@ -431,11 +358,7 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="569.49"
               x2="427.12"
               y2="656.57"
-              style={{
-                ['--path-len' as any]: '87.08',
-                ['--dur' as any]: '0.087s',
-                ['--del' as any]: '1.424s',
-              }}
+              style={svgTraceStyle('87.08', '0.087s', '1.424s')}
             />
             <line
               id="Bocal-Central-Trava"
@@ -444,22 +367,14 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
               y1="623.73"
               x2="427.12"
               y2="623.73"
-              style={{
-                ['--path-len' as any]: '54.24',
-                ['--dur' as any]: '0.054s',
-                ['--del' as any]: '1.511s',
-              }}
+              style={svgTraceStyle('54.24', '0.054s', '1.511s')}
             />
             {/* Bulbo contínuo sem quebras */}
             <path
               id="Bulbo-Central"
               className={`fixture-vector ${isPageSettled ? 'fixture-drawing' : 'fixture-static'}`}
               d="M372.94,656.46c-23.98,10.45-40.74,34.36-40.74,62.18,0,37.44,30.35,67.8,67.8,67.8s67.8-30.35,67.8-67.8c0-27.82-16.76-51.73-40.74-62.18"
-              style={{
-                ['--path-len' as any]: '295.34',
-                ['--dur' as any]: '0.295s',
-                ['--del' as any]: '1.565s',
-              }}
+              style={svgTraceStyle('295.34', '0.295s', '1.565s')}
             />
             {/* Filamento */}
             <g

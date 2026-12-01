@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Question, SRSItem, UserAnswerRecord } from '../types/question';
 import { 
   Flame, 
-  Award, 
+  CalendarCheck2, 
   CheckCircle2, 
   XCircle, 
   ArrowRight,
@@ -242,7 +242,7 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
     return (
       <div className="max-w-xl mx-auto py-12 px-4 text-center space-y-5 animate-in fade-in duration-200">
         <div className="w-14 h-14 mx-auto rounded-xl bg-success-bg text-success flex items-center justify-center border border-success-border">
-          <Award className="w-7 h-7" />
+          <CalendarCheck2 className="w-7 h-7" />
         </div>
 
         <div className="space-y-1">

@@ -2,7 +2,7 @@ import type JSZip from 'jszip';
 import { Question, QuestionMedia, QuestionOption, AssociatedContext } from '../types/question';
 import { buildIdbMediaUrl, normalizeMediaPath, saveMediaBlobsBatch } from './mediaBlobStorage';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
-import { recordAppHealthIssue } from './debugMonitor';
+import { beginDebugOperation, endDebugOperation, recordAppHealthIssue } from './debugMonitor';
 
 const yieldToMainThread = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -164,6 +164,139 @@ function parseMediaArray(
   return result;
 }
 
+export function resolveQuestionLanguageOption(
+  raw: any,
+  subjectFallback?: string,
+  refCodeFallback?: string,
+  folderPath?: string
+): 'Inglês' | 'Espanhol' | null {
+  const explicit =
+    raw?.metadata?.language_option ??
+    raw?.language_option ??
+    raw?.opcao_lingua ??
+    raw?.lingua_estrangeira;
+
+  if (typeof explicit === 'string') {
+    const norm = explicit.trim().toLowerCase();
+    if (norm === 'inglês' || norm === 'ingles' || norm === 'en' || norm === 'ing') {
+      return 'Inglês';
+    }
+    if (norm === 'espanhol' || norm === 'es' || norm === 'esp') {
+      return 'Espanhol';
+    }
+  }
+
+  const subjectCandidate = String(
+    subjectFallback ??
+      raw?.metadata?.subject ??
+      raw?.subject ??
+      raw?.materia ??
+      raw?.disciplina ??
+      ''
+  ).trim();
+  const subjectLower = subjectCandidate.toLowerCase();
+  if (subjectCandidate === 'Inglês' || subjectLower === 'inglês' || subjectLower === 'ingles') {
+    return 'Inglês';
+  }
+  if (subjectCandidate === 'Espanhol' || subjectLower === 'espanhol') {
+    return 'Espanhol';
+  }
+
+  const refCandidate = String(
+    refCodeFallback ??
+      raw?.metadata?.reference_code ??
+      raw?.reference_code ??
+      raw?.codigo_referencia ??
+      raw?.codigo ??
+      raw?.code ??
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  if (/(?:^|[-_])(ING|INGLES|EN)(?:$|[-_])/.test(refCandidate)) {
+    return 'Inglês';
+  }
+  if (/(?:^|[-_])(ESP|ESPANHOL|ES)(?:$|[-_])/.test(refCandidate)) {
+    return 'Espanhol';
+  }
+
+  if (folderPath) {
+    const folderLower = folderPath.toLowerCase();
+    if (/(?:^|[/\-_])(ing|ingles|inglês|en)(?:$|[/\-_])/.test(folderLower)) {
+      return 'Inglês';
+    }
+    if (/(?:^|[/\-_])(esp|espanhol|es)(?:$|[/\-_])/.test(folderLower)) {
+      return 'Espanhol';
+    }
+  }
+
+  return null;
+}
+
+function deriveInternalIdFromReferenceCode(
+  referenceCode: string,
+  baseSequenceId: number,
+  usedIds: Set<number>
+): number {
+  let hash = 2166136261;
+  const seed = `${referenceCode.trim()}::${baseSequenceId}`;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let candidate = (Math.abs(hash) % 900000) + 100000;
+  while (usedIds.has(candidate)) {
+    candidate++;
+  }
+  return candidate;
+}
+
+function ensureUniqueQuestionIdsByReferenceCode(questions: Question[]): Question[] {
+  const usedSequenceIds = new Set<number>();
+  const usedReferenceCodes = new Set<string>();
+
+  return questions.map((q, idx) => {
+    const langOpt = resolveQuestionLanguageOption(
+      q,
+      q.metadata?.subject,
+      q.metadata?.reference_code
+    );
+    const baseSeq =
+      typeof q.sequence_id === 'number' && Number.isFinite(q.sequence_id) && q.sequence_id > 0
+        ? q.sequence_id
+        : idx + 1;
+
+    let refCode = String(q.metadata?.reference_code || `Q-${String(baseSeq).padStart(2, '0')}`).trim();
+    if (langOpt) {
+      const langSuffix = langOpt === 'Inglês' ? 'ING' : 'ESP';
+      const hasLangToken = /(?:^|[-_])(ING|INGLES|EN|ESP|ESPANHOL|ES)(?:$|[-_])/i.test(refCode);
+      if (!hasLangToken && usedReferenceCodes.has(refCode)) {
+        refCode = `${refCode}-${langSuffix}`;
+      }
+    }
+    if (usedReferenceCodes.has(refCode)) {
+      refCode = `${refCode}-${langOpt === 'Espanhol' ? 'ESP' : langOpt === 'Inglês' ? 'ING' : idx + 1}`;
+    }
+    usedReferenceCodes.add(refCode);
+
+    let internalId = baseSeq;
+    if (usedSequenceIds.has(internalId)) {
+      internalId = deriveInternalIdFromReferenceCode(refCode, baseSeq, usedSequenceIds);
+    }
+    usedSequenceIds.add(internalId);
+
+    return {
+      ...q,
+      sequence_id: internalId,
+      metadata: {
+        ...q.metadata,
+        reference_code: refCode,
+        ...(langOpt ? { language_option: langOpt } : q.metadata?.language_option !== undefined ? { language_option: q.metadata.language_option } : {}),
+      },
+    };
+  });
+}
+
 function mapPortugueseQuestaoJsonToQuestion(
   raw: any,
   seqIndex: number,
@@ -174,13 +307,30 @@ function mapPortugueseQuestaoJsonToQuestion(
 ): Question {
   const num = Number(raw.numero ?? raw.sequence_id ?? raw.id ?? seqIndex);
   const sequence_id = Number.isFinite(num) && num > 0 ? num : seqIndex;
-  const reference_code = String(
-    raw.codigo || raw.code || raw.metadata?.reference_code || `Q-${String(sequence_id).padStart(3, '0')}`
-  ).trim();
-
   const subject = String(
     raw.materia || raw.disciplina || raw.subject || raw.metadata?.subject || manifestDefaults?.subject || 'Conhecimentos Gerais'
   ).trim();
+
+  const rawRefCode = String(
+    raw.reference_code ||
+      raw.codigo_referencia ||
+      raw.codigo ||
+      raw.code ||
+      raw.metadata?.reference_code ||
+      ''
+  ).trim();
+
+  const language_option = resolveQuestionLanguageOption(
+    raw,
+    subject,
+    rawRefCode,
+    folderPath
+  );
+
+  const defaultRefCode = language_option
+    ? `Q-${String(sequence_id).padStart(2, '0')}-${language_option === 'Inglês' ? 'ING' : 'ESP'}`
+    : `Q-${String(sequence_id).padStart(3, '0')}`;
+  const reference_code = rawRefCode || defaultRefCode;
 
   const rawTopics = Array.isArray(raw.topicos)
     ? raw.topicos
@@ -433,6 +583,7 @@ function mapPortugueseQuestaoJsonToQuestion(
       year: Number(raw.ano ?? raw.metadata?.year ?? manifestDefaults?.year ?? new Date().getFullYear()),
       role: String(raw.cargo ?? raw.metadata?.role ?? manifestDefaults?.role ?? 'Geral'),
       language: String(raw.idioma ?? raw.metadata?.language ?? manifestDefaults?.language ?? 'pt-BR'),
+      ...(language_option ? { language_option } : {}),
       ...(typeof rawHabilidade === 'string' && rawHabilidade.trim()
         ? { habilidade_inep: rawHabilidade.trim() }
         : {}),
@@ -472,7 +623,14 @@ function mapPortugueseQuestaoJsonToQuestion(
     },
   };
 
-  return normalizeQuestionToSchemaV2(rawQuestion, sequence_id);
+  const normalized = normalizeQuestionToSchemaV2(rawQuestion, sequence_id);
+  if (language_option) {
+    normalized.metadata = {
+      ...normalized.metadata,
+      language_option,
+    };
+  }
+  return normalized;
 }
 
 function rewriteRootQuestionBankMedia(
@@ -538,10 +696,24 @@ function rewriteRootQuestionBankMedia(
     cloned.is_annulled = true;
   }
 
-  return normalizeQuestionToSchemaV2(cloned, seqIndex);
+  const normalized = normalizeQuestionToSchemaV2(cloned, seqIndex);
+  const language_option = resolveQuestionLanguageOption(
+    rawQ,
+    normalized.metadata?.subject,
+    normalized.metadata?.reference_code
+  );
+  if (language_option) {
+    normalized.metadata = {
+      ...normalized.metadata,
+      language_option,
+    };
+  }
+  return normalized;
 }
 
 export async function importQuestionBankFromZip(file: File): Promise<ImportedZipBankResult> {
+  const opId = `zip_import_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  beginDebugOperation(opId, `zipBankImporter: ${file?.name || 'pacote.zip'}`);
   try {
     const JSZipModule = await import('jszip');
     const JSZipConstructor = JSZipModule.default || JSZipModule;
@@ -719,12 +891,13 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
 
   const fallbackName = file.name.replace(/\.(zip|json)$/i, '');
   const name = String(manifest.title || manifest.name || fallbackName).trim() || fallbackName;
+  const uniqueQuestions = ensureUniqueQuestionIdsByReferenceCode(questions);
 
     return {
       name,
       filename: file.name,
       databaseId,
-      questions,
+      questions: uniqueQuestions,
     };
   } catch (err: any) {
     recordAppHealthIssue(
@@ -733,5 +906,7 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       err instanceof Error ? err.stack || err.message : String(err)
     );
     throw err;
+  } finally {
+    endDebugOperation(opId);
   }
 }

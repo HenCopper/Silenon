@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Sparkles } from 'lucide-react';
+import { MessageSquareQuote } from 'lucide-react';
 
 interface SelectionAskPopoverProps {
   onAskStrive: (selectedText: string) => void;
@@ -160,7 +160,7 @@ export const SelectionAskPopover: React.FC<SelectionAskPopoverProps> = ({ onAskS
       }}
       className="fixed z-70 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-hover text-primary border border-border shadow-xl text-xs font-semibold transition-colors cursor-pointer animate-in fade-in zoom-in-95 duration-150"
     >
-      <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
+      <MessageSquareQuote className="w-3.5 h-3.5 text-accent shrink-0" />
       <span>Perguntar ao Strive</span>
     </button>,
     document.body

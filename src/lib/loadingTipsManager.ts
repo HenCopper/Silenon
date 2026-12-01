@@ -8,7 +8,7 @@ const META_KEY_PREFIX = 'silenon_loading_tips_meta_v1_';
 
 const MAX_VIEWS_PER_TIP = 3;
 const REPLENISH_UNSEEN_THRESHOLD = 8;
-const REPLENISH_BATCH_SIZE = 8;
+const MAX_DAILY_REPLENISH_COUNT = 4;
 const MAX_AI_STOCK_SIZE = 72;
 const REPLENISH_COOLDOWN_MS = 45_000;
 
@@ -31,6 +31,9 @@ interface NextLoadingTipPayload {
 interface ReplenishMeta {
   lastAttemptAt: number;
   lastErrorSignature: string;
+  dailyDateKey: string;
+  dailyCount: number;
+  recentErrorQuestionIds: number[];
 }
 
 const sessionConsumedTipByProfile = new Set<string>();
@@ -64,20 +67,52 @@ function getMetaStorageKey(profileId: string): string {
   return `${META_KEY_PREFIX}${profileId || 'user_main'}`;
 }
 
+function getTodayLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function readMeta(profileId: string): ReplenishMeta {
+  const todayKey = getTodayLocalDateKey();
   try {
     const raw = localStorage.getItem(getMetaStorageKey(profileId));
     if (raw) {
       const parsed = JSON.parse(raw);
+      const storedDateKey =
+        typeof parsed?.dailyDateKey === 'string' ? parsed.dailyDateKey : '';
+      const isSameDay = storedDateKey === todayKey;
+      const rawCount =
+        typeof parsed?.dailyCount === 'number' && Number.isFinite(parsed.dailyCount)
+          ? Math.max(0, parsed.dailyCount)
+          : 0;
+      const recentErrorQuestionIds = Array.isArray(parsed?.recentErrorQuestionIds)
+        ? parsed.recentErrorQuestionIds
+            .map((id: unknown) => Number(id))
+            .filter((id: number) => Number.isFinite(id) && id > 0)
+            .slice(0, 40)
+        : [];
       return {
         lastAttemptAt: typeof parsed?.lastAttemptAt === 'number' ? parsed.lastAttemptAt : 0,
-        lastErrorSignature: typeof parsed?.lastErrorSignature === 'string' ? parsed.lastErrorSignature : '',
+        lastErrorSignature:
+          typeof parsed?.lastErrorSignature === 'string' ? parsed.lastErrorSignature : '',
+        dailyDateKey: todayKey,
+        dailyCount: isSameDay ? rawCount : 0,
+        recentErrorQuestionIds,
       };
     }
   } catch {
     // ignore
   }
-  return { lastAttemptAt: 0, lastErrorSignature: '' };
+  return {
+    lastAttemptAt: 0,
+    lastErrorSignature: '',
+    dailyDateKey: todayKey,
+    dailyCount: 0,
+    recentErrorQuestionIds: [],
+  };
 }
 
 function writeMeta(profileId: string, meta: ReplenishMeta): void {
@@ -473,18 +508,25 @@ function isClichéTip(text: string): boolean {
     'durma bem antes',
     'foque nos estudos',
     'elimine as alternativas absurdas',
+    'lembre se que',
+    'lembre se de que',
   ];
   return banned.some((phrase) => norm.includes(phrase));
 }
 
 function isReasonableTipLength(text: string): boolean {
   const words = text.trim().split(/\s+/).filter(Boolean);
-  return words.length >= 14 && words.length <= 46 && text.trim().length >= 65 && text.trim().length <= 320;
+  return (
+    words.length >= 8 &&
+    words.length <= 42 &&
+    text.trim().length >= 40 &&
+    text.trim().length <= 320
+  );
 }
 
 /**
- * Reabastece silenciosamente o estoque em segundo plano usando `openai/gpt-oss-120b`
- * (ou fallback `gemma-4-31b-it` caso a chave Groq não esteja configurada).
+ * Reabastece silenciosamente o estoque em segundo plano gerando 1 micro-dica artesanal por vez
+ * ligada obrigatoriamente a um erro real do estudante no `gemma-4-31b-it` (fallback `openai/gpt-oss-120b`).
  */
 export async function maybeReplenishLoadingTipsInBackground(params: {
   profileId: string;
@@ -502,15 +544,61 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
   const profileId = params.profileId || 'user_main';
   if (inFlightReplenishByProfile.has(profileId)) return;
 
+  const meta = readMeta(profileId);
+  const todayKey = getTodayLocalDateKey();
+  const currentDailyCount = meta.dailyDateKey === todayKey ? meta.dailyCount : 0;
+
+  if (currentDailyCount >= MAX_DAILY_REPLENISH_COUNT) {
+    return;
+  }
+
+  if (Date.now() - meta.lastAttemptAt < REPLENISH_COOLDOWN_MS) {
+    return;
+  }
+
+  // Busca erros reais recentes do perfil atual
+  const questionById = new Map<number, Question>();
+  for (const q of params.questions || []) {
+    if (q && typeof q.sequence_id === 'number') {
+      questionById.set(q.sequence_id, q);
+    }
+  }
+
+  const wrongEntries: Array<{
+    q: Question;
+    record: UserAnswerRecord;
+    timestamp: number;
+  }> = [];
+
+  for (const [qidStr, recordList] of Object.entries(params.answers || {})) {
+    if (!Array.isArray(recordList) || recordList.length === 0) continue;
+    const latest = recordList[recordList.length - 1];
+    if (!latest || latest.is_correct) continue;
+    const q = questionById.get(Number(qidStr));
+    if (q) {
+      wrongEntries.push({
+        q,
+        record: latest,
+        timestamp: latest.timestamp || (latest as any).timestamp_ms || 0,
+      });
+    }
+  }
+
+  // Se o estudante tiver 0 erros reais registrados, retorna imediatamente sem chamar nenhuma IA
+  if (wrongEntries.length === 0) {
+    return;
+  }
+
+  wrongEntries.sort((a, b) => b.timestamp - a.timestamp);
+
   const stock = getLoadingTipsStock(profileId);
   const unseenCount = stock.filter((item) => item.views === 0).length;
-  const { errorTags, errorWeights, bankTags, errorSignature } = collectErrorAndBankTags(
+  const { errorWeights, bankTags, errorSignature } = collectErrorAndBankTags(
     params.questions,
     params.answers,
     params.activeDatabaseId
   );
 
-  const meta = readMeta(profileId);
   const hasNewError =
     Boolean(errorSignature) && errorSignature !== meta.lastErrorSignature;
   const needsLowStockReplenish = unseenCount < REPLENISH_UNSEEN_THRESHOLD;
@@ -519,19 +607,79 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
     return;
   }
 
-  if (Date.now() - meta.lastAttemptAt < REPLENISH_COOLDOWN_MS) {
+  const recentCoveredQuestionIds = new Set<number>(meta.recentErrorQuestionIds || []);
+  for (const tip of stock) {
+    if (tip.source !== 'ai') continue;
+    for (const tag of tip.tags) {
+      const m = /^q:(\d+)$/i.exec(tag.trim());
+      if (m) {
+        recentCoveredQuestionIds.add(Number(m[1]));
+      }
+    }
+  }
+
+  const targetWrongEntry = wrongEntries.find(
+    (entry) => !recentCoveredQuestionIds.has(entry.q.sequence_id)
+  );
+
+  if (!targetWrongEntry) {
     return;
   }
 
-  const focusTags = (errorTags.length > 0 ? errorTags : bankTags).slice(0, 10);
-  if (focusTags.length === 0) {
-    focusTags.push('Matemática', 'Física', 'Química', 'Biologia', 'Linguagens');
-  }
+  const targetQ = targetWrongEntry.q;
+  const chosenLetter = String(targetWrongEntry.record.selected_letter || '')
+    .trim()
+    .toUpperCase();
+  const chosenOpt = (targetQ.options || []).find(
+    (o) => String(o.letter || '').trim().toUpperCase() === chosenLetter
+  );
+
+  const subject = String(targetQ.metadata?.subject || 'Geral').trim();
+  const topics = Array.isArray(targetQ.metadata?.topics)
+    ? targetQ.metadata.topics.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
+  const primaryTopic = topics[0] || undefined;
+
+  const focusTags = [subject, ...topics].filter(Boolean).slice(0, 5);
+  const stemSnippet = String(targetQ.stem?.full_text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 280);
+  const chosenOptionText = String(chosenOpt?.text || '[Alternativa visual]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+  const whyWrongOrRight = String(
+    chosenOpt?.why_wrong_or_right ||
+      targetQ.resolution?.cot_reasoning ||
+      targetQ.resolution?.pedagogical_explanation ||
+      'Alternativa incorreta para o comando da questão.'
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 320);
+  const distractorType = chosenOpt?.distractor_type
+    ? String(chosenOpt.distractor_type).trim()
+    : undefined;
+  const correctExplanation = targetQ.resolution?.pedagogical_explanation
+    ? String(targetQ.resolution.pedagogical_explanation)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 280)
+    : undefined;
 
   inFlightReplenishByProfile.add(profileId);
+  const nextRecentIds = [
+    targetQ.sequence_id,
+    ...(meta.recentErrorQuestionIds || []).filter((id) => id !== targetQ.sequence_id),
+  ].slice(0, 40);
+
   writeMeta(profileId, {
     lastAttemptAt: Date.now(),
     lastErrorSignature: errorSignature || meta.lastErrorSignature,
+    dailyDateKey: todayKey,
+    dailyCount: currentDailyCount + 1,
+    recentErrorQuestionIds: nextRecentIds,
   });
 
   try {
@@ -539,7 +687,18 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
     const generated = await generateMicroTipsBatch({
       focusTags,
       existingTips: existingSamples,
-      count: REPLENISH_BATCH_SIZE,
+      count: 1,
+      errorContext: {
+        questionId: targetQ.sequence_id,
+        subject,
+        topic: primaryTopic,
+        stemSnippet,
+        chosenOptionLetter: chosenLetter || '?',
+        chosenOptionText,
+        whyWrongOrRight,
+        distractorType,
+        correctExplanation,
+      },
     });
 
     if (!generated || generated.length === 0) return;
@@ -559,16 +718,17 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
       }
       seenTexts.add(dedupKey);
       const cleanTags = Array.isArray(candidate?.tags)
-        ? candidate.tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 5)
+        ? candidate.tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 4)
         : [];
+      const baseTags = cleanTags.length > 0 ? cleanTags : focusTags.slice(0, 3);
       added.push({
         id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         text: cleanText,
-        tags: cleanTags.length > 0 ? cleanTags : focusTags.slice(0, 3),
+        tags: [...baseTags, `q:${targetQ.sequence_id}`],
         source: 'ai',
         views: 0,
       });
-      if (added.length >= REPLENISH_BATCH_SIZE) break;
+      break;
     }
 
     if (added.length === 0) return;

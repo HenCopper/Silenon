@@ -42,11 +42,11 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/80 backdrop-blur-xs p-4 animate-in fade-in duration-150 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center theme-backdrop-vignette p-4 overflow-y-auto"
     >
       <div 
         id="shortcuts-modal-card"
-        className="theme-modal border border-border rounded-2xl max-w-lg w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
+        className="theme-modal theme-modal-enter border border-border rounded-2xl max-w-lg w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
       >
         <div className="p-4 sm:p-5 border-b border-border shrink-0 flex items-center justify-between">
           <div className="flex items-center gap-2.5">

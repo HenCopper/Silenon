@@ -3,7 +3,8 @@ import { motion, AnimatePresence, useDragControls } from 'motion/react';
 import {
   X,
   KeyRound,
-  Sparkles,
+  MessageSquareText,
+  ScanSearch,
   Send,
   Mic,
   MicOff,
@@ -13,12 +14,13 @@ import {
   AlertCircle,
   Volume2,
   Square,
-  Target,
+  Activity,
   ShieldCheck,
   ChevronsUp,
   Paperclip,
   Trash2,
   Pencil,
+  Info,
 } from 'lucide-react';
 import { Question, UserAnswerRecord, UserStatistics } from '../types/question';
 import { GeminiIcon } from './icons/BrandIcons';
@@ -54,6 +56,7 @@ import {
   notifyQuatNativeAudioDialog,
   AIAttachmentPayload,
   mapToStudentFriendlyError,
+  formatQuestionTRILine,
 } from '../lib/aiOrchestrator';
 import {
   getUnanalyzedQuestionThreads,
@@ -73,8 +76,18 @@ interface GlobalAssistantPopoverProps {
   answers: Record<number, UserAnswerRecord[]> | UserAnswerRecord[];
   questions: Question[];
   currentQuestion?: Question | null;
+  unansweredTimes?: Record<number, number>;
+  lastViewedQuestionId?: number | null;
   pendingQuote?: { text: string; timestamp: number } | null;
   onConsumePendingQuote?: () => void;
+}
+
+function formatDurationMinSec(seconds?: number): string {
+  const sec = Math.max(0, Math.round(Number(seconds) || 0));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
 interface PendingAttachmentItem {
@@ -105,6 +118,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   answers,
   questions,
   currentQuestion,
+  unansweredTimes,
+  lastViewedQuestionId,
   pendingQuote,
   onConsumePendingQuote,
 }) => {
@@ -139,9 +154,12 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return [];
   });
   const [inputText, setInputText] = useState<string>('');
+  const [quotedSelection, setQuotedSelection] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingMessageText, setEditingMessageText] = useState<string>('');
+  const [openInfoMessageId, setOpenInfoMessageId] = useState<string | null>(null);
+  const [isConfirmingClearChat, setIsConfirmingClearChat] = useState<boolean>(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState<boolean>(false);
   const [visibleChatCount, setVisibleChatCount] = useState<number>(30);
   const [isSendingChat, setIsSendingChat] = useState<boolean>(false);
@@ -199,24 +217,19 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
   }, [inputText]);
 
-  // Pre-fill input when user clicks "Perguntar ao Strive" on a text selection
+  // Store quoted snippet in a compact chip when user clicks "Perguntar ao Strive" on a text selection
   useEffect(() => {
     if (!pendingQuote || !pendingQuote.text) return;
     setActiveTab('chat');
     const cleanQuote = pendingQuote.text.replace(/\s+/g, ' ').trim();
-    const formattedQuote = `“${cleanQuote}” — `;
-    confirmedTextRef.current = formattedQuote;
-    setInputText(formattedQuote);
+    if (cleanQuote) {
+      setQuotedSelection(cleanQuote);
+    }
     onConsumePendingQuote?.();
     const timer = window.setTimeout(() => {
       const el = chatInputRef.current;
       if (el) {
         el.focus();
-        try {
-          el.setSelectionRange(formattedQuote.length, formattedQuote.length);
-        } catch {
-          // Ignore
-        }
       }
     }, 120);
     return () => window.clearTimeout(timer);
@@ -242,6 +255,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return () => window.clearInterval(interval);
   }, [isGeneratingDiagnosis]);
 
+  const curtainDismissedByDragRef = useRef<boolean>(false);
+
   // Refresh token count, quota & unanalyzed question threads whenever popover opens
   useEffect(() => {
     if (!isOpen) {
@@ -249,12 +264,15 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       setIsLiquidPopoverOpen(false);
       setEditingMessageId(null);
       setEditingMessageText('');
+      setOpenInfoMessageId(null);
+      setIsConfirmingClearChat(false);
       setIsDraggingFiles(false);
       dragDepthRef.current = 0;
       setVisibleChatCount(30);
       return;
     }
 
+    curtainDismissedByDragRef.current = false;
     setDiagnosis(getSavedLearningDiagnosis());
     setHighQuota(getHighModelsQuotaState());
 
@@ -302,7 +320,23 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return () => document.removeEventListener('mousedown', handlePointerDownOutside);
   }, [isLiquidPopoverOpen]);
 
-  // Close full-screen panel with Escape key in capture phase (priority: Graph Modal -> Liquid Popover -> Editing Message -> Strive)
+  // Close message info popover or clear chat confirmation on click outside
+  useEffect(() => {
+    if (!openInfoMessageId && !isConfirmingClearChat) return;
+    const handlePointerDownOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (openInfoMessageId && !target?.closest('[data-msg-info-area="true"]')) {
+        setOpenInfoMessageId(null);
+      }
+      if (isConfirmingClearChat && !target?.closest('[data-clear-chat-area="true"]')) {
+        setIsConfirmingClearChat(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDownOutside);
+    return () => document.removeEventListener('mousedown', handlePointerDownOutside);
+  }, [openInfoMessageId, isConfirmingClearChat]);
+
+  // Close full-screen panel with Escape key in capture phase (priority: Graph Modal -> Liquid Popover -> Info Popover -> Editing Message -> Strive)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -317,6 +351,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         e.stopPropagation();
         if (isLiquidPopoverOpen) {
           setIsLiquidPopoverOpen(false);
+        } else if (openInfoMessageId) {
+          setOpenInfoMessageId(null);
+        } else if (isConfirmingClearChat) {
+          setIsConfirmingClearChat(false);
         } else if (editingMessageId) {
           setEditingMessageId(null);
           setEditingMessageText('');
@@ -458,40 +496,167 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return map;
   }, [questions]);
 
-  // Build recent activity summary with relative timestamps (formatRelativeTime)
+  const statsSummary = useMemo(() => {
+    const accuracy =
+      stats.total_answered > 0
+        ? Math.round((stats.total_correct / stats.total_answered) * 100)
+        : 0;
+    return `Total de questões resolvidas: ${stats.total_answered} | Acertos: ${stats.total_correct} (${accuracy}% de aproveitamento) | Ofensiva atual: ${stats.streak_days} dias | XP acumulado: ${stats.xp_points} XP.`;
+  }, [stats]);
+
+  const formatGroupedQuestionLine = useCallback(
+    (qId: number, attemptsDesc: UserAnswerRecord[]): string => {
+      const q = questionMap.get(qId);
+      const subj = q?.metadata?.subject || 'Geral';
+      const topics = q?.metadata?.topics?.slice(0, 3).join(', ') || 'Geral';
+      const triLine = formatQuestionTRILine(q);
+      const triSegment = triLine ? ` • ${triLine}` : '';
+
+      // Ordem cronológica das tentativas na questão para leitura clara da evolução
+      const attemptsChronological = [...attemptsDesc].sort(
+        (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
+      );
+      const distinctLetters = new Set<string>();
+      const attemptSummaries = attemptsChronological.map((ans) => {
+        if (ans.selected_letter) {
+          distinctLetters.add(ans.selected_letter);
+        }
+        const dtStr = ans.timestamp
+          ? new Date(ans.timestamp).toLocaleString('pt-BR', {
+              day: '2-digit',
+              month: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'recente';
+        const statusStr = ans.is_correct ? 'ACERTOU' : 'ERROU';
+        const letterStr = ans.selected_letter ? `marcou ${ans.selected_letter}` : 'sem letra';
+        const timeStr = formatDurationMinSec(ans.time_spent_seconds);
+        return `[${dtStr}: ${statusStr}, ${letterStr}, tempo ${timeStr}]`;
+      });
+
+      // Comentários de bastidor e tipos de distrator apenas uma única vez por letra distinta marcada
+      const distinctBackstageNotes: string[] = [];
+      for (const letter of distinctLetters) {
+        const opt = q?.options?.find((o) => o.letter === letter);
+        if (!opt) continue;
+        const parts: string[] = [];
+        if (opt.distractor_type?.trim()) {
+          parts.push(`Distrator: ${opt.distractor_type.trim()}`);
+        }
+        if (opt.why_wrong_or_right?.trim()) {
+          parts.push(`Bastidor: ${opt.why_wrong_or_right.trim()}`);
+        }
+        if (parts.length > 0) {
+          distinctBackstageNotes.push(`Opção ${letter} (${parts.join(' | ')})`);
+        }
+      }
+
+      const backstageSegment =
+        distinctBackstageNotes.length > 0
+          ? ` | Bastidores das opções marcadas: ${distinctBackstageNotes.join('; ')}`
+          : '';
+
+      return `- Questão #${qId} [${subj} • ${topics}${triSegment}]: Tentativas (${attemptsChronological.length}): ${attemptSummaries.join(' -> ')}${backstageSegment}`;
+    },
+    [questionMap]
+  );
+
+  const groupedRecentQuestions = useMemo(() => {
+    const flatAnswers: UserAnswerRecord[] = extractFlatAnswers<UserAnswerRecord>(answers);
+    const byQuestion = new Map<number, UserAnswerRecord[]>();
+    for (const ans of flatAnswers) {
+      if (typeof ans?.question_id !== 'number') continue;
+      const list = byQuestion.get(ans.question_id);
+      if (list) {
+        list.push(ans);
+      } else {
+        byQuestion.set(ans.question_id, [ans]);
+      }
+    }
+
+    const groups = Array.from(byQuestion.entries()).map(([questionId, list]) => {
+      const sortedDesc = [...list].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      const latestTs = sortedDesc[0]?.timestamp || 0;
+      return { questionId, attemptsDesc: sortedDesc, latestTs };
+    });
+
+    groups.sort((a, b) => b.latestTs - a.latestTs);
+    return groups;
+  }, [answers]);
+
+  const viewingContextSummary = useMemo(() => {
+    const parts: string[] = [];
+    const currentId = currentQuestion?.sequence_id ?? null;
+
+    if (currentId !== null) {
+      const currentElapsed = Number(unansweredTimes?.[currentId] || 0);
+      if (currentElapsed > 0) {
+        parts.push(
+          `Tempo já decorrido na questão atual (#${currentId}): ${formatDurationMinSec(currentElapsed)}`
+        );
+      }
+    }
+
+    if (
+      typeof lastViewedQuestionId === 'number' &&
+      lastViewedQuestionId !== currentId
+    ) {
+      const lastQ = questionMap.get(lastViewedQuestionId);
+      const lastSubj = lastQ?.metadata?.subject || 'Geral';
+      const lastTopics = lastQ?.metadata?.topics?.slice(0, 2).join(', ') || 'Geral';
+      const lastTime = Number(unansweredTimes?.[lastViewedQuestionId] || 0);
+      const timeNote = lastTime > 0 ? `, tempo visualizado: ${formatDurationMinSec(lastTime)}` : '';
+      parts.push(
+        `Última questão vista antes da atual: #${lastViewedQuestionId} [${lastSubj} • ${lastTopics}${timeNote}]`
+      );
+    }
+
+    if (unansweredTimes) {
+      const answeredIds = new Set<number>(groupedRecentQuestions.map((g) => g.questionId));
+      const viewedOnlyEntries = Object.entries(unansweredTimes)
+        .map(([k, v]) => ({ qId: Number(k), sec: Number(v || 0) }))
+        .filter(
+          (item) =>
+            Number.isFinite(item.qId) &&
+            item.sec > 5 &&
+            !answeredIds.has(item.qId) &&
+            item.qId !== currentId
+        )
+        .sort((a, b) => b.sec - a.sec)
+        .slice(0, 5);
+
+      if (viewedOnlyEntries.length > 0) {
+        const compactViewed = viewedOnlyEntries
+          .map((item) => {
+            const q = questionMap.get(item.qId);
+            const subj = q?.metadata?.subject || 'Geral';
+            return `#${item.qId} (${subj}, ${formatDurationMinSec(item.sec)})`;
+          })
+          .join(', ');
+        parts.push(`Questões recentes apenas visualizadas sem resposta (>5s): ${compactViewed}`);
+      }
+    }
+
+    return parts.join('\n');
+  }, [currentQuestion?.sequence_id, unansweredTimes, lastViewedQuestionId, questionMap, groupedRecentQuestions]);
+
+  // Build recent activity summary with grouped attempts by question_id (up to 8 most recently answered questions)
   const recentActivitySummary = useMemo(() => {
     if (!isOpen) return '';
     try {
       const lines: string[] = [];
 
-      const flatAnswers: UserAnswerRecord[] = extractFlatAnswers<UserAnswerRecord>(answers);
-
-      const sortedAnswers = [...flatAnswers]
-        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, 8);
-
-      if (sortedAnswers.length > 0) {
-        lines.push('Questões respondidas recentemente:');
-        for (const ans of sortedAnswers) {
-          const q = questionMap.get(ans.question_id);
-          const subj = q?.metadata?.subject || 'Geral';
-          const topics = q?.metadata?.topics?.slice(0, 2).join(', ') || '';
-          const statusLabel = ans.is_correct ? 'ACERTOU' : `ERROU (marcou ${ans.selected_letter})`;
-          const relTime = formatRelativeTime(ans.timestamp || Date.now());
-          const selectedOpt = q?.options?.find((o) => o.letter === ans.selected_letter);
-          const optBackstageParts: string[] = [];
-          if (selectedOpt?.distractor_type?.trim()) {
-            optBackstageParts.push(`Distrator: ${selectedOpt.distractor_type.trim()}`);
-          }
-          if (selectedOpt?.why_wrong_or_right?.trim()) {
-            optBackstageParts.push(`Bastidor da opção ${ans.selected_letter}: ${selectedOpt.why_wrong_or_right.trim()}`);
-          }
-          const optBackstageNote =
-            optBackstageParts.length > 0 ? ` — [${optBackstageParts.join(' | ')}]` : '';
-          lines.push(
-            `- Questão #${ans.question_id} [${subj}${topics ? ` • ${topics}` : ''}]: ${statusLabel} (${relTime})${optBackstageNote}`
-          );
+      const top8Groups = groupedRecentQuestions.slice(0, 8);
+      if (top8Groups.length > 0) {
+        lines.push('Questões respondidas recentemente (agrupadas por questão):');
+        for (const group of top8Groups) {
+          lines.push(formatGroupedQuestionLine(group.questionId, group.attemptsDesc));
         }
+      }
+
+      if (viewingContextSummary) {
+        lines.push(viewingContextSummary);
       }
 
       if (allThreads.length > 0) {
@@ -512,15 +677,142 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       console.warn('[GlobalAssistantPopover] Erro ao extrair histórico recente:', err);
       return '';
     }
-  }, [answers, allThreads, questionMap, isOpen]);
+  }, [groupedRecentQuestions, formatGroupedQuestionLine, viewingContextSummary, allThreads, isOpen]);
 
-  const statsSummary = useMemo(() => {
-    const accuracy =
-      stats.total_answered > 0
-        ? Math.round((stats.total_correct / stats.total_answered) * 100)
-        : 0;
-    return `Total de questões resolvidas: ${stats.total_answered} | Acertos: ${stats.total_correct} (${accuracy}% de aproveitamento) | Ofensiva atual: ${stats.streak_days} dias | XP acumulado: ${stats.xp_points} XP.`;
-  }, [stats]);
+  // Controle de delta na conversa do Strive: rastreia o que já foi enviado nesta sessão
+  const sentDeltaStateRef = useRef<{
+    initialized: boolean;
+    lastSentQuestionId: number | null;
+    lastSentAnswerTs: number;
+    lastSentViewsSignature: string;
+    lastSentStatsSummary: string;
+    lastSentDiagnosisTs: number;
+  }>({
+    initialized: false,
+    lastSentQuestionId: null,
+    lastSentAnswerTs: 0,
+    lastSentViewsSignature: '',
+    lastSentStatsSummary: '',
+    lastSentDiagnosisTs: 0,
+  });
+
+  useEffect(() => {
+    if (chatMessages.length === 0) {
+      sentDeltaStateRef.current = {
+        initialized: false,
+        lastSentQuestionId: null,
+        lastSentAnswerTs: 0,
+        lastSentViewsSignature: '',
+        lastSentStatsSummary: '',
+        lastSentDiagnosisTs: 0,
+      };
+    }
+  }, [chatMessages.length]);
+
+  const computeAndAdvanceContextDelta = useCallback(
+    (forceFullContext = false): string => {
+      const prev = sentDeltaStateRef.current;
+      const isInitialTurn = !prev.initialized || forceFullContext;
+
+      const currentQId = currentQuestion?.sequence_id ?? null;
+      const maxAnswerTs = groupedRecentQuestions[0]?.latestTs || 0;
+      const diagTs = diagnosis?.generatedAt || 0;
+      const currentQElapsed =
+        currentQId !== null ? Math.floor(Number(unansweredTimes?.[currentQId] || 0) / 10) * 10 : 0;
+      const viewsSignature = `${lastViewedQuestionId ?? 'none'}|${currentQId ?? 'none'}:${currentQElapsed}|${viewingContextSummary}`;
+
+      const deltaSections: string[] = [];
+
+      if (isInitialTurn || statsSummary !== prev.lastSentStatsSummary) {
+        deltaSections.push(`Resumo geral: ${statsSummary}`);
+      }
+
+      if (currentQuestion && (isInitialTurn || currentQId !== prev.lastSentQuestionId)) {
+        const optsWithBackstage = (currentQuestion.options || [])
+          .map((o) => {
+            const backstageParts: string[] = [];
+            if (o.distractor_type?.trim()) {
+              backstageParts.push(`Tipo de distrator: ${o.distractor_type.trim()}`);
+            }
+            if (o.why_wrong_or_right?.trim()) {
+              backstageParts.push(`Comentário de bastidor: ${o.why_wrong_or_right.trim()}`);
+            }
+            const suffix =
+              backstageParts.length > 0 ? ` [Bastidor IA: ${backstageParts.join(' | ')}]` : '';
+            return `${o.letter}) ${o.text}${suffix}`;
+          })
+          .join('\n');
+        const triLine = formatQuestionTRILine(currentQuestion);
+        const ctxSupport =
+          currentQuestion.associated_context?.has_associated_context &&
+          currentQuestion.associated_context?.content
+            ? `Texto de Apoio: ${currentQuestion.associated_context.content.slice(0, 600)}\n`
+            : '';
+        const elapsedSec = Number(unansweredTimes?.[currentQuestion.sequence_id] || 0);
+        const elapsedLine =
+          elapsedSec > 0 ? `Tempo já gasto nesta questão: ${formatDurationMinSec(elapsedSec)}\n` : '';
+        deltaSections.push(
+          `Questão atual aberta na tela (#${currentQuestion.sequence_id} - ${currentQuestion.metadata.subject} • ${(currentQuestion.metadata.topics || []).join(', ') || 'Geral'}):\n${triLine ? `${triLine}\n` : ''}${elapsedLine}${ctxSupport}Enunciado: ${currentQuestion.stem.full_text}\nAlternativas e Bastidores:\n${optsWithBackstage}\nGabarito interno: Alternativa ${currentQuestion.resolution.deduced_answer}.`
+        );
+      }
+
+      if (isInitialTurn) {
+        const top8 = groupedRecentQuestions.slice(0, 8);
+        if (top8.length > 0) {
+          deltaSections.push(
+            `Questões respondidas recentemente (agrupadas por questão):\n${top8
+              .map((g) => formatGroupedQuestionLine(g.questionId, g.attemptsDesc))
+              .join('\n')}`
+          );
+        }
+      } else if (maxAnswerTs > prev.lastSentAnswerTs) {
+        const updatedGroups = groupedRecentQuestions
+          .filter((g) => g.latestTs > prev.lastSentAnswerTs)
+          .slice(0, 8);
+        if (updatedGroups.length > 0) {
+          deltaSections.push(
+            `Novas tentativas registradas:\n${updatedGroups
+              .map((g) => formatGroupedQuestionLine(g.questionId, g.attemptsDesc))
+              .join('\n')}`
+          );
+        }
+      }
+
+      if (viewingContextSummary && (isInitialTurn || viewsSignature !== prev.lastSentViewsSignature)) {
+        deltaSections.push(viewingContextSummary);
+      }
+
+      if (diagnosis && (isInitialTurn || diagTs !== prev.lastSentDiagnosisTs)) {
+        deltaSections.push(
+          `Último diagnóstico (${formatRelativeTime(diagnosis.generatedAt)}): ${diagnosis.summary} | Prioridades: ${diagnosis.priorityList
+            .map((p) => `${p.topic} (${p.subject})`)
+            .join(', ')}`
+        );
+      }
+
+      sentDeltaStateRef.current = {
+        initialized: true,
+        lastSentQuestionId: currentQId,
+        lastSentAnswerTs: maxAnswerTs,
+        lastSentViewsSignature: viewsSignature,
+        lastSentStatsSummary: statsSummary,
+        lastSentDiagnosisTs: diagTs,
+      };
+
+      if (deltaSections.length === 0) return '';
+      return `<contexto_estudo_delta>\n${deltaSections.join('\n\n')}\n</contexto_estudo_delta>`;
+    },
+    [
+      currentQuestion,
+      groupedRecentQuestions,
+      diagnosis,
+      unansweredTimes,
+      lastViewedQuestionId,
+      viewingContextSummary,
+      statsSummary,
+      formatGroupedQuestionLine,
+    ]
+  );
 
   const processedDataMB = useMemo(() => {
     try {
@@ -764,27 +1056,33 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
   };
 
-  const handleDeleteMessage = (msgId: string) => {
-    if (speakingMessageId === msgId) {
+  const handleClearAllChat = () => {
+    if (speakingMessageId) {
       stopActiveSpeechPlayback();
       setSpeakingMessageId(null);
     }
-    spokenAudioCacheRef.current.delete(msgId);
-    if (editingMessageId === msgId) {
-      setEditingMessageId(null);
-      setEditingMessageText('');
-    }
-    setChatMessages((prev) => {
-      const next = prev.filter((m) => m.id !== msgId);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(GLOBAL_CHAT_STORAGE_KEY, JSON.stringify(next.slice(-120)));
-        } catch {
-          // Ignore
-        }
+    spokenAudioCacheRef.current.clear();
+    setEditingMessageId(null);
+    setEditingMessageText('');
+    setOpenInfoMessageId(null);
+    setIsConfirmingClearChat(false);
+    setVisibleChatCount(30);
+    sentDeltaStateRef.current = {
+      initialized: false,
+      lastSentQuestionId: null,
+      lastSentAnswerTs: 0,
+      lastSentViewsSignature: '',
+      lastSentStatsSummary: '',
+      lastSentDiagnosisTs: 0,
+    };
+    setChatMessages([]);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem(GLOBAL_CHAT_STORAGE_KEY);
+      } catch {
+        // Ignore
       }
-      return next;
-    });
+    }
   };
 
   const handleStartEditMessage = (msg: GlobalChatMessage) => {
@@ -858,6 +1156,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
     const streamingMsgId = `msg_${nowMs}_a`;
 
+    const contextDelta = computeAndAdvanceContextDelta(targetIdx === 0);
+
     try {
       void trackTelemetryEvent('strive_used', 'Edição de mensagem no Strive');
       const { reply, modelUsed } = await runGlobalChat({
@@ -867,6 +1167,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         statsSummary,
         currentQuestion,
         latestDiagnosis: diagnosis,
+        contextDelta,
         isBoostActive: boostForThisMessage,
         onStatusChange: (status) => {
           setRpmStatusNotice(status);
@@ -957,8 +1258,9 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   const handleSendChatMessage = async (e?: React.FormEvent, customMessage?: string) => {
     if (e) e.preventDefault();
     const rawMessage = (customMessage ?? inputText).trim();
+    const activeQuote = customMessage ? null : quotedSelection;
     const attachmentsSnapshot = customMessage ? [] : [...pendingAttachments];
-    if ((!rawMessage && attachmentsSnapshot.length === 0) || isSendingChat) return;
+    if ((!rawMessage && !activeQuote && attachmentsSnapshot.length === 0) || isSendingChat) return;
 
     if (isListeningVoice || transcriberRef.current) {
       stopVoiceListening();
@@ -968,9 +1270,17 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       attachmentsSnapshot.length > 0
         ? attachmentsSnapshot.map((a) => `[Anexo: ${a.name}]`).join(' ')
         : '';
-    const displayUserContent = [rawMessage, attachmentMetaSuffix].filter(Boolean).join('\n');
-    const promptForModel =
-      rawMessage || 'Analise o arquivo enviado em relação aos meus estudos.';
+    const quoteBlock = activeQuote ? `> “${activeQuote}”` : '';
+    const userQuestionText =
+      rawMessage || (activeQuote ? 'Explique este trecho selecionado.' : '');
+    const displayUserContent = [quoteBlock, userQuestionText, attachmentMetaSuffix]
+      .filter(Boolean)
+      .join('\n\n');
+    const promptForModel = activeQuote
+      ? `Trecho citado pelo aluno:\n"${activeQuote}"\n\nPergunta do aluno: ${
+          rawMessage || 'Explique este trecho selecionado de forma clara no contexto da questão atual.'
+        }`
+      : rawMessage || 'Analise o arquivo enviado em relação aos meus estudos.';
 
     const nowMs = Date.now();
     const userMsg: GlobalChatMessage = {
@@ -986,6 +1296,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     setInputText('');
     if (!customMessage) {
       setPendingAttachments([]);
+      setQuotedSelection(null);
     }
     setIsSendingChat(true);
     setErrorBanner(null);
@@ -1017,6 +1328,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
     const streamingMsgId = `msg_${nowMs}_a`;
 
+    const contextDelta = computeAndAdvanceContextDelta(chatMessages.length === 0);
+
     try {
       const { reply, modelUsed } = await runGlobalChat({
         chatHistory: conversationHistory,
@@ -1026,6 +1339,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
         statsSummary,
         currentQuestion,
         latestDiagnosis: diagnosis,
+        contextDelta,
         isBoostActive: boostForThisMessage,
         onStatusChange: (status) => {
           setRpmStatusNotice(status);
@@ -1102,6 +1416,9 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     } catch (err: any) {
       setChatMessages(chatMessages);
       setInputText(rawMessage);
+      if (!customMessage && activeQuote) {
+        setQuotedSelection(activeQuote);
+      }
       if (!customMessage && attachmentsSnapshot.length > 0) {
         setPendingAttachments(attachmentsSnapshot);
       }
@@ -1145,7 +1462,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return `${cleanBase} ${cleanNew}`;
   };
 
-  // Voice Dictation 100% via Gemini Live API (models/gemini-3.5-transcribe-live)
+  // Voice Dictation 100% via Gemini Live API (models/gemini-3.8-live)
   const handleToggleVoiceInput = async () => {
     if (isListeningVoice || transcriberRef.current) {
       stopVoiceListening();
@@ -1320,8 +1637,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   // Reused DraggableModeSwitcher tabs (Zero duplicate tab-switcher code)
   const switcherTabs: SwitcherTabItem[] = useMemo(
     () => [
-      { id: 'chat', label: 'Modo Strive', icon: Sparkles },
-      { id: 'diagnosis', label: 'Diagnóstico', icon: Target, badgeDot: Boolean(diagnosis) },
+      { id: 'chat', label: 'Modo Strive', icon: MessageSquareText },
+      { id: 'diagnosis', label: 'Diagnóstico', icon: Activity, badgeDot: Boolean(diagnosis) },
       {
         id: 'improve',
         label: 'Melhore meu Aprendizado',
@@ -1346,9 +1663,21 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
             dragControls={dragControls}
             dragListener={false}
             dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0, bottom: 0.45 }}
+            dragElastic={{ top: 0, bottom: 1.5 }}
+            onDrag={(_e, info) => {
+              if (
+                !curtainDismissedByDragRef.current &&
+                typeof window !== 'undefined' &&
+                info.offset.y * 1.5 >= window.innerHeight * 0.6
+              ) {
+                curtainDismissedByDragRef.current = true;
+                onClose();
+              }
+            }}
             onDragEnd={(_e, info) => {
+              if (curtainDismissedByDragRef.current) return;
               if (info.offset.y > 110 || info.velocity.y > 450) {
+                curtainDismissedByDragRef.current = true;
                 onClose();
               }
             }}
@@ -1386,6 +1715,43 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {activeTab === 'chat' && chatMessages.length > 0 && (
+                      <div data-clear-chat-area="true" className="flex items-center gap-1">
+                        {isConfirmingClearChat ? (
+                          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-elevated border border-border text-xs">
+                            <span className="text-secondary text-[11px]">Apagar tudo?</span>
+                            <button
+                              type="button"
+                              onClick={handleClearAllChat}
+                              disabled={isSendingChat}
+                              className="px-2 py-0.5 rounded-md bg-danger-bg text-danger hover:opacity-90 font-semibold text-[11px] transition-opacity cursor-pointer disabled:opacity-40"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIsConfirmingClearChat(false)}
+                              className="px-1.5 py-0.5 rounded-md text-muted hover:text-primary text-[11px] transition-colors cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setIsConfirmingClearChat(true)}
+                            disabled={isSendingChat}
+                            title="Apagar histórico do chat"
+                            aria-label="Limpar chat"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-danger border border-border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Limpar chat</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
@@ -1509,17 +1875,19 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           <div
                             key={msg.id}
                             data-chat-msg-item="true"
-                            className={`flex flex-col w-full ${
+                            className={`group flex flex-col w-full ${
                               msg.role === 'user' ? 'items-end' : 'items-start'
                             }`}
                           >
                             <div
-                              className={`group rounded-2xl p-4 sm:p-5 text-xs sm:text-sm leading-relaxed space-y-2 shadow-xs ${
+                              className={`rounded-2xl text-xs sm:text-sm leading-relaxed shadow-xs ${
                                 msg.role === 'user'
                                   ? `${
-                                      isEditingThisMessage ? 'w-full' : 'w-fit'
+                                      isEditingThisMessage
+                                        ? 'w-full p-4 sm:p-5 space-y-2'
+                                        : 'w-fit px-4 py-2.5 sm:px-4 sm:py-3'
                                     } max-w-[calc(100%-6rem)] sm:max-w-[calc(100%-7rem)] bg-accent text-accent-contrast`
-                                  : 'w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] bg-surface text-primary border border-border'
+                                  : 'w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] p-4 sm:p-5 space-y-2 bg-surface text-primary border border-border'
                               }`}
                             >
                               {msg.role === 'user' ? (
@@ -1568,70 +1936,119 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                   </div>
                                 )
                               ) : (
-                                <MarkdownRenderer
-                                  content={msg.content}
-                                  graphsByKey={msg.generatedGraphs}
-                                />
+                                <>
+                                  <MarkdownRenderer
+                                    content={msg.content}
+                                    graphsByKey={msg.generatedGraphs}
+                                  />
+                                  <div className="flex items-center justify-end gap-1.5 pt-1.5 text-[10px] text-muted">
+                                    <div
+                                      data-msg-info-area="true"
+                                      className="relative flex items-center gap-1.5 mr-auto"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenInfoMessageId((prev) =>
+                                            prev === msg.id ? null : msg.id
+                                          )
+                                        }
+                                        aria-label="Detalhes da mensagem"
+                                        aria-expanded={openInfoMessageId === msg.id}
+                                        className={`inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary group-hover:opacity-100 group-focus-within:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer ${
+                                          openInfoMessageId === msg.id ? '!opacity-100' : ''
+                                        }`}
+                                      >
+                                        <Info className="w-3 h-3" />
+                                      </button>
+                                      {openInfoMessageId === msg.id && (
+                                        <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-border bg-surface-subtle text-secondary text-[10px] leading-tight whitespace-nowrap shadow-2xs">
+                                          <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
+                                          {msg.modelUsed && (
+                                            <>
+                                              <span>•</span>
+                                              <span className="font-mono text-[9px]">
+                                                {msg.modelUsed}
+                                              </span>
+                                            </>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSpeakMessage(msg)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary border border-border cursor-pointer shrink-0"
+                                      >
+                                        {speakingMessageId === msg.id ? (
+                                          <>
+                                            <Square className="w-2.5 h-2.5 fill-current text-danger" />
+                                            <span>Parar</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Volume2 className="w-2.5 h-2.5 text-accent" />
+                                            <span>Ouvir</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </>
                               )}
+                            </div>
+
+                            {msg.role === 'user' && !isEditingThisMessage && (
                               <div
-                                className={`flex items-center justify-between gap-3 pt-1.5 text-[10px] ${
-                                  msg.role === 'user' ? 'opacity-80' : 'text-muted'
+                                className={`flex items-center justify-end gap-1.5 mt-1 pr-0.5 text-[10px] text-muted transition-opacity ${
+                                  openInfoMessageId === msg.id
+                                    ? 'opacity-100'
+                                    : 'opacity-70 sm:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                                 }`}
                               >
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
-                                  {msg.modelUsed && (
-                                    <span className="text-[9px] px-1.5 py-0.5 rounded-lg bg-surface border border-border text-muted font-mono">
-                                      {msg.modelUsed}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {msg.role === 'user' && !isEditingThisMessage && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleStartEditMessage(msg)}
-                                      disabled={isSendingChat}
-                                      aria-label="Editar mensagem"
-                                      className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface/20 text-accent-contrast group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer disabled:opacity-40"
-                                    >
-                                      <Pencil className="w-3 h-3" />
-                                    </button>
+                                <div
+                                  data-msg-info-area="true"
+                                  className="relative flex items-center gap-1.5"
+                                >
+                                  {openInfoMessageId === msg.id && (
+                                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-border bg-surface-subtle text-secondary text-[10px] leading-tight whitespace-nowrap shadow-2xs">
+                                      <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
+                                      {msg.modelUsed && (
+                                        <>
+                                          <span>•</span>
+                                          <span className="font-mono text-[9px]">
+                                            {msg.modelUsed}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteMessage(msg.id)}
-                                    aria-label="Excluir mensagem"
-                                    className={`inline-flex items-center justify-center p-1 rounded-lg group-hover:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer ${
-                                      msg.role === 'user'
-                                        ? 'hover:bg-surface/20 text-accent-contrast'
-                                        : 'hover:bg-surface-hover text-muted hover:text-danger'
-                                    }`}
+                                    onClick={() =>
+                                      setOpenInfoMessageId((prev) =>
+                                        prev === msg.id ? null : msg.id
+                                      )
+                                    }
+                                    aria-label="Detalhes da mensagem"
+                                    aria-expanded={openInfoMessageId === msg.id}
+                                    className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer"
                                   >
-                                    <Trash2 className="w-3 h-3" />
+                                    <Info className="w-3 h-3" />
                                   </button>
-                                  {msg.role === 'assistant' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSpeakMessage(msg)}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary border border-border cursor-pointer shrink-0"
-                                    >
-                                      {speakingMessageId === msg.id ? (
-                                        <>
-                                          <Square className="w-2.5 h-2.5 fill-current text-danger" />
-                                          <span>Parar</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Volume2 className="w-2.5 h-2.5 text-accent" />
-                                          <span>Ouvir</span>
-                                        </>
-                                      )}
-                                    </button>
-                                  )}
                                 </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditMessage(msg)}
+                                  disabled={isSendingChat}
+                                  aria-label="Editar mensagem"
+                                  className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
                               </div>
-                            </div>
+                            )}
                           </div>
                         );
                       })
@@ -1675,7 +2092,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           >
                             {/* Left: Vertical Flask with Animated SVG Wave Liquid divided in 2 bands */}
                             <div className="flex items-center gap-2 shrink-0">
-                              <div className="relative w-8 h-36 rounded-2xl bg-surface-subtle border border-border overflow-hidden flex flex-col justify-end">
+                              <div className="relative w-8 h-36 rounded-xl bg-surface-subtle border border-border overflow-hidden flex flex-col justify-end">
                                 {/* Animated Fluid Liquid Body */}
                                 <div
                                   className={`relative w-full bg-accent transition-all duration-500 ease-out ${
@@ -1776,6 +2193,35 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         <div className="pt-2 pb-1 flex items-center gap-2 text-[11px] font-mono text-accent">
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
                           <span>{liveStatusWithModel}</span>
+                        </div>
+                      )}
+
+                      {/* Compact Quote Citation Chip (Gemini / AI-Search style) */}
+                      {quotedSelection && (
+                        <div className="pt-2.5 pb-0.5 flex items-center">
+                          <div
+                            title={quotedSelection}
+                            className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-surface-subtle border border-border text-xs text-secondary max-w-full shadow-2xs"
+                          >
+                            <span
+                              className="text-accent font-semibold shrink-0 leading-none"
+                              aria-hidden="true"
+                            >
+                              ↳
+                            </span>
+                            <span className="truncate text-[11px] font-medium text-primary max-w-[min(560px,calc(100vw-110px))]">
+                              {quotedSelection}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setQuotedSelection(null)}
+                              className="p-0.5 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
+                              aria-label="Remover citação selecionada"
+                              title="Remover trecho citado"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
                       )}
 
@@ -1917,7 +2363,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           type="submit"
                           disabled={
                             isSendingChat ||
-                            (!inputText.trim() && pendingAttachments.length === 0)
+                            (!inputText.trim() && !quotedSelection && pendingAttachments.length === 0)
                           }
                           className="w-[5.5rem] sm:w-[6.5rem] h-[52px] inline-flex items-center justify-center gap-1.5 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 shrink-0"
                         >
@@ -1977,7 +2423,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                       {/* Lista 1: Lista de Prioridades (Dia 2 ENEM) */}
                       <div className="space-y-3">
                         <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-primary">
-                          <Target className="w-4 h-4 text-accent" />
+                          <Activity className="w-4 h-4 text-accent" />
                           <h3>Lista de Prioridades (Dia 2 ENEM)</h3>
                         </div>
 
@@ -2046,14 +2492,14 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           Nenhum diagnóstico gerado ainda
                         </h3>
                         <p className="text-xs text-muted leading-relaxed">
-                          Acesse a aba <strong>“Melhore meu Aprendizado”</strong> para cruzar suas interações no Quat com os assuntos mais recorrentes de Matemática e Ciências da Natureza.
+                          Acesse a aba <strong>“Melhore meu Aprendizado”</strong> para cruzar suas interações no Otto com os assuntos mais recorrentes de Matemática e Ciências da Natureza.
                         </p>
                         <button
                           type="button"
                           onClick={() => setActiveTab('improve')}
                           className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-accent text-xs font-semibold cursor-pointer"
                         >
-                          <Sparkles className="w-3.5 h-3.5" />
+                          <TrendingUp className="w-3.5 h-3.5" />
                           <span>Ir para Melhore meu Aprendizado</span>
                         </button>
                       </div>
@@ -2063,7 +2509,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
               </div>
             )}
 
-            {/* TAB 3: MELHORE MEU APRENDIZADO (ABA DEDICADA COM PROGRESSO DE TOKENS DO QUAT) */}
+            {/* TAB 3: MELHORE MEU APRENDIZADO (ABA DEDICADA COM PROGRESSO DE TOKENS DO OTTO) */}
             {activeTab === 'improve' && (
               <div
                 className="flex-1 overflow-y-auto"
@@ -2091,8 +2537,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                   unanalyzedThreads.length === 1
                                     ? 'questão com raciocínio pronto'
                                     : 'questões com raciocínios prontos'
-                                } no Quat para cruzamento com o 2º Dia do ENEM.`
-                              : 'Pratique questões com o Quat para alimentar e desbloquear seu diagnóstico de prioridades.'}
+                                } no Otto para cruzamento com o 2º Dia do ENEM.`
+                              : 'Pratique questões com o Otto para alimentar e desbloquear seu diagnóstico de prioridades.'}
                           </p>
                         )}
                       </div>
@@ -2114,8 +2560,8 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           </>
                         ) : (
                           <>
-                            <Sparkles className="w-4 h-4" />
-                            <span>Analisar Interações do Quat</span>
+                            <ScanSearch className="w-4 h-4" />
+                            <span>Analisar Interações do Otto</span>
                           </>
                         )}
                       </button>
@@ -2130,7 +2576,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-muted">
-                        <span>Progresso de raciocínios coletados pelo Quat</span>
+                        <span>Progresso de raciocínios coletados pelo Otto</span>
                         <span className="font-mono font-semibold text-primary">
                           {tokenProgressPercent}%
                         </span>

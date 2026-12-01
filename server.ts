@@ -211,12 +211,316 @@ function buildGeminiContentsAndSystemInstruction(
   };
 }
 
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+function getClientIp(req: express.Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim().slice(0, 128);
+  }
+  if (Array.isArray(forwarded) && forwarded.length > 0 && forwarded[0]) {
+    return String(forwarded[0]).split(',')[0].trim().slice(0, 128);
+  }
+  return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 128);
+}
+
+function createMemoryRateLimiter(options: { windowMs: number; max: number }) {
+  const buckets = new Map<string, RateLimitBucket>();
+  const cleanupIntervalMs = Math.max(30_000, Math.min(options.windowMs, 5 * 60_000));
+
+  const sweepExpired = (now: number) => {
+    for (const [key, entry] of buckets.entries()) {
+      if (entry.resetAt <= now) {
+        buckets.delete(key);
+      }
+    }
+  };
+
+  const cleanupTimer = setInterval(() => {
+    sweepExpired(Date.now());
+  }, cleanupIntervalMs);
+  if (typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
+
+  return function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    if (buckets.size > 5000) {
+      sweepExpired(now);
+    }
+
+    const existing = buckets.get(ip);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + options.windowMs });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+
+    if (existing.count >= options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+
+    existing.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '16mb' }));
+  const aiJsonParser = express.json({ limit: '16mb' });
+  app.use(['/api/gemini', '/api/groq'], aiJsonParser);
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.text({ type: 'text/plain', limit: '2mb' }));
 
-  // Diagnostic report endpoint
+  const reportRateLimiter = createMemoryRateLimiter({ windowMs: 10 * 60_000, max: 5 });
+  const telemetryRateLimiter = createMemoryRateLimiter({ windowMs: 60_000, max: 40 });
+
+  const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const readFirebaseAppletConfig = (): {
+    projectId: string;
+    firestoreDatabaseId: string;
+    apiKey: string;
+  } | null => {
+    try {
+      if (!fs.existsSync(firebaseConfigPath)) return null;
+      const raw = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
+      const projectId = String(raw?.projectId || '').trim();
+      const firestoreDatabaseId = String(raw?.firestoreDatabaseId || '(default)').trim();
+      const apiKey = String(raw?.apiKey || '').trim();
+      if (!projectId || !apiKey) return null;
+      return { projectId, firestoreDatabaseId, apiKey };
+    } catch {
+      return null;
+    }
+  };
+
+  const toFirestoreRestFields = (obj: Record<string, any>): Record<string, any> => {
+    const fields: Record<string, any> = {};
+    for (const [key, val] of Object.entries(obj)) {
+      if (val === undefined) continue;
+      if (val === null) {
+        fields[key] = { nullValue: null };
+      } else if (typeof val === 'boolean') {
+        fields[key] = { booleanValue: val };
+      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        fields[key] = Number.isInteger(val)
+          ? { integerValue: String(val) }
+          : { doubleValue: val };
+      } else if (typeof val === 'string') {
+        fields[key] = { stringValue: val };
+      }
+    }
+    return fields;
+  };
+
+  // First-party telemetry ingestion fallback & sendBeacon receiver (forwards to Firestore REST API)
+  app.post('/api/telemetry/ingest', async (req, res) => {
+    try {
+      const rateLimit = telemetryRateLimiter(getClientIp(req));
+      if (!rateLimit.allowed) {
+        res.status(200).json({ status: 'rate_limited' });
+        return;
+      }
+
+      const fbCfg = readFirebaseAppletConfig();
+      if (!fbCfg) {
+        res.status(200).json({ status: 'skipped' });
+        return;
+      }
+
+      let payload: any = req.body;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          payload = {};
+        }
+      }
+      if (!payload || typeof payload !== 'object') {
+        res.status(200).json({ status: 'empty' });
+        return;
+      }
+
+      const baseDocPath = `projects/${fbCfg.projectId}/databases/${fbCfg.firestoreDatabaseId}/documents`;
+      const commitUrl = `https://firestore.googleapis.com/v1/${baseDocPath}:commit?key=${encodeURIComponent(
+        fbCfg.apiKey
+      )}`;
+
+      const writes: any[] = [];
+
+      // 1. Optional session upsert
+      const s = payload.session;
+      if (s && typeof s === 'object' && typeof s.sessionId === 'string' && s.sessionId.trim()) {
+        const cleanSession = {
+          sessionId: String(s.sessionId).slice(0, 128),
+          visitorId: String(s.visitorId || 'vis_anon').slice(0, 128),
+          uid: 'anon',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'local',
+          userHash: String(s.userHash || 'anon').slice(0, 32),
+          appVersion: String(s.appVersion || '1.7.8').slice(0, 32),
+          deviceType: s.deviceType === 'mobile' ? 'mobile' : 'desktop',
+          isPwa: Boolean(s.isPwa),
+          online: Boolean(s.online),
+          startedAt:
+            typeof s.startedAt === 'number' && s.startedAt > 0 ? Math.floor(s.startedAt) : Date.now(),
+          lastSeenAt:
+            typeof s.lastSeenAt === 'number' && s.lastSeenAt > 0 ? Math.floor(s.lastSeenAt) : Date.now(),
+          dateKey:
+            typeof s.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.dateKey)
+              ? s.dateKey
+              : new Date().toISOString().slice(0, 10),
+          userAgent: String(s.userAgent || req.headers['user-agent'] || '').slice(0, 300),
+          path: String(s.path || '/').slice(0, 120),
+        };
+        writes.push({
+          update: {
+            name: `${baseDocPath}/telemetry_sessions/${encodeURIComponent(cleanSession.sessionId)}`,
+            fields: toFirestoreRestFields(cleanSession),
+          },
+        });
+      }
+
+      // 2. Queued events + daily increments
+      const rawEvents = Array.isArray(payload.events)
+        ? payload.events.slice(0, 40)
+        : payload.event && typeof payload.event === 'object'
+        ? [payload.event]
+        : [];
+
+      const dailyAggByDate: Record<
+        string,
+        {
+          lastEventAt: number;
+          increments: Record<string, number>;
+        }
+      > = {};
+
+      const allowedTypes = new Set([
+        'app_open',
+        'google_login',
+        'question_answered',
+        'simulado_completed',
+        'quat_used',
+        'strive_used',
+        'mode_view',
+        'ai_model_error',
+        'feature_used',
+        'app_crash',
+      ]);
+
+      for (const ev of rawEvents) {
+        if (!ev || typeof ev !== 'object') continue;
+        const eventId = String(ev.eventId || '').trim().slice(0, 128);
+        const type = String(ev.type || '').trim();
+        if (!eventId || !allowedTypes.has(type)) continue;
+
+        const createdAt =
+          typeof ev.createdAt === 'number' && ev.createdAt > 0 ? Math.floor(ev.createdAt) : Date.now();
+        const dateKey =
+          typeof ev.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ev.dateKey)
+            ? ev.dateKey
+            : new Date(createdAt).toISOString().slice(0, 10);
+
+        const cleanEvent = {
+          eventId,
+          type,
+          sessionId: String(ev.sessionId || s?.sessionId || 'ses_anon').slice(0, 128),
+          visitorId: String(ev.visitorId || s?.visitorId || 'vis_anon').slice(0, 128),
+          uid: 'anon',
+          email: '',
+          provider: 'local',
+          userHash: String(ev.userHash || s?.userHash || 'anon').slice(0, 32),
+          detail: String(ev.detail || '').slice(0, 240),
+          createdAt,
+          dateKey,
+        };
+
+        writes.push({
+          update: {
+            name: `${baseDocPath}/telemetry_events/${encodeURIComponent(cleanEvent.eventId)}`,
+            fields: toFirestoreRestFields(cleanEvent),
+          },
+          currentDocument: { exists: false },
+        });
+
+        if (!dailyAggByDate[dateKey]) {
+          dailyAggByDate[dateKey] = { lastEventAt: createdAt, increments: {} };
+        }
+        if (createdAt > dailyAggByDate[dateKey].lastEventAt) {
+          dailyAggByDate[dateKey].lastEventAt = createdAt;
+        }
+        const counterField =
+          type === 'app_open'
+            ? 'appOpens'
+            : type === 'google_login'
+            ? 'googleLogins'
+            : type === 'question_answered'
+            ? 'questionsAnswered'
+            : type === 'simulado_completed'
+            ? 'simuladosCompleted'
+            : type === 'quat_used'
+            ? 'quatUses'
+            : type === 'strive_used'
+            ? 'striveUses'
+            : '';
+        if (counterField) {
+          dailyAggByDate[dateKey].increments[counterField] =
+            (dailyAggByDate[dateKey].increments[counterField] || 0) + 1;
+        }
+      }
+
+      for (const [dateKey, agg] of Object.entries(dailyAggByDate)) {
+        const docName = `${baseDocPath}/telemetry_daily/${encodeURIComponent(dateKey)}`;
+        writes.push({
+          update: {
+            name: docName,
+            fields: toFirestoreRestFields({
+              dateKey,
+              lastEventAt: agg.lastEventAt,
+            }),
+          },
+          updateMask: { fieldPaths: ['dateKey', 'lastEventAt'] },
+        });
+        const fieldTransforms = Object.entries(agg.increments).map(([fieldPath, count]) => ({
+          fieldPath,
+          increment: { integerValue: String(count) },
+        }));
+        if (fieldTransforms.length > 0) {
+          writes.push({
+            transform: {
+              document: docName,
+              fieldTransforms,
+            },
+          });
+        }
+      }
+
+      if (writes.length > 0) {
+        await fetch(commitUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ writes }),
+        });
+      }
+
+      res.status(200).json({ status: 'ok', count: writes.length });
+    } catch {
+      // Never return an error status to client telemetry background flushes
+      res.status(200).json({ status: 'ignored' });
+    }
+  });
+
+  // Diagnostic report endpoint (development only)
   app.post('/api/diagnostic-report', (req, res) => {
+    if (process.env.NODE_ENV === 'production') {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
     try {
       const targetPath = path.resolve(__dirname, 'carousel-diagnostic.json');
       fs.writeFileSync(targetPath, JSON.stringify(req.body ?? {}, null, 2));
@@ -229,17 +533,26 @@ async function startServer() {
   // Isolated /report portal submission endpoint
   app.post('/api/report', async (req, res) => {
     try {
+      const rateLimit = reportRateLimiter(getClientIp(req));
+      if (!rateLimit.allowed) {
+        res.setHeader('Retry-After', String(rateLimit.retryAfterSec));
+        res.status(429).json({
+          error: 'Muitos envios em pouco tempo. Tente novamente em alguns minutos.',
+        });
+        return;
+      }
+
       const body = req.body ?? {};
       const reportEntry = {
         id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         receivedAt: new Date().toISOString(),
-        category: String(body.category || 'general'),
+        category: String(body.category || 'general').trim().slice(0, 40),
         rating: typeof body.rating === 'number' ? body.rating : undefined,
-        subject: String(body.subject || '').trim(),
-        message: String(body.message || '').trim(),
-        contactInfo: String(body.contactInfo || '').trim(),
-        theme: String(body.theme || '').trim(),
-        userAgent: String(body.userAgent || req.headers['user-agent'] || ''),
+        subject: String(body.subject || '').trim().slice(0, 200),
+        message: String(body.message || '').trim().slice(0, 4000),
+        contactInfo: String(body.contactInfo || '').trim().slice(0, 200),
+        theme: String(body.theme || '').trim().slice(0, 40),
+        userAgent: String(body.userAgent || req.headers['user-agent'] || '').slice(0, 600),
       };
 
       const reportsFilePath = path.resolve(__dirname, 'reports-log.json');
@@ -584,11 +897,10 @@ async function startServer() {
     }
   });
 
-  // Ephemeral Auth Token endpoint for Gemini Live API WebSocket sessions
+  // Ephemeral Auth Token endpoint for Gemini Live API WebSocket sessions (Strict BYOK)
   app.post('/api/gemini/live-token', async (req, res) => {
     const clientApiKey = extractClientByokKey(req);
-    const effectiveKey = clientApiKey || String(process.env.GEMINI_API_KEY || '').trim();
-    if (!effectiveKey) {
+    if (!clientApiKey) {
       res.status(401).json({
         error: 'Chave Gemini (BYOK) ausente para gerar token efêmero da Live API.',
       });
@@ -597,9 +909,9 @@ async function startServer() {
 
     try {
       const ai = new GoogleGenAI({
-        apiKey: effectiveKey,
+        apiKey: clientApiKey,
         httpOptions: {
-          apiVersion: 'v1alpha',
+          apiVersion: 'v1beta',
           headers: {
             'User-Agent': 'aistudio-build',
           },
@@ -608,7 +920,7 @@ async function startServer() {
       const authToken = await ai.authTokens.create({
         config: {
           uses: 1,
-          httpOptions: { apiVersion: 'v1alpha' },
+          httpOptions: { apiVersion: 'v1beta' },
         },
       });
       if (!authToken?.name) {
@@ -665,6 +977,12 @@ async function startServer() {
       (res as any).flushHeaders();
     }
 
+    const flushStream = () => {
+      if (typeof (res as any).flush === 'function') {
+        (res as any).flush();
+      }
+    };
+
     // Immediate real SSE event upon HTTP 200 stream establishment so client enters "Pensando (model)..."
     res.write(
       `data: ${JSON.stringify({
@@ -674,6 +992,7 @@ async function startServer() {
         upstreamModelUsed: resolvedModel,
       })}\n\n`
     );
+    flushStream();
 
     try {
       const ai = createByokGenAIClient(clientApiKey);
@@ -695,7 +1014,10 @@ async function startServer() {
           const reqConfig: Record<string, any> = currentThinking
             ? {
                 ...baseConfig,
-                thinkingConfig: { thinkingLevel: currentThinking },
+                thinkingConfig: {
+                  thinkingLevel: currentThinking,
+                  includeThoughts: true,
+                },
               }
             : { ...baseConfig };
           delete reqConfig.maxOutputTokens;
@@ -778,12 +1100,25 @@ async function startServer() {
 
         const parts = (c.candidates?.[0]?.content?.parts || []) as any[];
         let visibleChunkText = '';
-        let hasThoughtPart = false;
+        let hasThoughtWithoutText = false;
 
         if (parts.length > 0) {
           for (const p of parts) {
             if (p?.thought) {
-              hasThoughtPart = true;
+              if (typeof p?.text === 'string') {
+                res.write(
+                  `data: ${JSON.stringify({
+                    thought: true,
+                    thoughtText: p.text,
+                    phase: 'thinking',
+                    modelUsed: resolvedModel,
+                    upstreamModelUsed: resolvedModel,
+                  })}\n\n`
+                );
+                flushStream();
+              } else {
+                hasThoughtWithoutText = true;
+              }
             } else if (typeof p?.text === 'string' && p.text.length > 0) {
               visibleChunkText += p.text;
             }
@@ -799,7 +1134,7 @@ async function startServer() {
           }
         }
 
-        if (hasThoughtPart && !visibleChunkText) {
+        if (hasThoughtWithoutText && !visibleChunkText) {
           res.write(
             `data: ${JSON.stringify({
               thought: true,
@@ -808,6 +1143,7 @@ async function startServer() {
               upstreamModelUsed: resolvedModel,
             })}\n\n`
           );
+          flushStream();
         }
 
         if (visibleChunkText) {
@@ -820,6 +1156,7 @@ async function startServer() {
               upstreamModelUsed: resolvedModel,
             })}\n\n`
           );
+          flushStream();
         }
       }
 

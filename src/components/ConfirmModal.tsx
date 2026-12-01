@@ -35,11 +35,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
   return (
     <div 
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 theme-backdrop-vignette"
       onClick={onCancel}
     >
       <div 
-        className="theme-card border border-border w-full max-w-md rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 relative"
+        className="theme-card theme-modal-enter border border-border w-full max-w-md rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 relative"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

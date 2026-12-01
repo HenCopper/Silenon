@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   CheckCircle2, 
-  Sparkles, 
+  BookOpen, 
   ChevronDown, 
   ChevronUp, 
   BrainCircuit, 
@@ -137,8 +137,8 @@ export const ResolutionSection: React.FC<ResolutionSectionProps> = ({
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-accent text-xs font-semibold">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Comentário Pedagógico</span>
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>{isCorrect ? 'Comentário Pedagógico' : 'Análise da alternativa marcada'}</span>
             </div>
             {isGenerating && !singlePedagogicalComment && (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
