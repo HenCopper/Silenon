@@ -1,16 +1,43 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Menu, 
-  Flame, 
-  Award, 
-  Pause, 
-  Play
+import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'motion/react';
+import {
+  Flame,
+  Award,
+  Pause,
+  Play,
 } from 'lucide-react';
 import { StudyMode, UserStatistics, FilterState, ThemeMode, UserAccount } from '../types/question';
 import { SilenonLogo } from './SilenonLogo';
 import { DraggableModeSwitcher } from './DraggableModeSwitcher';
 import { DraggableThemeSwitcher } from './DraggableThemeSwitcher';
 import { GeminiIcon } from './icons/BrandIcons';
+
+const MENU_DISCOVERY_STORAGE_KEY = 'silenon_menu_discovery_opens_v1';
+const MENU_DISCOVERY_TARGET_OPENS = 2;
+const RECENT_ACTIVITY_WINDOW_MS = 8000;
+const BAR_PATH = 'M 4 3 L 4 10 L 4 17';
+const CHEVRON_PATH = 'M 3 3 L 8 10 L 3 17';
+
+type MenuHintPhase = 'hidden' | 'bar' | 'chevron';
+
+function readMenuDiscoveryOpens(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = Number(localStorage.getItem(MENU_DISCOVERY_STORAGE_KEY) || '0');
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeMenuDiscoveryOpens(count: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(MENU_DISCOVERY_STORAGE_KEY, String(count));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
 
 interface HeaderProps {
   onToggleSidebar: () => void;
@@ -42,12 +69,12 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   onToggleSidebar,
+  isSidebarOpen,
   currentMode,
   onSelectMode,
   stats,
   theme,
   onToggleTheme,
-  onOpenAppInfo,
   onOpenXPPerformance,
   errorCount = 0,
   srsDueCount,
@@ -60,6 +87,28 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAIAssistant,
 }) => {
   const [, setIsFullscreen] = useState(false);
+  const [hintPhase, setHintPhase] = useState<MenuHintPhase>('hidden');
+  const [isDiscoveryLearned, setIsDiscoveryLearned] = useState<boolean>(
+    () => readMenuDiscoveryOpens() >= MENU_DISCOVERY_TARGET_OPENS
+  );
+
+  const prevSidebarOpenRef = useRef<boolean>(isSidebarOpen);
+  const isSidebarOpenRef = useRef<boolean>(isSidebarOpen);
+  isSidebarOpenRef.current = isSidebarOpen;
+
+  const isAnimatingRef = useRef<boolean>(false);
+  const hintTimersRef = useRef<number[]>([]);
+  const lastValidActivityAtRef = useRef<number>(0);
+  const lastOptionsInteractionAtRef = useRef<number>(0);
+  const nextAllowedAtRef = useRef<number>(Date.now() + 4500);
+
+  const clearHintTimers = () => {
+    for (const id of hintTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    hintTimersRef.current = [];
+    isAnimatingRef.current = false;
+  };
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -68,6 +117,143 @@ export const Header: React.FC<HeaderProps> = ({
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
+
+  // Track menu opens (false -> true) and permanently disable hint after 2 opens
+  useEffect(() => {
+    const wasOpen = prevSidebarOpenRef.current;
+    prevSidebarOpenRef.current = isSidebarOpen;
+
+    if (isSidebarOpen) {
+      clearHintTimers();
+      setHintPhase('hidden');
+    }
+
+    if (!wasOpen && isSidebarOpen && !isDiscoveryLearned) {
+      const nextCount = readMenuDiscoveryOpens() + 1;
+      writeMenuDiscoveryOpens(nextCount);
+      if (nextCount >= MENU_DISCOVERY_TARGET_OPENS) {
+        setIsDiscoveryLearned(true);
+      }
+    }
+  }, [isSidebarOpen, isDiscoveryLearned]);
+
+  // Activity-gated spring hint scheduler (3 reps, 30s-50s cooldown, suppressed on options / reduced-motion / open menu)
+  useEffect(() => {
+    if (typeof window === 'undefined' || isDiscoveryLearned) {
+      clearHintTimers();
+      setHintPhase('hidden');
+      return;
+    }
+
+    const prefersReducedMotion = () => {
+      try {
+        return Boolean(
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    if (prefersReducedMotion()) {
+      setHintPhase('hidden');
+      return;
+    }
+
+    const stopActiveCycle = (deferMs?: number) => {
+      if (isAnimatingRef.current) {
+        clearHintTimers();
+        setHintPhase('hidden');
+      }
+      if (typeof deferMs === 'number') {
+        nextAllowedAtRef.current = Math.max(nextAllowedAtRef.current, Date.now() + deferMs);
+      }
+    };
+
+    const runThreeRepCycle = () => {
+      if (isAnimatingRef.current || isSidebarOpenRef.current || prefersReducedMotion()) return;
+      isAnimatingRef.current = true;
+
+      const schedule = (delayMs: number, fn: () => void) => {
+        const id = window.setTimeout(fn, delayMs);
+        hintTimersRef.current.push(id);
+      };
+
+      // Emerge as vertical bar -> 3 spring bends into '>' and back -> retract
+      setHintPhase('bar');
+      let t = 180;
+      for (let rep = 0; rep < 3; rep++) {
+        schedule(t, () => setHintPhase('chevron'));
+        t += 340;
+        schedule(t, () => setHintPhase('bar'));
+        t += 260;
+      }
+      schedule(t, () => {
+        setHintPhase('hidden');
+        clearHintTimers();
+        nextAllowedAtRef.current = Date.now() + 30000 + Math.random() * 20000;
+      });
+    };
+
+    const handleScrollActivity = () => {
+      lastValidActivityAtRef.current = Date.now();
+    };
+
+    const handlePointerOrContextActivity = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      if (target.closest('[data-question-options="true"]')) {
+        lastOptionsInteractionAtRef.current = Date.now();
+        stopActiveCycle(RECENT_ACTIVITY_WINDOW_MS);
+        return;
+      }
+
+      if (target.closest('#header-menu-logo-btn')) {
+        return;
+      }
+
+      lastValidActivityAtRef.current = Date.now();
+    };
+
+    window.addEventListener('scroll', handleScrollActivity, { capture: true, passive: true });
+    window.addEventListener('pointerdown', handlePointerOrContextActivity, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('contextmenu', handlePointerOrContextActivity, {
+      capture: true,
+      passive: true,
+    });
+
+    const intervalId = window.setInterval(() => {
+      if (isAnimatingRef.current || isSidebarOpenRef.current || prefersReducedMotion()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      const now = Date.now();
+      if (now < nextAllowedAtRef.current) return;
+
+      const lastValid = lastValidActivityAtRef.current;
+      const lastOptions = lastOptionsInteractionAtRef.current;
+
+      const hasRecentValidActivity = lastValid > 0 && now - lastValid <= RECENT_ACTIVITY_WINDOW_MS;
+      const isInteractingWithOptions =
+        lastOptions > 0 &&
+        (now - lastOptions <= RECENT_ACTIVITY_WINDOW_MS || lastOptions >= lastValid);
+
+      if (hasRecentValidActivity && !isInteractingWithOptions) {
+        runThreeRepCycle();
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('scroll', handleScrollActivity, { capture: true });
+      window.removeEventListener('pointerdown', handlePointerOrContextActivity, { capture: true });
+      window.removeEventListener('contextmenu', handlePointerOrContextActivity, { capture: true });
+      clearHintTimers();
+    };
+  }, [isDiscoveryLearned]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -98,6 +284,8 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const isHintVisible = hintPhase !== 'hidden';
+
   return (
     <header 
       onDoubleClick={(e) => {
@@ -111,36 +299,70 @@ export const Header: React.FC<HeaderProps> = ({
       style={{ boxSizing: 'border-box' }}
       title="Dê dois cliques em qualquer espaço livre da barra superior para alternar tela cheia"
     >
-      <div className="w-full pl-3 sm:pl-4 pr-3 sm:pr-4">
-        <div className="flex items-center justify-between h-14">
+      <div className="w-full px-2.5 sm:px-4">
+        <div className="flex items-center justify-between gap-1.5 sm:gap-2 h-14">
           
-          {/* Left: Hamburger menu toggle + Logo */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0 z-10">
+          {/* Left: Unified Logo Menu Trigger with Subtle Spring Hint (| -> >) */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 z-10">
             <button
-              id="toggle-navigation-menu-btn"
+              id="header-menu-logo-btn"
+              type="button"
               onClick={onToggleSidebar}
-              className="p-2 -ml-1 text-secondary hover:text-primary rounded-lg hover:bg-surface-hover transition-colors cursor-pointer"
+              aria-expanded={isSidebarOpen}
+              className="flex items-center gap-1.5 sm:gap-2 px-1.5 py-1 -ml-1 -my-1 rounded-lg hover:bg-surface-hover transition-colors cursor-pointer group text-left min-w-0"
               title="Menu Lateral (Ctrl+B)"
               aria-label="Menu Lateral"
             >
-              <Menu className="w-5 h-5" />
-            </button>
+              <motion.span
+                aria-hidden="true"
+                initial={false}
+                animate={{
+                  width: isHintVisible ? 10 : 0,
+                  opacity: hintPhase === 'chevron' ? 1 : hintPhase === 'bar' ? 0.72 : 0,
+                  marginRight: isHintVisible ? 1 : 0,
+                }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 420,
+                  damping: 26,
+                  mass: 0.65,
+                }}
+                className="inline-flex items-center justify-center overflow-visible shrink-0 text-accent pointer-events-none"
+              >
+                <svg
+                  width="10"
+                  height="20"
+                  viewBox="0 0 10 20"
+                  fill="none"
+                  className="overflow-visible shrink-0"
+                >
+                  <motion.path
+                    initial={false}
+                    animate={{
+                      d: hintPhase === 'chevron' ? CHEVRON_PATH : BAR_PATH,
+                    }}
+                    transition={{
+                      type: 'spring',
+                      stiffness: 460,
+                      damping: 18,
+                      mass: 0.65,
+                    }}
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </motion.span>
 
-            <button
-              id="header-app-info-btn"
-              onClick={onOpenAppInfo}
-              className="flex items-center gap-2 px-1.5 py-1 -my-1 rounded-lg hover:bg-surface-hover transition-colors cursor-pointer group text-left shrink-0"
-              title="Sobre o Silenon e Instalação"
-              aria-label="Abrir informações sobre o App"
-            >
               <SilenonLogo size={28} />
-              <span className="text-base sm:text-lg font-bold tracking-tight text-primary theme-text-primary group-hover:text-accent transition-colors">
+              <span className="hidden min-[380px]:inline text-base sm:text-lg font-bold tracking-tight text-primary theme-text-primary group-hover:text-accent transition-colors truncate">
                 Silenon
               </span>
             </button>
 
             {/* Current app mode indicator: only on extra large displays (>1600px) */}
-            <div className="hidden min-[1600px]:flex items-center gap-2 text-xs text-muted pl-2 border-l border-border">
+            <div className="hidden min-[1600px]:flex items-center gap-2 text-xs text-muted pl-2 border-l border-border shrink-0">
               <span className="font-medium text-secondary theme-text-secondary">
                 {getModeTitle()}
               </span>
@@ -167,8 +389,8 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* Right Controls: Streak & XP Badge, Shortcuts, Draggable Theme, Pause */}
-          <div className="flex items-center gap-2 shrink-0 z-10 ml-auto">
+          {/* Right Controls: Streak & XP Badge, AI Assistant, Draggable Theme, Pause */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 z-10 ml-auto">
             {/* Streak & XP Indicator (Optional: only shown when there's abundant horizontal space >= 2xl / 1400px) */}
             <button
               id="header-xp-panel-btn"

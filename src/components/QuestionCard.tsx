@@ -757,7 +757,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       
       {/* Harmonized Top Metadata Header & Action Bar (Single Clean Compact Line) */}
       <div className="space-y-2.5 pb-4 border-b border-border">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: Single Clean Compact Metadata Line */}
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs min-w-0 flex-1">
             {showQuestionNumber && (
@@ -802,7 +802,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           </div>
 
           {/* Right: Standardized Timer, Ocultar Gabarito & Bookmark */}
-          <div className="flex items-center gap-2 text-xs shrink-0 ml-auto">
+          <div className="flex flex-wrap items-center justify-end gap-2 text-xs max-w-full ml-auto">
             {onToggleBlindMode && (
               <button
                 type="button"
@@ -974,7 +974,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       )}
 
       {/* Options List - Sleek, minimalist IDE / Document items with Touch Drag & Mouse elimination */}
-      <div className="space-y-2.5 pt-0.5" data-question-selectable="true">
+      <div className="space-y-2.5 pt-0.5" data-question-selectable="true" data-question-options="true">
         {question.options.map((opt) => {
           const isSelected = selectedLetter === opt.letter;
           const isStriked = currentDisplayedStrikes.includes(opt.letter);

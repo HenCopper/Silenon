@@ -7,7 +7,7 @@
   "scope": "/",
   "display": "fullscreen",
   "display_override": ["fullscreen", "window-controls-overlay", "standalone"],
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#100300",
   "theme_color": "#100300",
   "categories": ["education", "productivity"],

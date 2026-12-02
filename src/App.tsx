@@ -990,7 +990,7 @@ export default function App() {
     };
 
     if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(prefetchChunks, { timeout: 1500 });
+      const idleId = win.requestIdleCallback(prefetchChunks, { timeout: 3000 });
       return () => {
         if (typeof win.cancelIdleCallback === 'function') {
           win.cancelIdleCallback(idleId);
@@ -998,7 +998,7 @@ export default function App() {
       };
     }
 
-    const timerId = window.setTimeout(prefetchChunks, 1200);
+    const timerId = window.setTimeout(prefetchChunks, 2500);
     return () => window.clearTimeout(timerId);
   }, []);
 
@@ -1566,6 +1566,10 @@ export default function App() {
             onSelectTheme={handleToggleTheme}
             dailyGoalXP={validStats.daily_goal_xp}
             onUpdateDailyGoalXP={handleUpdateDailyGoalXP}
+            foreignLanguage={selectedLanguageOption}
+            onSelectForeignLanguage={(lang) =>
+              handleUpdateUserAccount({ ...userAccount, foreign_language: lang })
+            }
             databasesCount={databases.length}
             totalQuestions={validQuestions.length}
             onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}

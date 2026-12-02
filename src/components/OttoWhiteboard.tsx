@@ -162,6 +162,9 @@ const WhiteboardNoteContent: React.FC<WhiteboardNoteContentProps> = ({
           <button
             key={`${keyPrefix}-g-${idx}`}
             type="button"
+            data-glossary-term="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -899,7 +902,8 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         target.closest('button') ||
         target.closest('textarea') ||
         target.closest('input') ||
-        target.closest('[data-whiteboard-note="true"]')
+        target.closest('[data-whiteboard-note="true"]') ||
+        target.closest('[data-glossary-term="true"]')
       ) {
         return;
       }
@@ -1111,18 +1115,18 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         aria-label="Otto e Lousa ao Vivo em Modo Paisagem"
       >
         {/* Minimalist Top Bar (44px) hiding default app header */}
-        <header className="h-11 px-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-11 px-3 sm:px-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <SilenonLogo size={22} />
             <span className="text-xs font-semibold text-primary truncate">
-              {examHeaderTitle} • Questão {question.sequence_id}
+              {examHeaderTitle} • Q{question.sequence_id}
             </span>
-            <span className="px-2 py-0.5 rounded-lg bg-surface border border-border text-[10px] font-medium text-secondary shrink-0">
+            <span className="hidden sm:inline-flex px-2 py-0.5 rounded-lg bg-surface border border-border text-[10px] font-medium text-secondary shrink-0">
               {question.metadata.subject}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 max-w-[65%] sm:max-w-none overflow-x-auto no-scrollbar">
             {onAutoReadWhiteboard && (
               <button
                 type="button"
@@ -1202,10 +1206,10 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
           </div>
         </header>
 
-        {/* Main Split Layout: Left 42% Question | Right 58% Infinite Whiteboard */}
-        <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
-          {/* LEFT COLUMN (42%): Fixed Scrollable Question & Options A-E */}
-          <div className="w-[42%] shrink-0 h-full overflow-y-auto border-r border-border bg-surface p-3.5 sm:p-4 space-y-3 select-text">
+        {/* Main Split Layout: Responsive vertical stack in portrait | Left 42% Question / Right 58% Whiteboard in landscape */}
+        <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
+          {/* LEFT / TOP COLUMN: Scrollable Question & Options A-E */}
+          <div className="w-full h-[38%] sm:h-full sm:w-[42%] shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-border bg-surface p-3.5 sm:p-4 space-y-3 select-text">
             <div className="text-[10px] font-bold tracking-wider uppercase text-muted">
               ENUNCIADO
             </div>
@@ -1424,6 +1428,24 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                       autoFocus={activeNoteId === note.id}
                       value={note.text}
                       onFocus={() => setActiveNoteId(note.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={() => {
+                        setActiveNoteId((prev) => (prev === note.id ? null : prev));
+                        setTextNotes((prev) => {
+                          const target = prev.find((n) => n.id === note.id);
+                          if (!target) return prev;
+                          const trimmed = target.text.trim();
+                          if (!trimmed) {
+                            return prev.filter((n) => n.id !== note.id);
+                          }
+                          return prev.map((n) => (n.id === note.id ? { ...n, text: trimmed } : n));
+                        });
+                      }}
                       onChange={(e) => {
                         const val = e.target.value;
                         setTextNotes((prev) =>

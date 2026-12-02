@@ -1,12 +1,8 @@
-import { getAIKeys } from './aiOrchestrator';
-import { requestGeminiLiveEphemeralToken } from './geminiLiveTranscribe';
+import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
+import { recordUniversalLog } from './aiTelemetry';
+import { resolveGeminiLiveApiKeys } from './geminiLiveTranscribe';
 
-export const GEMINI_LIVE_AUDIO_MODEL = 'models/gemini-3.8-live';
-
-const LIVE_WS_CONSTRAINED_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const LIVE_WS_DIRECT_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+export const GEMINI_LIVE_AUDIO_MODEL = 'gemini-3.8-live';
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.replace(/^data:[^;]+;base64,/i, '').trim();
@@ -77,70 +73,55 @@ export interface LiveAudioSynthesisResult {
   upstreamModelUsed: string;
 }
 
-export async function synthesizeSpeechViaGeminiLive(
-  textToSpeak: string
+async function runSpeechSynthesisAttempt(
+  activeTokenOrKey: string,
+  cleanText: string
 ): Promise<LiveAudioSynthesisResult> {
-  const cleanText = String(textToSpeak || '').trim();
-  if (!cleanText) {
-    throw new Error('Texto vazio para síntese de voz via Gemini Live API.');
-  }
-
-  const { geminiApiKey } = getAIKeys();
-  const cleanByok = (geminiApiKey || '').trim();
-
-  let wsUrl: string;
-  try {
-    const tokenRes = await requestGeminiLiveEphemeralToken();
-    wsUrl = `${LIVE_WS_CONSTRAINED_URL}?access_token=${encodeURIComponent(tokenRes.token || '')}`;
-  } catch (tokenErr) {
-    if (!cleanByok) {
-      throw tokenErr instanceof Error
-        ? tokenErr
-        : new Error('Chave Gemini (BYOK) ausente para síntese de voz.');
-    }
-    wsUrl = `${LIVE_WS_DIRECT_URL}?key=${encodeURIComponent(cleanByok)}`;
-  }
+  const ai = new GoogleGenAI({
+    apiKey: activeTokenOrKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  });
 
   return await new Promise<LiveAudioSynthesisResult>((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    let session: Session | null = null;
     const pcmChunks: Uint8Array[] = [];
     let detectedSampleRate = 24000;
-    let promptSent = false;
     let finished = false;
 
-    const cleanupTimeout = window.setTimeout(() => {
-      if (!finished) {
-        finished = true;
-        try {
-          ws.close();
-        } catch {
-          // Ignore
-        }
-        if (pcmChunks.length > 0) {
-          const wavBase64 = pcm16MonoBytesToWavBase64(pcmChunks, detectedSampleRate);
-          if (wavBase64) {
-            resolve({
-              audioBase64: wavBase64,
-              mimeType: 'audio/wav',
-              modelUsed: 'gemini-3.8-live',
-              upstreamModelUsed: 'gemini-3.8-live',
-            });
-            return;
-          }
-        }
-        reject(new Error('Tempo limite na síntese de áudio via Gemini Live API.'));
+    const closeSessionSafely = () => {
+      if (!session) return;
+      try {
+        session.close();
+      } catch {
+        // Ignore
       }
+      session = null;
+    };
+
+    const cleanupTimeout = window.setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      closeSessionSafely();
+      if (pcmChunks.length > 0) {
+        const wavBase64 = pcm16MonoBytesToWavBase64(pcmChunks, detectedSampleRate);
+        if (wavBase64) {
+          resolve({
+            audioBase64: wavBase64,
+            mimeType: 'audio/wav',
+            modelUsed: GEMINI_LIVE_AUDIO_MODEL,
+            upstreamModelUsed: GEMINI_LIVE_AUDIO_MODEL,
+          });
+          return;
+        }
+      }
+      reject(new Error('Tempo limite na síntese de áudio via Gemini Live API.'));
     }, 30000);
 
     const finishWithError = (errMsg: string) => {
       if (finished) return;
       finished = true;
       window.clearTimeout(cleanupTimeout);
-      try {
-        ws.close();
-      } catch {
-        // Ignore
-      }
+      closeSessionSafely();
       reject(new Error(errMsg));
     };
 
@@ -148,11 +129,7 @@ export async function synthesizeSpeechViaGeminiLive(
       if (finished) return;
       finished = true;
       window.clearTimeout(cleanupTimeout);
-      try {
-        ws.close(1000, 'turn_complete');
-      } catch {
-        // Ignore
-      }
+      closeSessionSafely();
 
       const wavBase64 = pcm16MonoBytesToWavBase64(pcmChunks, detectedSampleRate);
       if (!wavBase64) {
@@ -163,117 +140,159 @@ export async function synthesizeSpeechViaGeminiLive(
       resolve({
         audioBase64: wavBase64,
         mimeType: 'audio/wav',
-        modelUsed: 'gemini-3.8-live',
-        upstreamModelUsed: 'gemini-3.8-live',
+        modelUsed: GEMINI_LIVE_AUDIO_MODEL,
+        upstreamModelUsed: GEMINI_LIVE_AUDIO_MODEL,
       });
     };
 
-    ws.onopen = () => {
-      const setupPayload = {
-        setup: {
-          model: GEMINI_LIVE_AUDIO_MODEL,
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: 'Zephyr',
-                },
+    ai.live
+      .connect({
+        model: GEMINI_LIVE_AUDIO_MODEL,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: 'Zephyr',
               },
             },
           },
-          systemInstruction: {
-            parts: [
-              {
-                text: 'Você é um leitor neural de alta qualidade em português brasileiro. Leia em voz alta, de forma natural, clara e fiel, exatamente o texto enviado pelo usuário, sem acrescentar comentários ou perguntas extras.',
-              },
-            ],
-          },
+          systemInstruction:
+            'Você é um leitor neural de alta qualidade em português brasileiro. Leia em voz alta, de forma natural, clara e fiel, exatamente o texto enviado pelo usuário, sem acrescentar comentários ou perguntas extras.',
         },
-      };
-      ws.send(JSON.stringify(setupPayload));
-    };
+        callbacks: {
+          onopen: () => {
+            recordUniversalLog({
+              category: 'ai-flow',
+              level: 'info',
+              source: 'gemini-live-audio',
+              model: GEMINI_LIVE_AUDIO_MODEL,
+              message: 'Sessão Live Audio (TTS) aberta via @google/genai.',
+            });
+          },
+          onmessage: (msg: LiveServerMessage) => {
+            if (finished) return;
+            const serverContent = msg?.serverContent;
+            if (!serverContent) return;
 
-    ws.onmessage = async (event) => {
-      if (finished) return;
-      try {
-        const rawStr =
-          event.data instanceof Blob
-            ? await event.data.text()
-            : typeof event.data === 'string'
-            ? event.data
-            : '';
-        if (!rawStr) return;
-
-        const msg = JSON.parse(rawStr);
-
-        if (msg.error) {
-          finishWithError(
-            `Gemini Live API erro: ${msg.error?.message || JSON.stringify(msg.error)}`
-          );
-          return;
-        }
-
-        if (msg.setupComplete && !promptSent) {
-          promptSent = true;
-          ws.send(
-            JSON.stringify({
-              clientContent: {
-                turns: [
-                  {
-                    role: 'user',
-                    parts: [{ text: cleanText }],
-                  },
-                ],
-                turnComplete: true,
-              },
-            })
-          );
-          return;
-        }
-
-        const serverContent = msg.serverContent;
-        if (!serverContent) return;
-
-        const parts = serverContent?.modelTurn?.parts;
-        if (Array.isArray(parts)) {
-          for (const part of parts) {
-            const b64 = part?.inlineData?.data;
-            if (typeof b64 === 'string' && b64.trim().length > 0) {
-              const mime = String(part?.inlineData?.mimeType || '');
-              const rateMatch = mime.match(/rate=(\d+)/i);
-              if (rateMatch) {
-                const parsedRate = Number(rateMatch[1]);
-                if (Number.isFinite(parsedRate) && parsedRate > 0) {
-                  detectedSampleRate = parsedRate;
+            const parts = serverContent?.modelTurn?.parts;
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                const b64 = part?.inlineData?.data;
+                if (typeof b64 === 'string' && b64.trim().length > 0) {
+                  const mime = String(part?.inlineData?.mimeType || '');
+                  const rateMatch = mime.match(/rate=(\d+)/i);
+                  if (rateMatch) {
+                    const parsedRate = Number(rateMatch[1]);
+                    if (Number.isFinite(parsedRate) && parsedRate > 0) {
+                      detectedSampleRate = parsedRate;
+                    }
+                  }
+                  pcmChunks.push(base64ToUint8Array(b64));
                 }
               }
-              pcmChunks.push(base64ToUint8Array(b64));
             }
+
+            if (serverContent.turnComplete) {
+              finishWithAudio();
+            }
+          },
+          onerror: (event: ErrorEvent) => {
+            const errMessage = event?.message || 'WebSocket error';
+            recordUniversalLog({
+              category: 'ai-flow',
+              level: 'error',
+              source: 'gemini-live-audio',
+              model: GEMINI_LIVE_AUDIO_MODEL,
+              message: `Live Audio onerror: ${errMessage}`,
+              error: `message=${errMessage}`,
+            });
+            finishWithError(`Falha na conexão Live API para síntese de voz: ${errMessage}`);
+          },
+          onclose: (event: CloseEvent) => {
+            const code = typeof event?.code === 'number' ? event.code : 1000;
+            const reason = event?.reason || '';
+            if (!finished) {
+              recordUniversalLog({
+                category: 'ai-flow',
+                level: pcmChunks.length > 0 ? 'info' : 'error',
+                source: 'gemini-live-audio',
+                model: GEMINI_LIVE_AUDIO_MODEL,
+                message: `Live Audio onclose (code=${code}, reason=${reason || 'none'})`,
+                error:
+                  pcmChunks.length === 0
+                    ? `code=${code} | reason=${reason || 'none'}`
+                    : undefined,
+              });
+              if (pcmChunks.length > 0) {
+                finishWithAudio();
+              } else {
+                finishWithError(
+                  reason || `Gemini Live API fechou sem áudio (código ${code}).`
+                );
+              }
+            }
+          },
+        },
+      })
+      .then((connectedSession) => {
+        if (finished) {
+          try {
+            connectedSession.close();
+          } catch {
+            // Ignore
           }
+          return;
         }
-
-        if (serverContent.turnComplete) {
-          finishWithAudio();
-        }
-      } catch {
-        // Ignore malformed control frames
-      }
-    };
-
-    ws.onerror = () => {
-      finishWithError('Falha na conexão WebSocket para síntese de voz via Gemini Live API.');
-    };
-
-    ws.onclose = (ev) => {
-      if (finished) return;
-      if (pcmChunks.length > 0) {
-        finishWithAudio();
-      } else {
-        finishWithError(
-          ev?.reason || `Gemini Live API fechou sem áudio (código ${ev?.code || 1000}).`
-        );
-      }
-    };
+        session = connectedSession;
+        session.sendClientContent({
+          turns: [
+            {
+              role: 'user',
+              parts: [{ text: cleanText }],
+            },
+          ],
+          turnComplete: true,
+        });
+      })
+      .catch((connectErr: unknown) => {
+        const msg = connectErr instanceof Error ? connectErr.message : String(connectErr);
+        recordUniversalLog({
+          category: 'ai-flow',
+          level: 'error',
+          source: 'gemini-live-audio',
+          model: GEMINI_LIVE_AUDIO_MODEL,
+          message: `Live Audio connect failed: ${msg}`,
+          error: msg,
+        });
+        finishWithError(msg);
+      });
   });
+}
+
+export async function synthesizeSpeechViaGeminiLive(
+  textToSpeak: string
+): Promise<LiveAudioSynthesisResult> {
+  const cleanText = String(textToSpeak || '').trim();
+  if (!cleanText) {
+    throw new Error('Texto vazio para síntese de voz via Gemini Live API.');
+  }
+
+  const creds = await resolveGeminiLiveApiKeys();
+  const keysToTry = creds.fallbackKey
+    ? [creds.primaryKey, creds.fallbackKey]
+    : [creds.primaryKey];
+
+  let lastError: unknown = null;
+  for (let i = 0; i < keysToTry.length; i++) {
+    try {
+      return await runSpeechSynthesisAttempt(keysToTry[i], cleanText);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Falha na síntese de voz via Gemini Live API.');
 }

@@ -20,6 +20,7 @@ import {
   FileText,
   GripHorizontal,
   HelpCircle,
+  PenTool,
 } from 'lucide-react';
 import { Question } from '../types/question';
 import { LocalStorageManager } from '../lib/storage';
@@ -211,6 +212,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   // Otto Mute/Unmute & Whiteboard states
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [hasDrawnWhileMuted, setHasDrawnWhileMuted] = useState<boolean>(false);
+  const [isManualWhiteboardOpen, setIsManualWhiteboardOpen] = useState<boolean>(false);
   const [ottoHighlightedLetter, setOttoHighlightedLetter] = useState<string | undefined>(undefined);
   const [activePortraitGlossary, setActivePortraitGlossary] = useState<{
     term: string;
@@ -258,6 +260,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   }, []);
 
   const isLandscapeMode = viewportSize.w > viewportSize.h;
+  const shouldShowWhiteboard = isLandscapeMode || isManualWhiteboardOpen;
   const isCompactLandscape = isLandscapeMode && viewportSize.h <= 520;
   const popupOrientationKey = isCompactLandscape ? 'otto-landscape' : 'otto-standard';
   const popupWidthPx = isCompactLandscape
@@ -272,6 +275,24 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   const isRecordingRef = useRef<boolean>(false);
   const liveSessionRef = useRef<OttoGeminiLiveSession | null>(null);
   const liveDraftInteractionIdRef = useRef<string | null>(null);
+  const pendingLiveFallbackRef = useRef<{
+    studentText: string;
+    isProactiveResume?: boolean;
+    whiteboardSnapshotPngBase64?: string;
+    restoreDraftOnFail?: boolean;
+    questionId: number;
+  } | null>(null);
+  const executeHttpOttoFallbackRef = useRef<
+    | ((
+        fullStudentText: string,
+        opts?: {
+          isProactiveResume?: boolean;
+          whiteboardSnapshotPngBase64?: string;
+          restoreDraftOnFail?: boolean;
+        }
+      ) => Promise<void>)
+    | null
+  >(null);
   const confirmedTextRef = useRef<string>('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const whiteboardRef = useRef<OttoWhiteboardHandle | null>(null);
@@ -374,6 +395,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     setInterimTranscript('');
     setLiveStatus('idle');
     liveDraftInteractionIdRef.current = null;
+    pendingLiveFallbackRef.current = null;
     if (liveSessionRef.current) {
       try {
         liveSessionRef.current.close();
@@ -403,6 +425,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     confirmedTextRef.current = '';
     setErrorBanner(null);
     setIsHistoryExpanded(false);
+    setIsManualWhiteboardOpen(false);
     setUnavailableAudioIds({});
     setSynthesizingInteractionId(null);
     setOttoHighlightedLetter(undefined);
@@ -652,6 +675,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         },
         onWhiteboardWrite: (markdown, glossary) => {
           if (currentQuestionIdRef.current !== sessionQuestion.sequence_id) return;
+          pendingLiveFallbackRef.current = null;
           const draftId = liveDraftInteractionIdRef.current || `live_turn_${Date.now()}`;
           liveDraftInteractionIdRef.current = draftId;
           activeInteractionIdRef.current = draftId;
@@ -704,6 +728,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         },
         onTurnComplete: async (turn: OttoLiveTurnRecord) => {
           if (currentQuestionIdRef.current !== sessionQuestion.sequence_id) return;
+          pendingLiveFallbackRef.current = null;
           const draftIdToRemove = liveDraftInteractionIdRef.current;
           liveDraftInteractionIdRef.current = null;
           setPendingStudentText(null);
@@ -789,10 +814,25 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
             });
           });
         },
-        onError: (msg) => {
+        onError: () => {
           setIsLoadingAI(false);
-          const friendly = mapToStudentFriendlyError(msg);
-          setErrorBanner(friendly.displayText);
+          const pending = pendingLiveFallbackRef.current;
+          if (pending && pending.questionId === currentQuestionIdRef.current) {
+            pendingLiveFallbackRef.current = null;
+            if (liveSessionRef.current === session) {
+              try {
+                session.close();
+              } catch {
+                // Ignore
+              }
+              liveSessionRef.current = null;
+            }
+            void executeHttpOttoFallbackRef.current?.(pending.studentText, {
+              isProactiveResume: pending.isProactiveResume,
+              whiteboardSnapshotPngBase64: pending.whiteboardSnapshotPngBase64,
+              restoreDraftOnFail: pending.restoreDraftOnFail,
+            });
+          }
         },
         onClose: () => {
           isRecordingRef.current = false;
@@ -801,6 +841,18 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           setIsLoadingAI(false);
           setInterimTranscript('');
           setLiveStatus('idle');
+          if (liveSessionRef.current === session) {
+            liveSessionRef.current = null;
+          }
+          const pending = pendingLiveFallbackRef.current;
+          if (pending && pending.questionId === currentQuestionIdRef.current) {
+            pendingLiveFallbackRef.current = null;
+            void executeHttpOttoFallbackRef.current?.(pending.studentText, {
+              isProactiveResume: pending.isProactiveResume,
+              whiteboardSnapshotPngBase64: pending.whiteboardSnapshotPngBase64,
+              restoreDraftOnFail: pending.restoreDraftOnFail,
+            });
+          }
         },
       },
     });
@@ -860,6 +912,14 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       isRecordingRef.current = false;
       setIsRecording(false);
       setInterimTranscript('');
+      if (liveSessionRef.current) {
+        try {
+          liveSessionRef.current.close();
+        } catch {
+          // Ignore
+        }
+        liveSessionRef.current = null;
+      }
       const rawErr = String(err?.name || err?.message || '').toLowerCase();
       if (
         rawErr.includes('notallowed') ||
@@ -867,14 +927,19 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         rawErr.includes('denied')
       ) {
         setErrorBanner('Microfone bloqueado no navegador.');
+      } else if (draftTranscript.trim()) {
+        const textToSubmit = draftTranscript.trim();
+        setDraftTranscript('');
+        confirmedTextRef.current = '';
+        void executeHttpOttoFallbackRef.current?.(textToSubmit, {
+          restoreDraftOnFail: true,
+        });
       } else {
-        const friendly = mapToStudentFriendlyError(
-          err?.message || 'Não foi possível iniciar a sessão ao vivo no gemini-3.8-live.'
-        );
-        setErrorBanner(friendly.displayText);
+        setErrorBanner('Voz ao vivo indisponível agora. Use o campo de texto.');
+        setTimeout(() => textareaRef.current?.focus(), 60);
       }
     }
-  }, [getOrConnectLiveSession, question.sequence_id]);
+  }, [getOrConnectLiveSession, question.sequence_id, draftTranscript]);
 
   // Handle Microphone button click (including Barge-in interruption or stopping active mic capture)
   const handleMicButtonClick = async () => {
@@ -1000,7 +1065,149 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     }
   };
 
-  // Submit student's reasoning to Otto (uses unified continuous gemini-3.8-live session when Gemini is available, with silent REST fallback for text-only without Gemini key)
+  // Resilient HTTP fallback (text + whiteboard) whenever Gemini Live is unavailable or drops
+  const executeHttpOttoFallback = useCallback(
+    async (
+      fullStudentText: string,
+      opts?: {
+        isProactiveResume?: boolean;
+        whiteboardSnapshotPngBase64?: string;
+        restoreDraftOnFail?: boolean;
+      }
+    ) => {
+      const targetQuestion = question;
+      const targetQuestionId = targetQuestion.sequence_id;
+      stopRecordingInternal();
+      setErrorBanner(null);
+      setPendingStudentText(fullStudentText);
+      setIsLoadingAI(true);
+
+      try {
+        const result = await runSocraticQuestionAnalysis({
+          question: targetQuestion,
+          studentTranscript: fullStudentText,
+          previousInteractions: interactions.map((i) => ({
+            studentTranscript: i.studentTranscript,
+            aiSpokenResponse: i.aiSpokenResponse,
+          })),
+          currentSelectedOption: selectedLetter,
+          currentEliminatedOptions: eliminatedOptions,
+          isProactiveResume: opts?.isProactiveResume,
+          whiteboardSnapshotPngBase64: opts?.whiteboardSnapshotPngBase64 || undefined,
+        });
+
+        if (currentQuestionIdRef.current !== targetQuestionId) return;
+
+        if (Array.isArray(result.strike_options) && result.strike_options.length > 0) {
+          result.strike_options.forEach((letter) => {
+            onStrikeOption?.(letter);
+          });
+        }
+        if (result.highlight_option) {
+          setOttoHighlightedLetter(result.highlight_option);
+        }
+
+        const stemSummary =
+          targetQuestion.stem.full_text.length > 260
+            ? `${targetQuestion.stem.full_text.slice(0, 260)}...`
+            : targetQuestion.stem.full_text;
+        const questionStemAndAnswer = `Enunciado (#${targetQuestion.sequence_id}): ${stemSummary} | Gabarito Oficial: Alternativa ${targetQuestion.resolution.deduced_answer}`;
+        const questionTags = Array.from(
+          new Set([targetQuestion.metadata.subject, ...(targetQuestion.metadata.topics || [])])
+        );
+
+        const { thread, interaction } = await saveQuestionInteraction({
+          questionId: targetQuestion.sequence_id,
+          subject: targetQuestion.metadata.subject,
+          questionTags,
+          questionStemAndAnswer,
+          studentTranscript: fullStudentText,
+          aiInternalReasoning: result.internal_reasoning,
+          aiSpokenResponse: result.spoken_response,
+          whiteboardMarkdown: result.whiteboard_markdown,
+          strikeOptions: result.strike_options,
+          highlightOption: result.highlight_option,
+          responseType: result.response_type,
+          blockingTags: result.blocking_tags,
+          wasInterrupted: false,
+        });
+
+        if (currentQuestionIdRef.current !== targetQuestionId) return;
+
+        setPendingStudentText(null);
+        setInteractions(thread.interactions);
+        setIsHistoryExpanded(true);
+
+        const stepTextForEnrichment =
+          (result.whiteboard_markdown || '').trim() || result.spoken_response;
+        void runSilentOttoStepEnrichment({
+          question: targetQuestion,
+          stepText: stepTextForEnrichment,
+        }).then(async (enrichment) => {
+          if (currentQuestionIdRef.current !== targetQuestionId) return;
+          const hasGlossary = Object.keys(enrichment.glossary || {}).length > 0;
+          const hasDoubts =
+            Array.isArray(enrichment.hiddenDoubts) && enrichment.hiddenDoubts.length > 0;
+          if (!hasGlossary && !hasDoubts) return;
+
+          setInteractions((prev) =>
+            prev.map((item) =>
+              item.id === interaction.id
+                ? {
+                    ...item,
+                    glossary: hasGlossary ? enrichment.glossary : item.glossary,
+                    hiddenDoubts: hasDoubts ? enrichment.hiddenDoubts : item.hiddenDoubts,
+                  }
+                : item
+            )
+          );
+          await updateQuestionInteractionEnrichment(targetQuestionId, interaction.id, {
+            glossary: hasGlossary ? enrichment.glossary : undefined,
+            hiddenDoubts: hasDoubts ? enrichment.hiddenDoubts : undefined,
+          });
+        });
+
+        if (!isMuted && result.audioBase64 && !result.audioError) {
+          speakResponseAloud(result.spoken_response, interaction.id, {
+            preloadedAudio: {
+              audioBase64: result.audioBase64,
+              mimeType: result.mimeType || 'audio/wav',
+            },
+          });
+        } else if (!result.audioBase64 || result.audioError) {
+          setUnavailableAudioIds((prev) => ({ ...prev, [interaction.id]: true }));
+        }
+      } catch (err: any) {
+        console.error('[QuestionVoiceBar] HTTP fallback failed:', err);
+        setPendingStudentText(null);
+        if (opts?.restoreDraftOnFail) {
+          setDraftTranscript((prev) => {
+            if (prev.trim()) return prev;
+            confirmedTextRef.current = fullStudentText;
+            return fullStudentText;
+          });
+        }
+        const friendly = mapToStudentFriendlyError(err);
+        setErrorBanner(friendly.displayText);
+      } finally {
+        setIsLoadingAI(false);
+      }
+    },
+    [
+      question,
+      interactions,
+      selectedLetter,
+      eliminatedOptions,
+      isMuted,
+      onStrikeOption,
+      speakResponseAloud,
+      stopRecordingInternal,
+    ]
+  );
+
+  executeHttpOttoFallbackRef.current = executeHttpOttoFallback;
+
+  // Submit student's reasoning to Otto (uses unified continuous gemini-3.8-live session when Gemini is available, with automatic silent HTTP fallback on any Live failure)
   const handleSubmitReasoning = async (
     customText?: string,
     resumeOpts?: {
@@ -1050,6 +1257,13 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     if (canUseUnifiedLiveSession) {
       try {
         setPendingStudentText(fullStudentText);
+        pendingLiveFallbackRef.current = {
+          studentText: fullStudentText,
+          isProactiveResume: resumeOpts?.isProactiveResume,
+          whiteboardSnapshotPngBase64: snapshotPng || undefined,
+          restoreDraftOnFail: typeof customText !== 'string',
+          questionId: question.sequence_id,
+        };
         const session = await getOrConnectLiveSession();
         if (resumeOpts?.isProactiveResume && snapshotPng) {
           await session.sendWhiteboardSnapshot(snapshotPng, fullStudentText);
@@ -1058,133 +1272,27 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         }
         return;
       } catch (liveErr) {
-        if (hasGeminiKey && snapshotPng) {
-          console.warn(
-            '[QuestionVoiceBar] Live session send failed, falling back to REST:',
-            liveErr
-          );
+        pendingLiveFallbackRef.current = null;
+        if (liveSessionRef.current) {
+          try {
+            liveSessionRef.current.close();
+          } catch {
+            // Ignore
+          }
+          liveSessionRef.current = null;
         }
-      }
-    }
-
-    // Silent REST fallback when user is using text-only without a Gemini key
-    stopRecordingInternal();
-    setPendingStudentText(fullStudentText);
-    setIsLoadingAI(true);
-
-    try {
-      const result = await runSocraticQuestionAnalysis({
-        question,
-        studentTranscript: fullStudentText,
-        previousInteractions: interactions.map((i) => ({
-          studentTranscript: i.studentTranscript,
-          aiSpokenResponse: i.aiSpokenResponse,
-        })),
-        currentSelectedOption: selectedLetter,
-        currentEliminatedOptions: eliminatedOptions,
-        isProactiveResume: resumeOpts?.isProactiveResume,
-        whiteboardSnapshotPngBase64: snapshotPng || undefined,
-      });
-
-      if (Array.isArray(result.strike_options) && result.strike_options.length > 0) {
-        result.strike_options.forEach((letter) => {
-          onStrikeOption?.(letter);
-        });
-      }
-      if (result.highlight_option) {
-        setOttoHighlightedLetter(result.highlight_option);
-      }
-
-      const stemSummary =
-        question.stem.full_text.length > 260
-          ? `${question.stem.full_text.slice(0, 260)}...`
-          : question.stem.full_text;
-      const questionStemAndAnswer = `Enunciado (#${question.sequence_id}): ${stemSummary} | Gabarito Oficial: Alternativa ${question.resolution.deduced_answer}`;
-      const questionTags = Array.from(
-        new Set([question.metadata.subject, ...(question.metadata.topics || [])])
-      );
-
-      const { thread, interaction } = await saveQuestionInteraction({
-        questionId: question.sequence_id,
-        subject: question.metadata.subject,
-        questionTags,
-        questionStemAndAnswer,
-        studentTranscript: fullStudentText,
-        aiInternalReasoning: result.internal_reasoning,
-        aiSpokenResponse: result.spoken_response,
-        whiteboardMarkdown: result.whiteboard_markdown,
-        strikeOptions: result.strike_options,
-        highlightOption: result.highlight_option,
-        responseType: result.response_type,
-        blockingTags: result.blocking_tags,
-        wasInterrupted: false,
-      });
-
-      setPendingStudentText(null);
-      setInteractions(thread.interactions);
-      setIsHistoryExpanded(true);
-
-      const stepTextForEnrichment =
-        (result.whiteboard_markdown || '').trim() || result.spoken_response;
-      const questionIdForEnrichment = question.sequence_id;
-      void runSilentOttoStepEnrichment({
-        question,
-        stepText: stepTextForEnrichment,
-      }).then(async (enrichment) => {
-        if (currentQuestionIdRef.current !== questionIdForEnrichment) return;
-        const hasGlossary = Object.keys(enrichment.glossary || {}).length > 0;
-        const hasDoubts =
-          Array.isArray(enrichment.hiddenDoubts) && enrichment.hiddenDoubts.length > 0;
-        if (!hasGlossary && !hasDoubts) return;
-
-        setInteractions((prev) =>
-          prev.map((item) =>
-            item.id === interaction.id
-              ? {
-                  ...item,
-                  glossary: hasGlossary ? enrichment.glossary : item.glossary,
-                  hiddenDoubts: hasDoubts ? enrichment.hiddenDoubts : item.hiddenDoubts,
-                }
-              : item
-          )
+        console.warn(
+          '[QuestionVoiceBar] Live session failed, switching silently to HTTP fallback:',
+          liveErr
         );
-        await updateQuestionInteractionEnrichment(questionIdForEnrichment, interaction.id, {
-          glossary: hasGlossary ? enrichment.glossary : undefined,
-          hiddenDoubts: hasDoubts ? enrichment.hiddenDoubts : undefined,
-        });
-      });
-
-      if (!isMuted && result.audioBase64 && !result.audioError) {
-        speakResponseAloud(result.spoken_response, interaction.id, {
-          preloadedAudio: {
-            audioBase64: result.audioBase64,
-            mimeType: result.mimeType || 'audio/wav',
-          },
-        });
-      } else if (!result.audioBase64 || result.audioError) {
-        setUnavailableAudioIds((prev) => ({ ...prev, [interaction.id]: true }));
-        if (!isMuted) {
-          setErrorBanner(
-            result.audioError ||
-              'Falha no WebSocket gemini-3.8-live: não foi possível sintetizar a voz do Otto.'
-          );
-        }
       }
-    } catch (err: any) {
-      console.error('[QuestionVoiceBar] Error calling AI:', err);
-      setPendingStudentText(null);
-      if (typeof customText !== 'string') {
-        setDraftTranscript((prev) => {
-          if (prev.trim()) return prev;
-          confirmedTextRef.current = fullStudentText;
-          return fullStudentText;
-        });
-      }
-      const friendly = mapToStudentFriendlyError(err);
-      setErrorBanner(friendly.displayText);
-    } finally {
-      setIsLoadingAI(false);
     }
+
+    await executeHttpOttoFallback(fullStudentText, {
+      isProactiveResume: resumeOpts?.isProactiveResume,
+      whiteboardSnapshotPngBase64: snapshotPng || undefined,
+      restoreDraftOnFail: typeof customText !== 'string',
+    });
   };
 
   // Toggle Otto Mute/Unmute on Avatar Tap
@@ -1254,23 +1362,6 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       const resumeNote = `[Retomada após pausa: o aluno ${changeSummaryParts.join(' e ')}. Continue direto do ponto atual comentando o que mudou.]`;
       setHasDrawnWhileMuted(false);
 
-      const hasGeminiKey = Boolean((getAIKeys().geminiApiKey || '').trim());
-      if (hasGeminiKey || liveSessionRef.current?.isConnected()) {
-        try {
-          const session = await getOrConnectLiveSession();
-          if (snapshotPng) {
-            await session.sendWhiteboardSnapshot(snapshotPng, resumeNote);
-          } else {
-            await session.sendTextMessage(resumeNote);
-          }
-          return;
-        } catch (err: any) {
-          const friendly = mapToStudentFriendlyError(err);
-          setErrorBanner(friendly.displayText);
-          return;
-        }
-      }
-
       await handleSubmitReasoning(resumeNote, {
         isProactiveResume: true,
         whiteboardSnapshotPngBase64: snapshotPng || undefined,
@@ -1317,9 +1408,9 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
   // Keep conversation scrolled to newest exchange when popup is open
   useEffect(() => {
-    if (!isFloatingPopupOpen || isLandscapeMode) return;
+    if (!isFloatingPopupOpen || shouldShowWhiteboard) return;
     historyEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [isFloatingPopupOpen, isLandscapeMode, interactions.length, pendingStudentText, isLoadingAI]);
+  }, [isFloatingPopupOpen, shouldShowWhiteboard, interactions.length, pendingStudentText, isLoadingAI]);
 
   const handleCloseFloatingPopup = () => {
     if (isRecording && !combinedLiveTranscript.trim()) {
@@ -1328,7 +1419,16 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       stopRecordingInternal();
     }
     setErrorBanner(null);
+    setIsManualWhiteboardOpen(false);
     setIsHistoryExpanded(false);
+  };
+
+  const handleCloseWhiteboard = () => {
+    if (isManualWhiteboardOpen && !isLandscapeMode) {
+      setIsManualWhiteboardOpen(false);
+    } else {
+      handleCloseFloatingPopup();
+    }
   };
 
   const renderMicControls = (compact: boolean = false) => (
@@ -1520,8 +1620,8 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         </div>
       </div>
 
-      {/* Landscape Mode: Fullscreen Infinite Live Whiteboard with Otto */}
-      {isFloatingPopupOpen && isLandscapeMode && (() => {
+      {/* Landscape Mode or Manual Open: Fullscreen Infinite Live Whiteboard with Otto */}
+      {isFloatingPopupOpen && shouldShowWhiteboard && (() => {
         const whiteboardProps: OttoWhiteboardProps = {
           question,
           interactions,
@@ -1561,29 +1661,16 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           },
           onAutoReadWhiteboard: (snapshotPng) => {
             if (!isMuted && !isLoadingAI && hasAnyAIKey()) {
-              const hasGeminiKey = Boolean((getAIKeys().geminiApiKey || '').trim());
-              if (hasGeminiKey || liveSessionRef.current?.isConnected()) {
-                void (async () => {
-                  try {
-                    const session = await getOrConnectLiveSession();
-                    await session.sendWhiteboardSnapshot(snapshotPng);
-                  } catch (err: any) {
-                    const friendly = mapToStudentFriendlyError(err);
-                    setErrorBanner(friendly.displayText);
-                  }
-                })();
-              } else {
-                void handleSubmitReasoning('[Leitura automática da lousa]', {
-                  isProactiveResume: true,
-                  whiteboardSnapshotPngBase64: snapshotPng,
-                });
-              }
+              void handleSubmitReasoning('[Leitura da lousa]', {
+                isProactiveResume: true,
+                whiteboardSnapshotPngBase64: snapshotPng,
+              });
             }
           },
-          onClose: handleCloseFloatingPopup,
+          onClose: handleCloseWhiteboard,
         };
         return (
-          <OttoWhiteboardErrorBoundary onClose={handleCloseFloatingPopup}>
+          <OttoWhiteboardErrorBoundary onClose={handleCloseWhiteboard}>
             <OttoWhiteboard ref={whiteboardRef} {...whiteboardProps} />
           </OttoWhiteboardErrorBoundary>
         );
@@ -1591,7 +1678,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
       {/* Portrait Mode: Draggable Compact Floating Panel via Portal (One-handed friendly) */}
       {isFloatingPopupOpen &&
-        !isLandscapeMode &&
+        !shouldShowWhiteboard &&
         typeof document !== 'undefined' &&
         createPortal(
           <motion.div
@@ -1647,6 +1734,20 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsHistoryExpanded(true);
+                    setIsManualWhiteboardOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
+                  title="Abrir Lousa ao Vivo"
+                  aria-label="Abrir Lousa ao Vivo"
+                >
+                  <PenTool className="w-3 h-3 text-accent" />
+                  <span>Lousa</span>
+                </button>
+
                 {isSpeaking && (
                   <>
                     <button

@@ -158,21 +158,52 @@ async function computeUserHash(rawSeed: string): Promise<string> {
   return fallback;
 }
 
-function getIdentitySeed(overrides?: {
+function resolveBaseIdentity(overrides?: {
   uid?: string;
   email?: string;
   displayName?: string;
   provider?: 'google' | 'local';
-}): string {
+}): {
+  uid: string;
+  email: string;
+  displayName: string;
+  provider: 'google' | 'local';
+  seed: string;
+} {
   const fbUser = auth.currentUser;
-  const email = String(overrides?.email || fbUser?.email || '').trim().toLowerCase();
-  const uid = String(overrides?.uid || fbUser?.uid || '').trim();
+  const rawEmail = String(overrides?.email || fbUser?.email || '').trim().slice(0, 150);
+  const rawUid = String(fbUser?.uid || overrides?.uid || '').trim().slice(0, 128);
   const isGoogle =
     overrides?.provider === 'google' ||
-    Boolean(email) ||
-    Boolean(uid && uid !== 'anon' && !uid.startsWith('local_'));
-  if (!isGoogle) return 'anon';
-  return email || uid || 'anon';
+    Boolean(rawEmail) ||
+    Boolean(rawUid && rawUid !== 'anon' && !rawUid.startsWith('local_'));
+
+  if (!isGoogle) {
+    return {
+      uid: 'anon',
+      email: '',
+      displayName: 'Anônimo',
+      provider: 'local',
+      seed: 'anon',
+    };
+  }
+
+  const rawDisplayName = String(
+    overrides?.displayName ||
+      fbUser?.displayName ||
+      (rawEmail ? rawEmail.split('@')[0] : 'Usuário Google')
+  )
+    .trim()
+    .slice(0, 100);
+
+  const hasValidUid = Boolean(rawUid && rawUid !== 'anon' && !rawUid.startsWith('local_'));
+  return {
+    uid: hasValidUid ? rawUid : 'anon',
+    email: rawEmail,
+    displayName: rawDisplayName || 'Usuário Google',
+    provider: hasValidUid ? 'google' : 'local',
+    seed: rawEmail.toLowerCase() || rawUid || 'anon',
+  };
 }
 
 async function resolveAnonymousIdentity(overrides?: {
@@ -181,13 +212,13 @@ async function resolveAnonymousIdentity(overrides?: {
   displayName?: string;
   provider?: 'google' | 'local';
 }) {
-  const seed = getIdentitySeed(overrides);
-  const userHash = await computeUserHash(seed);
+  const base = resolveBaseIdentity(overrides);
+  const userHash = await computeUserHash(base.seed);
   return {
-    uid: 'anon' as const,
-    email: '' as const,
-    displayName: 'Anônimo' as const,
-    provider: 'local' as const,
+    uid: base.uid,
+    email: base.email,
+    displayName: base.displayName,
+    provider: base.provider,
     userHash,
   };
 }
@@ -198,17 +229,17 @@ function resolveAnonymousIdentitySync(overrides?: {
   displayName?: string;
   provider?: 'google' | 'local';
 }) {
-  const seed = getIdentitySeed(overrides);
+  const base = resolveBaseIdentity(overrides);
   let userHash = 'anon';
-  if (seed && seed !== 'anon' && !seed.startsWith('local_')) {
-    userHash = userHashCache.get(seed) || deterministicFallbackHash(`silenon_v1:${seed}`);
-    userHashCache.set(seed, userHash);
+  if (base.seed && base.seed !== 'anon' && !base.seed.startsWith('local_')) {
+    userHash = userHashCache.get(base.seed) || deterministicFallbackHash(`silenon_v1:${base.seed}`);
+    userHashCache.set(base.seed, userHash);
   }
   return {
-    uid: 'anon' as const,
-    email: '' as const,
-    displayName: 'Anônimo' as const,
-    provider: 'local' as const,
+    uid: base.uid,
+    email: base.email,
+    displayName: base.displayName,
+    provider: base.provider,
     userHash,
   };
 }

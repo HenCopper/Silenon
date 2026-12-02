@@ -799,10 +799,16 @@ export class LocalStorageManager {
     return list;
   }
 
+  static getFullBackupFilename(date: Date = new Date()): string {
+    const isoDate = date.toISOString().split('T')[0];
+    return `silenon-biblioteca-completa-${isoDate}.json`;
+  }
+
   // Full System Export & Import (100% Offline Disk Portability)
   static exportFullBackup(databases: QuestionDatabase[], questions: Question[]): string {
     const backup = {
       app: 'Silenon',
+      backup_type: 'full_library_backup',
       version: '1.0.2',
       exported_at: new Date().toISOString(),
       databases: databases,

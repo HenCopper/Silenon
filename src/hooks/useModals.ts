@@ -170,6 +170,81 @@ export function useModals({
     isUserAccountModalOpen,
   ]);
 
+  // Shake-to-open Developer Debug Suite (gated upstream to authorized Admin account)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.DeviceMotionEvent === 'undefined') {
+      return;
+    }
+
+    const PEAK_THRESHOLD_MS2 = 22;
+    const PEAK_WINDOW_MS = 700;
+    const MIN_PEAK_GAP_MS = 120;
+    const COOLDOWN_MS = 3000;
+
+    let lastTriggerAt = 0;
+    let peakTimestamps: number[] = [];
+    let prevGravitySample: { x: number; y: number; z: number } | null = null;
+
+    const handleDeviceMotion = (event: DeviceMotionEvent) => {
+      const now = Date.now();
+      if (now - lastTriggerAt < COOLDOWN_MS) return;
+
+      const lin = event.acceleration;
+      const hasLinear =
+        lin !== null &&
+        typeof lin?.x === 'number' &&
+        typeof lin?.y === 'number' &&
+        typeof lin?.z === 'number';
+
+      let variationMag = 0;
+
+      if (hasLinear && lin) {
+        variationMag = Math.hypot(lin.x || 0, lin.y || 0, lin.z || 0);
+      } else {
+        const grav = event.accelerationIncludingGravity;
+        if (
+          !grav ||
+          typeof grav.x !== 'number' ||
+          typeof grav.y !== 'number' ||
+          typeof grav.z !== 'number'
+        ) {
+          return;
+        }
+        const gx = grav.x;
+        const gy = grav.y;
+        const gz = grav.z;
+        const rawMag = Math.hypot(gx, gy, gz);
+        const deltaMag = prevGravitySample
+          ? Math.hypot(
+              gx - prevGravitySample.x,
+              gy - prevGravitySample.y,
+              gz - prevGravitySample.z
+            )
+          : Math.abs(rawMag - 9.81);
+        prevGravitySample = { x: gx, y: gy, z: gz };
+        variationMag = Math.max(deltaMag, Math.abs(rawMag - 9.81));
+      }
+
+      if (variationMag > PEAK_THRESHOLD_MS2) {
+        peakTimestamps = peakTimestamps.filter((ts) => now - ts <= PEAK_WINDOW_MS);
+        const lastPeak = peakTimestamps[peakTimestamps.length - 1] || 0;
+        if (now - lastPeak >= MIN_PEAK_GAP_MS) {
+          peakTimestamps.push(now);
+        }
+        if (peakTimestamps.length >= 2) {
+          peakTimestamps = [];
+          lastTriggerAt = now;
+          attemptAdminRef.current?.();
+        }
+      }
+    };
+
+    window.addEventListener('devicemotion', handleDeviceMotion);
+    return () => {
+      window.removeEventListener('devicemotion', handleDeviceMotion);
+    };
+  }, []);
+
   // Base pause state whenever screen is paused or any modal is open
   const isBasePaused = 
     isPaused || 

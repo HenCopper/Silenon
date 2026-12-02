@@ -47,6 +47,9 @@ import {
   TelemetryEventDoc,
   TelemetrySessionDoc,
 } from '../lib/telemetry';
+import { LiveSwitch } from './ui/LiveSwitch';
+
+let keepFpsMonitorInBackgroundSession = false;
 
 interface AdminDebugModalProps {
   isOpen: boolean;
@@ -220,6 +223,17 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
   const [events, setEvents] = useState<TelemetryEventDoc[]>([]);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [monitorFpsInBackground, setMonitorFpsInBackground] = useState<boolean>(
+    () => keepFpsMonitorInBackgroundSession
+  );
+
+  const handleToggleBackgroundFps = (nextValue: boolean) => {
+    keepFpsMonitorInBackgroundSession = nextValue;
+    setMonitorFpsInBackground(nextValue);
+    if (nextValue) {
+      startFpsMonitor();
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !isAuthorizedAdmin) return;
@@ -249,7 +263,9 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
     window.addEventListener('keydown', handleKeyDown, { capture: true });
 
     return () => {
-      stopFpsMonitor();
+      if (!keepFpsMonitorInBackgroundSession) {
+        stopFpsMonitor();
+      }
       unsubscribeMonitor();
       window.clearInterval(intervalId);
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
@@ -680,6 +696,18 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
                     JS · Storage · IDB · SW · ZIP
                   </div>
                 </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-surface border border-border flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-primary">
+                  Monitorar FPS em segundo plano (sessão atual)
+                </span>
+                <LiveSwitch
+                  id="toggle-background-fps-monitor"
+                  checked={monitorFpsInBackground}
+                  onChange={handleToggleBackgroundFps}
+                  title="Manter monitoramento de FPS ativo após fechar o Modo Desenvolvedor nesta sessão"
+                />
               </div>
 
               <div className="p-4 rounded-2xl bg-surface border border-border space-y-2.5">
@@ -1650,9 +1678,7 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
                           <div className="text-danger break-words">{ev.detail}</div>
                           <div className="text-[10px] text-muted">
                             {new Date(ev.createdAt).toLocaleTimeString('pt-BR')} ·{' '}
-                            {ev.userHash && ev.userHash !== 'anon'
-                              ? `Hash #${ev.userHash.slice(0, 10)}`
-                              : ev.visitorId}
+                            {ev.email || 'Anônimo Local'} · {ev.visitorId}
                           </div>
                         </div>
                       ))}
@@ -1680,6 +1706,24 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
                         const deviceCountForUser = uHash
                           ? liveTelemetrySummary.multiDeviceHashes.get(uHash) || 1
                           : 1;
+                        const hasRealName = Boolean(
+                          s.displayName && s.displayName.trim() && s.displayName !== 'Anônimo'
+                        );
+                        const hasRealEmail = Boolean(s.email && s.email.trim());
+                        const isGoogleSession =
+                          s.provider === 'google' || hasRealEmail || hasRealName;
+                        const primaryUserLabel = isGoogleSession
+                          ? hasRealName
+                            ? s.displayName.trim()
+                            : hasRealEmail
+                            ? s.email.trim()
+                            : 'Usuário Google'
+                          : 'Anônimo Local';
+                        const secondaryEmailLabel =
+                          isGoogleSession && hasRealEmail && s.email.trim() !== primaryUserLabel
+                            ? s.email.trim()
+                            : '';
+
                         return (
                           <div
                             key={s.sessionId}
@@ -1688,8 +1732,13 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="font-semibold text-primary truncate">
-                                  {uHash ? `Usuário #${uHash.slice(2, 10)}` : 'Anônimo Local'}
+                                  {primaryUserLabel}
                                 </span>
+                                {secondaryEmailLabel && (
+                                  <span className="text-[11px] text-secondary truncate">
+                                    ({secondaryEmailLabel})
+                                  </span>
+                                )}
                                 {deviceCountForUser >= 2 && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-accent-subtle text-accent border border-accent-subtle-border text-[10px] font-bold shrink-0">
                                     2+ aparelhos ({deviceCountForUser})
@@ -1731,30 +1780,46 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
                     </p>
                   ) : (
                     <div className="space-y-2 max-h-96 overflow-y-auto">
-                      {events.map((ev) => (
-                        <div
-                          key={ev.eventId}
-                          className="p-2.5 rounded-xl bg-surface-subtle border border-border text-xs space-y-0.5 font-mono"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent text-[10px] font-bold">
-                              {ev.type}
-                            </span>
-                            <span className="text-[10px] text-muted">
-                              {new Date(ev.createdAt).toLocaleTimeString('pt-BR')}
-                            </span>
+                      {events.map((ev) => {
+                        const matchedSession = sessions.find(
+                          (s) =>
+                            s.sessionId === ev.sessionId ||
+                            (ev.uid && ev.uid !== 'anon' && s.uid === ev.uid)
+                        );
+                        const evName =
+                          matchedSession?.displayName &&
+                          matchedSession.displayName.trim() &&
+                          matchedSession.displayName !== 'Anônimo'
+                            ? matchedSession.displayName.trim()
+                            : '';
+                        const evEmail = (ev.email || matchedSession?.email || '').trim();
+                        const eventUserLabel =
+                          evName && evEmail && evName !== evEmail
+                            ? `${evName} (${evEmail})`
+                            : evName || evEmail || 'Anônimo Local';
+
+                        return (
+                          <div
+                            key={ev.eventId}
+                            className="p-2.5 rounded-xl bg-surface-subtle border border-border text-xs space-y-0.5 font-mono"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent text-[10px] font-bold">
+                                {ev.type}
+                              </span>
+                              <span className="text-[10px] text-muted">
+                                {new Date(ev.createdAt).toLocaleTimeString('pt-BR')}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-primary break-words">
+                              {ev.detail || '(sem detalhe)'}
+                            </div>
+                            <div className="text-[10px] text-secondary truncate">
+                              {eventUserLabel} · {ev.visitorId}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-primary break-words">
-                            {ev.detail || '(sem detalhe)'}
-                          </div>
-                          <div className="text-[10px] text-secondary truncate">
-                            {ev.userHash && ev.userHash !== 'anon'
-                              ? `Usuário #${ev.userHash.slice(2, 10)}`
-                              : 'Anônimo'}{' '}
-                            · {ev.visitorId}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

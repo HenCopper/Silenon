@@ -110,7 +110,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
                   Zerar todo o progresso e histórico?
                 </h3>
                 <p className="text-xs text-secondary theme-text-secondary leading-relaxed">
-                  Esta ação reiniciará todas as estatísticas, histórico de resoluções, revisões espaçadas (SRS) e cadernos. Seus bancos de questões permanecerão intactos.
+                  Esta ação apagará todas as suas estatísticas, histórico de respostas e anotações do caderno de erros. Seus bancos de questões instalados continuarão intactos.
                 </p>
               </div>
             </div>

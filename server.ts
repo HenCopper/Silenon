@@ -929,6 +929,7 @@ async function startServer() {
         });
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         token: authToken.name,
         hasClientByokKey: Boolean(clientApiKey),

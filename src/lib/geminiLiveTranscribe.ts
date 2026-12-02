@@ -1,11 +1,7 @@
-import { getAIKeys } from './aiOrchestrator';
+import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
+import { getAIKeys, recordUniversalLog } from './aiTelemetry';
 
-export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'models/gemini-3.8-live';
-
-const LIVE_WS_CONSTRAINED_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const LIVE_WS_DIRECT_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'gemini-3.8-live';
 
 export interface LiveTokenResult {
   token?: string;
@@ -45,6 +41,63 @@ export async function requestGeminiLiveEphemeralToken(): Promise<LiveTokenResult
     token: String(data.token),
     hasClientByokKey: Boolean(data.hasClientByokKey),
   };
+}
+
+export async function resolveGeminiLiveApiKeys(): Promise<{
+  primaryKey: string;
+  fallbackKey: string;
+}> {
+  const { geminiApiKey } = getAIKeys();
+  const cleanByok = (geminiApiKey || '').trim();
+
+  try {
+    const tokenRes = await requestGeminiLiveEphemeralToken();
+    const token = String(tokenRes.token || '').trim();
+    if (token) {
+      return {
+        primaryKey: token,
+        fallbackKey: cleanByok && cleanByok !== token ? cleanByok : '',
+      };
+    }
+  } catch (tokenErr) {
+    if (cleanByok) {
+      recordUniversalLog({
+        category: 'ai-flow',
+        level: 'warn',
+        source: 'gemini-live-token',
+        model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+        message: 'Token efêmero indisponível; usando chave BYOK direta no SDK Live.',
+        error: tokenErr instanceof Error ? tokenErr.message : String(tokenErr),
+      });
+      return { primaryKey: cleanByok, fallbackKey: '' };
+    }
+    throw tokenErr instanceof Error
+      ? tokenErr
+      : new Error('Chave Gemini (BYOK) ausente para conectar na Gemini Live API.');
+  }
+
+  if (cleanByok) {
+    return { primaryKey: cleanByok, fallbackKey: '' };
+  }
+  throw new Error('Chave Gemini (BYOK) ausente para conectar na Gemini Live API.');
+}
+
+function connectWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+
+    promise
+      .then((value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 function downsampleTo16kHzPcm16(input: Float32Array, sourceRate: number): Int16Array {
@@ -115,7 +168,7 @@ export interface GeminiLiveTranscriberCallbacks {
 }
 
 export class GeminiLiveTranscriber {
-  private ws: WebSocket | null = null;
+  private session: Session | null = null;
   private mediaStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -162,154 +215,174 @@ export class GeminiLiveTranscriber {
     this.mediaStream = stream;
 
     // 2. Obtém token efêmero no servidor (ou fallback BYOK direta)
-    const { geminiApiKey } = getAIKeys();
-    const cleanByok = (geminiApiKey || '').trim();
-
-    let wsUrl: string;
+    let creds: { primaryKey: string; fallbackKey: string };
     try {
-      const tokenRes = await requestGeminiLiveEphemeralToken();
-      wsUrl = `${LIVE_WS_CONSTRAINED_URL}?access_token=${encodeURIComponent(tokenRes.token || '')}`;
+      creds = await resolveGeminiLiveApiKeys();
     } catch (tokenErr) {
-      if (!cleanByok) {
-        this.stop();
-        throw tokenErr;
-      }
-      wsUrl = `${LIVE_WS_DIRECT_URL}?key=${encodeURIComponent(cleanByok)}`;
+      this.stop();
+      throw tokenErr;
     }
 
     if (this.isClosed) return;
 
-    // 3. Abre WebSocket bidirecional com Gemini Live API (models/gemini-3.8-live)
-    await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
-      this.ws = ws;
-      let settled = false;
+    // 3. Conecta via SDK oficial @google/genai (ai.live.connect)
+    const keysToTry = creds.fallbackKey
+      ? [creds.primaryKey, creds.fallbackKey]
+      : [creds.primaryKey];
 
-      const connectTimeout = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          this.stop();
-          reject(new Error('Tempo limite ao conectar com Gemini Live API para transcrição.'));
-        }
-      }, 15000);
+    let connectedSession: Session | null = null;
+    let lastError: unknown = null;
 
-      ws.onopen = () => {
-        if (this.isClosed) {
-          window.clearTimeout(connectTimeout);
-          ws.close();
-          return;
-        }
-        const setupPayload = {
-          setup: {
-            model: GEMINI_LIVE_TRANSCRIBE_MODEL,
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-            },
-            inputAudioTranscription: {},
-          },
-        };
-        ws.send(JSON.stringify(setupPayload));
-      };
+    for (let i = 0; i < keysToTry.length; i++) {
+      if (this.isClosed) return;
+      const activeKey = keysToTry[i];
+      try {
+        connectedSession = await this.openLiveSession(activeKey);
+        break;
+      } catch (err) {
+        lastError = err;
+        recordUniversalLog({
+          category: 'ai-flow',
+          level: i < keysToTry.length - 1 ? 'warn' : 'error',
+          source: 'gemini-live-transcribe',
+          model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+          message:
+            i < keysToTry.length - 1
+              ? 'Handshake Live Transcribe falhou com token efêmero; tentando BYOK direta.'
+              : 'Falha ao conectar GeminiLiveTranscriber via @google/genai.',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
 
-      ws.onmessage = async (event) => {
-        if (this.isClosed) return;
-        try {
-          const rawStr =
-            event.data instanceof Blob
-              ? await event.data.text()
-              : typeof event.data === 'string'
-              ? event.data
-              : '';
-          if (!rawStr) return;
+    if (!connectedSession) {
+      this.stop();
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Falha ao conectar com Gemini Live API para transcrição.');
+    }
 
-          const msg = JSON.parse(rawStr);
+    if (this.isClosed) {
+      try {
+        connectedSession.close();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
 
-          if (msg.setupComplete && !this.isSetupComplete) {
-            this.isSetupComplete = true;
-            window.clearTimeout(connectTimeout);
-            if (!settled) {
-              settled = true;
-              this.startPcmCaptureLoop(stream).catch((audioErr) => {
-                this.callbacks.onError?.(
-                  audioErr?.message || 'Erro ao inicializar captura PCM de áudio.'
-                );
-                this.stop();
-              });
-              this.callbacks.onReady?.();
-              resolve();
-            }
-            return;
-          }
+    this.session = connectedSession;
+    this.isSetupComplete = true;
 
-          if (msg.error) {
-            const errMessage = msg.error?.message || JSON.stringify(msg.error);
-            if (!settled) {
-              settled = true;
-              window.clearTimeout(connectTimeout);
-              this.stop();
-              reject(new Error(errMessage));
-            } else {
-              this.callbacks.onError?.(errMessage);
-            }
-            return;
-          }
-
-          const serverContent = msg.serverContent;
-          if (!serverContent) return;
-
-          const transcriptionText =
-            typeof serverContent?.inputTranscription?.text === 'string'
-              ? serverContent.inputTranscription.text
-              : typeof serverContent?.interimInputTranscription?.text === 'string'
-              ? serverContent.interimInputTranscription.text
-              : '';
-
-          if (transcriptionText) {
-            this.handleIncomingTranscriptChunk(transcriptionText);
-          }
-
-          if (serverContent.turnComplete || serverContent.generationComplete) {
-            const committed = this.currentTurnBuffer.trim();
-            if (committed) {
-              this.currentTurnBuffer = '';
-              this.callbacks.onTurnCommitted?.(committed);
-            }
-          }
-        } catch {
-          // Ignore non-JSON control frames
-        }
-      };
-
-      ws.onerror = () => {
-        window.clearTimeout(connectTimeout);
-        const msg = 'Falha na conexão WebSocket com Gemini Live API.';
-        if (!settled) {
-          settled = true;
-          this.stop();
-          reject(new Error(msg));
-        } else if (!this.isClosed) {
-          this.callbacks.onError?.(msg);
-          this.stop();
-        }
-      };
-
-      ws.onclose = (ev) => {
-        window.clearTimeout(connectTimeout);
-        if (!settled) {
-          settled = true;
-          const reason = ev?.reason || `Conexão Live API encerrada (código ${ev?.code || 1000}).`;
-          this.stop();
-          reject(new Error(reason));
-        } else if (!this.isClosed) {
-          if (this.currentTurnBuffer.trim()) {
-            this.callbacks.onTurnCommitted?.(this.currentTurnBuffer.trim());
-            this.currentTurnBuffer = '';
-          }
-          this.stop();
-          this.callbacks.onClose?.();
-        }
-      };
+    this.startPcmCaptureLoop(stream).catch((audioErr) => {
+      this.callbacks.onError?.(
+        audioErr?.message || 'Erro ao inicializar captura PCM de áudio.'
+      );
+      this.stop();
     });
+    this.callbacks.onReady?.();
+  }
+
+  private async openLiveSession(activeTokenOrKey: string): Promise<Session> {
+    const ai = new GoogleGenAI({
+      apiKey: activeTokenOrKey,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
+
+    let activeSessionRef: Session | null = null;
+    let isConnectedAttempt = false;
+
+    const sessionPromise = ai.live.connect({
+      model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+      },
+      callbacks: {
+        onopen: () => {
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: 'info',
+            source: 'gemini-live-transcribe',
+            model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+            message: 'Sessão Live Transcribe aberta via @google/genai.',
+          });
+        },
+        onmessage: (message: LiveServerMessage) => {
+          if (this.isClosed) return;
+          this.handleLiveServerMessage(message);
+        },
+        onerror: (event: ErrorEvent) => {
+          const errMessage = event?.message || 'WebSocket error';
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: 'error',
+            source: 'gemini-live-transcribe',
+            model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+            message: `Live Transcribe onerror: ${errMessage}`,
+            error: `message=${errMessage}`,
+          });
+          if (isConnectedAttempt && !this.isClosed && this.session === activeSessionRef) {
+            this.callbacks.onError?.(errMessage);
+            this.stop();
+          }
+        },
+        onclose: (event: CloseEvent) => {
+          const code = typeof event?.code === 'number' ? event.code : 1000;
+          const reason = event?.reason || '';
+          const isNormal = code === 1000 && this.isClosed;
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: isNormal ? 'info' : 'warn',
+            source: 'gemini-live-transcribe',
+            model: GEMINI_LIVE_TRANSCRIBE_MODEL,
+            message: `Live Transcribe onclose (code=${code}, reason=${reason || 'none'})`,
+            error: !isNormal ? `code=${code} | reason=${reason || 'none'}` : undefined,
+          });
+          if (isConnectedAttempt && !this.isClosed && this.session === activeSessionRef) {
+            if (this.currentTurnBuffer.trim()) {
+              this.callbacks.onTurnCommitted?.(this.currentTurnBuffer.trim());
+              this.currentTurnBuffer = '';
+            }
+            this.stop();
+            this.callbacks.onClose?.();
+          }
+        },
+      },
+    });
+
+    const session = await connectWithTimeout(
+      sessionPromise,
+      15000,
+      'Tempo limite ao conectar com Gemini Live API para transcrição.'
+    );
+    activeSessionRef = session;
+    isConnectedAttempt = true;
+    return session;
+  }
+
+  private handleLiveServerMessage(msg: LiveServerMessage): void {
+    const serverContent = msg?.serverContent as any;
+    if (!serverContent) return;
+
+    const transcriptionText =
+      typeof serverContent?.inputTranscription?.text === 'string'
+        ? serverContent.inputTranscription.text
+        : typeof serverContent?.interimInputTranscription?.text === 'string'
+        ? serverContent.interimInputTranscription.text
+        : '';
+
+    if (transcriptionText) {
+      this.handleIncomingTranscriptChunk(transcriptionText);
+    }
+
+    if (serverContent.turnComplete || serverContent.generationComplete) {
+      const committed = this.currentTurnBuffer.trim();
+      if (committed) {
+        this.currentTurnBuffer = '';
+        this.callbacks.onTurnCommitted?.(committed);
+      }
+    }
   }
 
   private handleIncomingTranscriptChunk(chunk: string): void {
@@ -334,7 +407,8 @@ export class GeminiLiveTranscriber {
     if (this.isClosed) return;
 
     const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const audioCtx = new AudioCtx({ sampleRate: 16000 });
     this.audioContext = audioCtx;
     if (audioCtx.state === 'suspended') {
@@ -349,29 +423,22 @@ export class GeminiLiveTranscriber {
     this.silentGainNode = silentGain;
 
     const emitPcmFrame = (floatSamples: Float32Array) => {
-      if (
-        this.isClosed ||
-        !this.isSetupComplete ||
-        !this.ws ||
-        this.ws.readyState !== WebSocket.OPEN
-      ) {
+      if (this.isClosed || !this.isSetupComplete || !this.session) {
         return;
       }
       const pcm16 = downsampleTo16kHzPcm16(floatSamples, audioCtx.sampleRate);
       if (pcm16.length === 0) return;
       const base64Audio = int16ToBase64(pcm16);
-      this.ws.send(
-        JSON.stringify({
-          realtimeInput: {
-            mediaChunks: [
-              {
-                mimeType: 'audio/pcm;rate=16000',
-                data: base64Audio,
-              },
-            ],
+      try {
+        this.session.sendRealtimeInput({
+          audio: {
+            mimeType: 'audio/pcm;rate=16000',
+            data: base64Audio,
           },
-        })
-      );
+        });
+      } catch {
+        // Ignore send errors on closing session
+      }
     };
 
     if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
@@ -492,18 +559,13 @@ export class GeminiLiveTranscriber {
       this.mediaStream = null;
     }
 
-    if (this.ws) {
+    if (this.session) {
       try {
-        if (
-          this.ws.readyState === WebSocket.OPEN ||
-          this.ws.readyState === WebSocket.CONNECTING
-        ) {
-          this.ws.close(1000, 'client_stop');
-        }
+        this.session.close();
       } catch {
         // Ignore
       }
-      this.ws = null;
+      this.session = null;
     }
   }
 }

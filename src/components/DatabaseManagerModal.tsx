@@ -19,6 +19,7 @@ import {
   ExternalLink,
   Loader2,
   BookOpen,
+  Info,
 } from 'lucide-react';
 import { Question, QuestionDatabase } from '../types/question';
 import { LiveSwitch } from './ui/LiveSwitch';
@@ -100,6 +101,8 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
   const [selectedCatalogTag, setSelectedCatalogTag] = useState<string>('Todos');
   const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
   const [installingCatalogId, setInstallingCatalogId] = useState<string | null>(null);
+  const [isOfflineTipOpen, setIsOfflineTipOpen] = useState<boolean>(false);
+  const offlineTipRef = useRef<HTMLDivElement>(null);
 
   // Reset internal state to original RAM state whenever modal opens or closes
   useEffect(() => {
@@ -115,7 +118,29 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
     setCatalogSearch('');
     setSelectedCatalogTag('Todos');
     setInstallingCatalogId(null);
+    setIsOfflineTipOpen(false);
   }, [isOpen]);
+
+  // Auto-dismiss floating success toast after 4s
+  useEffect(() => {
+    if (!feedback || feedback.type !== 'success') return;
+    const timerId = window.setTimeout(() => {
+      setFeedback((curr) => (curr === feedback ? null : curr));
+    }, 4000);
+    return () => window.clearTimeout(timerId);
+  }, [feedback]);
+
+  // Close offline tip popover on outside click
+  useEffect(() => {
+    if (!isOfflineTipOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (offlineTipRef.current && !offlineTipRef.current.contains(e.target as Node)) {
+        setIsOfflineTipOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [isOfflineTipOpen]);
 
   // Load Hub catalog when Explorar tab is opened
   const loadCatalog = async () => {
@@ -475,7 +500,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `silenon-backup-multi-${new Date().toISOString().split('T')[0]}.json`;
+      link.download = LocalStorageManager.getFullBackupFilename();
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -646,20 +671,12 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           style={{ scrollbarGutter: 'auto' }}
           className="p-4 sm:p-6 overflow-y-auto overflow-x-hidden space-y-6 text-xs flex-1"
         >
-          {/* Feedback Alert */}
-          {feedback && (
+          {/* Inline Feedback Alert (Errors only; Success renders as floating toast) */}
+          {feedback && feedback.type === 'error' && (
             <div 
-              className={`p-3 rounded-lg flex items-start gap-2.5 text-xs shrink-0 ${
-                feedback.type === 'success'
-                  ? 'bg-success-bg border border-success-border text-success'
-                  : 'bg-danger-bg border border-danger-border text-danger'
-              }`}
+              className="p-3 rounded-lg flex items-start gap-2.5 text-xs shrink-0 bg-danger-bg border border-danger-border text-danger"
             >
-              {feedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
-              )}
+              <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <div className="flex-1">{feedback.message}</div>
             </div>
           )}
@@ -684,14 +701,48 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <h4 className="font-semibold text-sm text-primary">
-                    Explorar mais cadernos
-                  </h4>
-                  {showTips && (
-                    <p className="text-[11px] text-muted mt-0.5 leading-relaxed">
-                      Baixe novos cadernos direto para o aparelho e estude offline.
-                    </p>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-semibold text-sm text-primary">
+                      Explorar mais cadernos
+                    </h4>
+                    {showTips && (
+                      <div ref={offlineTipRef} className="relative inline-flex">
+                        <button
+                          type="button"
+                          onClick={() => setIsOfflineTipOpen((prev) => !prev)}
+                          aria-expanded={isOfflineTipOpen}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer"
+                        >
+                          <Info className="w-3 h-3 text-accent shrink-0" />
+                          <span>Estudo offline</span>
+                        </button>
+                        {isOfflineTipOpen && (
+                          <div
+                            role="dialog"
+                            aria-label="Como funciona o estudo offline"
+                            className="absolute left-0 top-full mt-1.5 z-40 w-64 sm:w-72 p-3 rounded-xl bg-surface border border-border shadow-xl text-[11px] text-secondary leading-relaxed space-y-1.5 animate-in fade-in duration-150"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-primary">
+                                Armazenamento local e offline
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setIsOfflineTipOpen(false)}
+                                className="p-0.5 text-muted hover:text-primary cursor-pointer"
+                                aria-label="Fechar explicação offline"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <p>
+                              Cadernos baixados aqui são salvos junto com suas imagens no cache local do aparelho. Depois do download, você resolve questões e simulados normalmente sem internet.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Simple text search */}
@@ -1091,6 +1142,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     >
                       <Upload className="w-3.5 h-3.5 shrink-0" />
                       <span>Adicionar Prova</span>
+                      <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
                     </button>
                   </div>
                 </div>
@@ -1205,9 +1257,10 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                       </button>
                       <button
                         onClick={() => fileInputRef.current?.click()}
-                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                        className="theme-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
                       >
-                        Adicionar Prova
+                        <span>Adicionar Prova</span>
+                        <ExternalLink className="w-3 h-3 opacity-75 shrink-0" />
                       </button>
                       <button
                         disabled={isProcessingFile}
@@ -1373,6 +1426,26 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Floating Success Toast Overlay (does not shift modal layout) */}
+      {feedback && feedback.type === 'success' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-xl bg-success-bg border border-success-border text-success shadow-xl flex items-start gap-2.5 text-xs animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
+          <div className="flex-1 leading-snug font-medium">{feedback.message}</div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-0.5 text-success/75 hover:text-success cursor-pointer shrink-0"
+            aria-label="Fechar aviso"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <DisableTipsModal
         isOpen={isDisableTipsModalOpen}

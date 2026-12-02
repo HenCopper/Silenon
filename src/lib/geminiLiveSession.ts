@@ -1,12 +1,18 @@
+import {
+  FunctionDeclaration,
+  FunctionResponse,
+  GoogleGenAI,
+  LiveConnectConfig,
+  LiveServerMessage,
+  Modality,
+  Part,
+  Session,
+  Type,
+} from '@google/genai';
 import { Question } from '../types/question';
-import { getAIKeys } from './aiOrchestrator';
+import { recordUniversalLog } from './aiTelemetry';
 import { GEMINI_LIVE_AUDIO_MODEL } from './geminiLiveAudio';
-import { requestGeminiLiveEphemeralToken } from './geminiLiveTranscribe';
-
-const LIVE_WS_CONSTRAINED_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const LIVE_WS_DIRECT_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+import { resolveGeminiLiveApiKeys } from './geminiLiveTranscribe';
 
 export type OttoLiveConnectionStatus =
   | 'idle'
@@ -94,6 +100,64 @@ function stripSpoilerPhrases(txt: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+function connectWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+
+    promise
+      .then((value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+const OTTO_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'write_whiteboard',
+    description:
+      'Escreve anotações pedagógicas concisas em Markdown, fórmulas LaTeX ($...$ ou $$...$$) e diagramas <svg> na Lousa ao Vivo enquanto você explica o passo ao estudante.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        markdown: {
+          type: Type.STRING,
+          description:
+            'Anotação concisa em Markdown com termos-chave em **negrito**, fórmulas LaTeX ($...$ / $$...$$) e/ou <svg viewBox="0 0 220 110"> inline. Proibido revelar a letra correta.',
+        },
+        glossary: {
+          type: Type.STRING,
+          description:
+            'JSON opcional no formato {"termo técnico exato": "definição curta em 1 frase"} para sublinhar termos técnicos na lousa.',
+        },
+      },
+      required: ['markdown'],
+    },
+  },
+  {
+    name: 'strike_option',
+    description:
+      'Risca/elimina uma alternativa incorreta na tela SOMENTE após o aluno discutir explicitamente aquela letra e o erro conceitual ficar comprovado.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        letter: {
+          type: Type.STRING,
+          description:
+            'Letra da alternativa incorreta a riscar (A, B, C, D ou E). Nunca passe o gabarito.',
+        },
+      },
+      required: ['letter'],
+    },
+  },
+];
 
 const AUDIO_WORKLET_PROCESSOR_CODE = `
 class OttoLivePcmCaptureProcessor extends AudioWorkletProcessor {
@@ -200,7 +264,8 @@ export interface OttoGeminiLiveSessionOptions {
 }
 
 export class OttoGeminiLiveSession {
-  private ws: WebSocket | null = null;
+  private session: Session | null = null;
+  private isSessionOpen = false;
   private question: Question;
   private selectedLetter?: string;
   private eliminatedOptions: string[];
@@ -252,10 +317,7 @@ export class OttoGeminiLiveSession {
 
   public isConnected(): boolean {
     return Boolean(
-      !this.isClosed &&
-        this.isSetupComplete &&
-        this.ws &&
-        this.ws.readyState === WebSocket.OPEN
+      !this.isClosed && this.isSetupComplete && this.isSessionOpen && this.session
     );
   }
 
@@ -283,245 +345,202 @@ export class OttoGeminiLiveSession {
 
     this.isClosed = false;
     this.isSetupComplete = false;
+    this.isSessionOpen = false;
     this.callbacks.onStatusChange?.('conectando');
 
-    const { geminiApiKey } = getAIKeys();
-    const cleanByok = (geminiApiKey || '').trim();
-
-    let wsUrl: string;
+    let creds: { primaryKey: string; fallbackKey: string };
     try {
-      const tokenRes = await requestGeminiLiveEphemeralToken();
-      wsUrl = `${LIVE_WS_CONSTRAINED_URL}?access_token=${encodeURIComponent(tokenRes.token || '')}`;
+      creds = await resolveGeminiLiveApiKeys();
     } catch (tokenErr) {
-      if (!cleanByok) {
-        this.callbacks.onStatusChange?.('idle');
-        throw tokenErr instanceof Error
-          ? tokenErr
-          : new Error('Chave Gemini (BYOK) necessária para iniciar a sessão ao vivo do Otto.');
-      }
-      wsUrl = `${LIVE_WS_DIRECT_URL}?key=${encodeURIComponent(cleanByok)}`;
+      this.callbacks.onStatusChange?.('idle');
+      throw tokenErr instanceof Error
+        ? tokenErr
+        : new Error('Chave Gemini (BYOK) necessária para iniciar a sessão ao vivo do Otto.');
     }
 
     if (this.isClosed) return;
 
-    await this.openWebSocketWithSetup(wsUrl, true);
+    const keysToTry = creds.fallbackKey
+      ? [creds.primaryKey, creds.fallbackKey]
+      : [creds.primaryKey];
+
+    let lastError: unknown = null;
+
+    for (let i = 0; i < keysToTry.length; i++) {
+      if (this.isClosed) return;
+      const activeKey = keysToTry[i];
+      try {
+        await this.openLiveSessionWithFallback(activeKey);
+        return;
+      } catch (err) {
+        lastError = err;
+        recordUniversalLog({
+          category: 'ai-flow',
+          level: i < keysToTry.length - 1 ? 'warn' : 'error',
+          source: 'gemini-live-session',
+          model: GEMINI_LIVE_AUDIO_MODEL,
+          message:
+            i < keysToTry.length - 1
+              ? 'Handshake Otto Live falhou com token efêmero; tentando BYOK direta.'
+              : 'Falha ao conectar OttoGeminiLiveSession via @google/genai.',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    this.callbacks.onStatusChange?.('idle');
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Falha na conexão contínua com gemini-3.8-live.');
   }
 
-  private async openWebSocketWithSetup(
-    wsUrl: string,
+  private async openLiveSessionWithFallback(activeTokenOrKey: string): Promise<void> {
+    try {
+      await this.openSdkLiveSession(activeTokenOrKey, true);
+    } catch (firstErr) {
+      if (this.isClosed) return;
+      recordUniversalLog({
+        category: 'ai-flow',
+        level: 'warn',
+        source: 'gemini-live-session',
+        model: GEMINI_LIVE_AUDIO_MODEL,
+        message:
+          'Handshake inicial fechou com transcrição de áudio ativada; repetindo sem campos de transcrição.',
+        error: firstErr instanceof Error ? firstErr.message : String(firstErr),
+      });
+      await this.openSdkLiveSession(activeTokenOrKey, false);
+    }
+  }
+
+  private async openSdkLiveSession(
+    activeTokenOrKey: string,
     includeAudioTranscriptions: boolean
   ): Promise<void> {
-    return await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
-      this.ws = ws;
-      let settled = false;
-
-      const connectTimeout = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try {
-            ws.close();
-          } catch {
-            // Ignore
-          }
-          this.callbacks.onStatusChange?.('idle');
-          reject(new Error('Tempo limite ao conectar sessão contínua no gemini-3.8-live.'));
-        }
-      }, 15000);
-
-      ws.onopen = () => {
-        if (this.isClosed) {
-          window.clearTimeout(connectTimeout);
-          ws.close();
-          return;
-        }
-
-        const setupInner: Record<string, unknown> = {
-          model: GEMINI_LIVE_AUDIO_MODEL,
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: 'Zephyr',
-                },
-              },
-            },
-          },
-          systemInstruction: {
-            parts: [
-              {
-                text: buildOttoLiveSystemInstruction(
-                  this.question,
-                  this.selectedLetter,
-                  this.eliminatedOptions
-                ),
-              },
-            ],
-          },
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: 'write_whiteboard',
-                  description:
-                    'Escreve anotações pedagógicas concisas em Markdown, fórmulas LaTeX ($...$ ou $$...$$) e diagramas <svg> na Lousa ao Vivo enquanto você explica o passo ao estudante.',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: {
-                      markdown: {
-                        type: 'STRING',
-                        description:
-                          'Anotação concisa em Markdown com termos-chave em **negrito**, fórmulas LaTeX ($...$ / $$...$$) e/ou <svg viewBox="0 0 220 110"> inline. Proibido revelar a letra correta.',
-                      },
-                      glossary: {
-                        type: 'OBJECT',
-                        description:
-                          'Mapa opcional { "termo técnico exato": "definição curta em 1 frase" } para sublinhar termos técnicos na lousa.',
-                      },
-                    },
-                    required: ['markdown'],
-                  },
-                },
-                {
-                  name: 'strike_option',
-                  description:
-                    'Risca/elimina uma alternativa incorreta na tela SOMENTE após o aluno discutir explicitamente aquela letra e o erro conceitual ficar comprovado.',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: {
-                      letter: {
-                        type: 'STRING',
-                        description:
-                          'Letra da alternativa incorreta a riscar (A, B, C, D ou E). Nunca passe o gabarito.',
-                      },
-                    },
-                    required: ['letter'],
-                  },
-                },
-              ],
-            },
-          ],
-        };
-
-        if (includeAudioTranscriptions) {
-          setupInner.inputAudioTranscription = {};
-          setupInner.outputAudioTranscription = {};
-        }
-
-        ws.send(JSON.stringify({ setup: setupInner }));
-      };
-
-      ws.onmessage = async (event) => {
-        if (this.isClosed) return;
-        try {
-          const rawStr =
-            event.data instanceof Blob
-              ? await event.data.text()
-              : typeof event.data === 'string'
-              ? event.data
-              : '';
-          if (!rawStr) return;
-
-          const msg = JSON.parse(rawStr);
-
-          if (msg.error) {
-            const errMessage = msg.error?.message || JSON.stringify(msg.error);
-            if (!settled && includeAudioTranscriptions) {
-              settled = true;
-              window.clearTimeout(connectTimeout);
-              try {
-                ws.close();
-              } catch {
-                // Ignore
-              }
-              this.openWebSocketWithSetup(wsUrl, false).then(resolve).catch(reject);
-              return;
-            }
-            if (!settled) {
-              settled = true;
-              window.clearTimeout(connectTimeout);
-              this.callbacks.onStatusChange?.('idle');
-              reject(new Error(errMessage));
-            } else {
-              this.callbacks.onError?.(errMessage);
-            }
-            return;
-          }
-
-          if (msg.setupComplete && !this.isSetupComplete) {
-            this.isSetupComplete = true;
-            window.clearTimeout(connectTimeout);
-            if (this.pendingBackgroundContext && !this.hasInjectedBackgroundContext) {
-              const pending = this.pendingBackgroundContext;
-              this.pendingBackgroundContext = null;
-              this.injectBackgroundContext(pending);
-            }
-            if (!settled) {
-              settled = true;
-              this.callbacks.onStatusChange?.(
-                this.isMuted ? 'silenciado' : this.isMicActive ? 'ouvindo' : 'idle'
-              );
-              resolve();
-            }
-            return;
-          }
-
-          this.handleServerMessage(msg);
-        } catch {
-          // Ignore malformed frames
-        }
-      };
-
-      ws.onerror = () => {
-        window.clearTimeout(connectTimeout);
-        if (!settled && includeAudioTranscriptions) {
-          settled = true;
-          try {
-            ws.close();
-          } catch {
-            // Ignore
-          }
-          this.openWebSocketWithSetup(wsUrl, false).then(resolve).catch(reject);
-          return;
-        }
-        const errMsg = 'Falha na conexão WebSocket contínua com gemini-3.8-live.';
-        if (!settled) {
-          settled = true;
-          this.callbacks.onStatusChange?.('idle');
-          reject(new Error(errMsg));
-        } else if (!this.isClosed) {
-          this.callbacks.onError?.(errMsg);
-        }
-      };
-
-      ws.onclose = (ev) => {
-        window.clearTimeout(connectTimeout);
-        if (!settled && includeAudioTranscriptions && ev?.code && ev.code !== 1000) {
-          settled = true;
-          this.openWebSocketWithSetup(wsUrl, false).then(resolve).catch(reject);
-          return;
-        }
-        if (!settled) {
-          settled = true;
-          this.callbacks.onStatusChange?.('idle');
-          reject(
-            new Error(
-              ev?.reason || `Sessão gemini-3.8-live encerrada (código ${ev?.code || 1000}).`
-            )
-          );
-        } else if (!this.isClosed) {
-          this.isSetupComplete = false;
-          this.ws = null;
-          this.stopMicrophone();
-          this.callbacks.onStatusChange?.('idle');
-          this.callbacks.onClose?.();
-        }
-      };
+    const ai = new GoogleGenAI({
+      apiKey: activeTokenOrKey,
+      httpOptions: { apiVersion: 'v1beta' },
     });
+
+    const config: LiveConnectConfig = {
+      responseModalities: [Modality.AUDIO],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: 'Zephyr',
+          },
+        },
+      },
+      systemInstruction: buildOttoLiveSystemInstruction(
+        this.question,
+        this.selectedLetter,
+        this.eliminatedOptions
+      ),
+      tools: [
+        {
+          functionDeclarations: OTTO_LIVE_FUNCTION_DECLARATIONS,
+        },
+      ],
+      ...(includeAudioTranscriptions
+        ? {
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+          }
+        : {}),
+    };
+
+    let thisSession: Session | null = null;
+    let isEstablished = false;
+
+    const sessionPromise = ai.live.connect({
+      model: GEMINI_LIVE_AUDIO_MODEL,
+      config,
+      callbacks: {
+        onopen: () => {
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: 'info',
+            source: 'gemini-live-session',
+            model: GEMINI_LIVE_AUDIO_MODEL,
+            message: `Sessão Otto Live aberta via @google/genai (transcriptions=${includeAudioTranscriptions}).`,
+          });
+        },
+        onmessage: (message: LiveServerMessage) => {
+          if (this.isClosed) return;
+          this.handleServerMessage(message);
+        },
+        onerror: (event: ErrorEvent) => {
+          const errMessage = event?.message || 'WebSocket error';
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: 'error',
+            source: 'gemini-live-session',
+            model: GEMINI_LIVE_AUDIO_MODEL,
+            message: `Otto Live onerror: ${errMessage}`,
+            error: `message=${errMessage}`,
+          });
+          if (isEstablished && !this.isClosed && this.session === thisSession) {
+            this.isSessionOpen = false;
+            this.isSetupComplete = false;
+            this.callbacks.onError?.(errMessage);
+          }
+        },
+        onclose: (event: CloseEvent) => {
+          const code = typeof event?.code === 'number' ? event.code : 1000;
+          const reason = event?.reason || '';
+          const isExpectedClose = this.isClosed && code === 1000;
+          recordUniversalLog({
+            category: 'ai-flow',
+            level: isExpectedClose ? 'info' : 'warn',
+            source: 'gemini-live-session',
+            model: GEMINI_LIVE_AUDIO_MODEL,
+            message: `Otto Live onclose (code=${code}, reason=${reason || 'none'})`,
+            error: !isExpectedClose ? `code=${code} | reason=${reason || 'none'}` : undefined,
+          });
+          if (isEstablished && !this.isClosed && this.session === thisSession) {
+            this.isSessionOpen = false;
+            this.isSetupComplete = false;
+            this.session = null;
+            this.stopMicrophone();
+            this.callbacks.onStatusChange?.('idle');
+            this.callbacks.onClose?.();
+          }
+        },
+      },
+    });
+
+    const session = await connectWithTimeout(
+      sessionPromise,
+      15000,
+      'Tempo limite ao conectar sessão contínua no gemini-3.8-live.'
+    );
+
+    if (this.isClosed) {
+      try {
+        session.close();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    thisSession = session;
+    isEstablished = true;
+    this.session = session;
+    this.isSessionOpen = true;
+    this.isSetupComplete = true;
+
+    if (this.pendingBackgroundContext && !this.hasInjectedBackgroundContext) {
+      const pending = this.pendingBackgroundContext;
+      this.pendingBackgroundContext = null;
+      this.injectBackgroundContext(pending);
+    }
+
+    this.callbacks.onStatusChange?.(
+      this.isMuted ? 'silenciado' : this.isMicActive ? 'ouvindo' : 'idle'
+    );
   }
 
-  private handleServerMessage(msg: any): void {
+  private handleServerMessage(msg: LiveServerMessage): void {
     // 1. Handle top-level toolCall or modelTurn functionCall parts
     const topToolCalls = Array.isArray(msg?.toolCall?.functionCalls)
       ? msg.toolCall.functionCalls
@@ -540,7 +559,7 @@ export class OttoGeminiLiveSession {
       this.handleToolCalls(allToolCalls);
     }
 
-    const serverContent = msg?.serverContent;
+    const serverContent = msg?.serverContent as any;
     if (!serverContent) return;
 
     // 2. Server-side barge-in interruption
@@ -599,11 +618,7 @@ export class OttoGeminiLiveSession {
   }
 
   private handleToolCalls(functionCalls: any[]): void {
-    const functionResponses: Array<{
-      id?: string;
-      name: string;
-      response: Record<string, unknown>;
-    }> = [];
+    const functionResponses: FunctionResponse[] = [];
 
     for (const fc of functionCalls) {
       const name = String(fc?.name || '').trim();
@@ -614,8 +629,16 @@ export class OttoGeminiLiveSession {
         const rawMarkdown = typeof args.markdown === 'string' ? args.markdown.trim() : '';
         const cleanMarkdown = stripSpoilerPhrases(rawMarkdown);
         const glossary: Record<string, string> = {};
-        if (args.glossary && typeof args.glossary === 'object') {
-          for (const [k, v] of Object.entries(args.glossary)) {
+        let parsedGlossaryObj: unknown = args.glossary;
+        if (typeof parsedGlossaryObj === 'string' && parsedGlossaryObj.trim().startsWith('{')) {
+          try {
+            parsedGlossaryObj = JSON.parse(parsedGlossaryObj);
+          } catch {
+            parsedGlossaryObj = null;
+          }
+        }
+        if (parsedGlossaryObj && typeof parsedGlossaryObj === 'object') {
+          for (const [k, v] of Object.entries(parsedGlossaryObj as Record<string, unknown>)) {
             const term = String(k || '').trim();
             const def = String(v || '').trim();
             if (term && def) {
@@ -690,14 +713,14 @@ export class OttoGeminiLiveSession {
       }
     }
 
-    if (functionResponses.length > 0 && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          toolResponse: {
-            functionResponses,
-          },
-        })
-      );
+    if (functionResponses.length > 0 && this.isConnected() && this.session) {
+      try {
+        this.session.sendToolResponse({
+          functionResponses,
+        });
+      } catch {
+        // Ignore send errors on closing session
+      }
     }
   }
 
@@ -774,28 +797,20 @@ export class OttoGeminiLiveSession {
   }
 
   public sendAudioChunk(pcm16Base64: string): void {
-    if (
-      this.isClosed ||
-      this.isMuted ||
-      !this.isSetupComplete ||
-      !this.ws ||
-      this.ws.readyState !== WebSocket.OPEN
-    ) {
+    if (this.isClosed || this.isMuted || !this.isConnected() || !this.session) {
       return;
     }
 
-    this.ws.send(
-      JSON.stringify({
-        realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType: 'audio/pcm;rate=16000',
-              data: pcm16Base64,
-            },
-          ],
+    try {
+      this.session.sendRealtimeInput({
+        audio: {
+          mimeType: 'audio/pcm;rate=16000',
+          data: pcm16Base64,
         },
-      })
-    );
+      });
+    } catch {
+      // Ignore send errors on closing session
+    }
   }
 
   public async sendWhiteboardSnapshot(pngBase64: string, note?: string): Promise<void> {
@@ -807,20 +822,16 @@ export class OttoGeminiLiveSession {
     if (!this.isConnected()) {
       await this.connect();
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.isConnected() || !this.session) {
+      throw new Error('Sessão Gemini Live indisponível para envio da lousa.');
+    }
 
-    this.ws.send(
-      JSON.stringify({
-        realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType: 'image/png',
-              data: cleanPng,
-            },
-          ],
-        },
-      })
-    );
+    this.session.sendRealtimeInput({
+      video: {
+        mimeType: 'image/png',
+        data: cleanPng,
+      },
+    });
 
     const effectiveNote =
       (note || '').trim() ||
@@ -829,29 +840,25 @@ export class OttoGeminiLiveSession {
     this.currentStudentTranscript = effectiveNote;
     this.studentExplicitlyMentionedOptionInTurn = false;
 
-    this.ws.send(
-      JSON.stringify({
-        clientContent: {
-          turns: [
+    this.session.sendClientContent({
+      turns: [
+        {
+          role: 'user',
+          parts: [
             {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'image/png',
-                    data: cleanPng,
-                  },
-                },
-                {
-                  text: effectiveNote,
-                },
-              ],
+              inlineData: {
+                mimeType: 'image/png',
+                data: cleanPng,
+              },
+            },
+            {
+              text: effectiveNote,
             },
           ],
-          turnComplete: true,
         },
-      })
-    );
+      ],
+      turnComplete: true,
+    });
   }
 
   public async sendTextMessage(text: string, whiteboardSnapshotPngBase64?: string): Promise<void> {
@@ -861,31 +868,27 @@ export class OttoGeminiLiveSession {
     if (!this.isConnected()) {
       await this.connect();
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.isConnected() || !this.session) {
+      throw new Error('Sessão Gemini Live indisponível para envio de mensagem.');
+    }
 
     this.interruptPlayback();
     this.currentStudentTranscript = cleanText;
     this.studentExplicitlyMentionedOptionInTurn =
       /\b(alternativa|letra|op[cç][aã]o|item)\s*[a-e]\b|\b[a-e]\)\s/i.test(cleanText);
 
-    const parts: Array<Record<string, unknown>> = [];
+    const parts: Part[] = [];
     const cleanPng = (whiteboardSnapshotPngBase64 || '')
       .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, '')
       .trim();
 
     if (cleanPng) {
-      this.ws.send(
-        JSON.stringify({
-          realtimeInput: {
-            mediaChunks: [
-              {
-                mimeType: 'image/png',
-                data: cleanPng,
-              },
-            ],
-          },
-        })
-      );
+      this.session.sendRealtimeInput({
+        video: {
+          mimeType: 'image/png',
+          data: cleanPng,
+        },
+      });
       parts.push({
         inlineData: {
           mimeType: 'image/png',
@@ -896,19 +899,15 @@ export class OttoGeminiLiveSession {
 
     parts.push({ text: cleanText });
 
-    this.ws.send(
-      JSON.stringify({
-        clientContent: {
-          turns: [
-            {
-              role: 'user',
-              parts,
-            },
-          ],
-          turnComplete: true,
+    this.session.sendClientContent({
+      turns: [
+        {
+          role: 'user',
+          parts,
         },
-      })
-    );
+      ],
+      turnComplete: true,
+    });
   }
 
   public injectBackgroundContext(summaryText: string): void {
@@ -917,7 +916,7 @@ export class OttoGeminiLiveSession {
       return;
     }
 
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+    if (!this.isConnected() || !this.session) {
       this.pendingBackgroundContext = cleanSummary;
       return;
     }
@@ -931,19 +930,15 @@ export class OttoGeminiLiveSession {
     ].join('\n');
 
     try {
-      this.ws.send(
-        JSON.stringify({
-          clientContent: {
-            turns: [
-              {
-                role: 'user',
-                parts: [{ text: contextInstruction }],
-              },
-            ],
-            turnComplete: false,
+      this.session.sendClientContent({
+        turns: [
+          {
+            role: 'user',
+            parts: [{ text: contextInstruction }],
           },
-        })
-      );
+        ],
+        turnComplete: false,
+      });
     } catch {
       // Ignora silenciosamente falhas de envio de contexto de bastidor
     }
@@ -1233,6 +1228,7 @@ export class OttoGeminiLiveSession {
     if (this.isClosed) return;
     this.isClosed = true;
     this.isSetupComplete = false;
+    this.isSessionOpen = false;
 
     this.interruptPlayback();
     this.stopMicrophone();
@@ -1246,18 +1242,13 @@ export class OttoGeminiLiveSession {
       this.playbackAudioCtx = null;
     }
 
-    if (this.ws) {
+    if (this.session) {
       try {
-        if (
-          this.ws.readyState === WebSocket.OPEN ||
-          this.ws.readyState === WebSocket.CONNECTING
-        ) {
-          this.ws.close(1000, 'otto_session_close');
-        }
+        this.session.close();
       } catch {
         // Ignore
       }
-      this.ws = null;
+      this.session = null;
     }
 
     this.callbacks.onStatusChange?.('idle');

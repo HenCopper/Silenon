@@ -14,7 +14,7 @@ import {
   Cloud,
   CheckCircle2,
 } from 'lucide-react';
-import { ThemeMode, UserAccount } from '../types/question';
+import { ForeignLanguageOption, ThemeMode, UserAccount } from '../types/question';
 import { THEME_DESIGN_TOKENS } from '../lib/themeTokens';
 import { trackTelemetryEvent } from '../lib/telemetry';
 import { SilenonLogo } from './SilenonLogo';
@@ -78,6 +78,8 @@ interface WelcomeOnboardingModalProps {
   onSelectTheme: (theme: ThemeMode) => void;
   dailyGoalXP: number;
   onUpdateDailyGoalXP: (xp: number) => void;
+  foreignLanguage: ForeignLanguageOption;
+  onSelectForeignLanguage: (lang: ForeignLanguageOption) => void;
   databasesCount: number;
   totalQuestions: number;
   onOpenDatabaseManager: () => void;
@@ -114,6 +116,8 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
   onSelectTheme,
   dailyGoalXP,
   onUpdateDailyGoalXP,
+  foreignLanguage,
+  onSelectForeignLanguage,
   databasesCount,
   totalQuestions,
   onOpenDatabaseManager,
@@ -344,20 +348,13 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-primary leading-snug">
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] text-muted leading-snug mt-0.5">
-                            {opt.subtitle}
-                          </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-primary leading-snug">
+                          {opt.label}
                         </div>
-                        {isActive && (
-                          <span className="w-5 h-5 rounded-full bg-accent text-accent-contrast flex items-center justify-center shrink-0 mt-0.5">
-                            <Check className="w-3 h-3" />
-                          </span>
-                        )}
+                        <div className="text-[11px] text-muted leading-snug mt-0.5">
+                          {opt.subtitle}
+                        </div>
                       </div>
                     </button>
                   );
@@ -415,6 +412,32 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                         >
                           {preset.questionsApprox}
                         </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Foreign Language Picker */}
+              <div className="p-3.5 rounded-xl bg-surface-subtle border border-border flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-primary shrink-0">
+                  Língua Estrangeira
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 w-44 sm:w-48 shrink-0">
+                  {(['Inglês', 'Espanhol'] as ForeignLanguageOption[]).map((lang) => {
+                    const selected = foreignLanguage === lang;
+                    return (
+                      <button
+                        key={lang}
+                        type="button"
+                        onClick={() => onSelectForeignLanguage(lang)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs text-center transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-accent text-accent-contrast border-transparent font-bold shadow-xs'
+                            : 'bg-surface hover:bg-surface-hover text-primary border-border font-medium'
+                        }`}
+                      >
+                        {lang}
                       </button>
                     );
                   })}
