@@ -44,7 +44,16 @@ interface DatabaseManagerModalProps {
   databases: QuestionDatabase[];
   activeDatabaseId: string | 'all';
   onSelectDatabase: (dbId: string | 'all') => void;
-  onAddDatabase: (newDb: { name: string; filename?: string; databaseId?: string; questions: Question[] }, activateImmediately: boolean) => void;
+  onAddDatabase: (
+    newDb: {
+      name: string;
+      filename?: string;
+      databaseId?: string;
+      catalog_version?: string;
+      questions: Question[];
+    },
+    activateImmediately: boolean
+  ) => void;
   onRenameDatabase: (id: string, newName: string) => void;
   onDeleteDatabase: (id: string) => void;
   onRestoreDefault: () => void | Promise<void>;
@@ -429,6 +438,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           name: item.title || imported.name,
           filename,
           databaseId: imported.databaseId || item.id,
+          catalog_version: item.version,
           questions: imported.questions,
         },
         false
@@ -500,14 +510,15 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = LocalStorageManager.getFullBackupFilename();
+      const filename = LocalStorageManager.getFullBackupFilename();
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
       setFeedback({
         type: 'success',
-        message: 'Backup completo de todas as provas baixado com sucesso!',
+        message: `Backup completo baixado (${filename}): inclui cadernos de questões, histórico de respostas e estatísticas.`,
       });
     } catch {
       setFeedback({
@@ -1356,17 +1367,22 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     <button
                       onClick={() => backupInputRef.current?.click()}
                       className="theme-btn-secondary flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors text-center cursor-pointer whitespace-nowrap"
+                      title="Importar backup completo da biblioteca (silenon-biblioteca-completa-YYYY-MM-DD.json)"
                     >
                       Importar
                     </button>
                     <button
                       onClick={handleExportFullBackup}
                       className="theme-btn-accent flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs text-center cursor-pointer whitespace-nowrap"
+                      title="Exportar cadernos de questões junto com o histórico de respostas e estatísticas (silenon-biblioteca-completa-YYYY-MM-DD.json)"
                     >
-                      Exportar Backup
+                      Exportar Backup Completo
                     </button>
                   </div>
                 </div>
+                <p className="text-[11px] text-muted leading-snug">
+                  Exporta os cadernos de questões junto com o histórico de respostas e estatísticas (<span className="font-mono">silenon-biblioteca-completa-YYYY-MM-DD.json</span>).
+                </p>
 
                 {/* In-app Confirmation Banner for Restore */}
                 {showConfirmRestore && (

@@ -532,7 +532,13 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
   }, []);
 
   const handleAddDatabase = useCallback((
-    newDb: { name: string; filename?: string; databaseId?: string; questions: Question[] }, 
+    newDb: {
+      name: string;
+      filename?: string;
+      databaseId?: string;
+      catalog_version?: string;
+      questions: Question[];
+    }, 
     activateImmediately: boolean
   ) => {
     const { updatedDatabases, newDatabaseId } = LocalStorageManager.addDatabase(newDb, databases);
@@ -543,6 +549,20 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     }
     setCurrentIndex(0);
   }, [databases]);
+
+  const handleUpdateDatabaseFromCatalog = useCallback((
+    dbId: string,
+    payload: {
+      questions: Question[];
+      catalog_version?: string;
+      name?: string;
+      filename?: string;
+    }
+  ) => {
+    setDatabases((prevDatabases) =>
+      LocalStorageManager.updateDatabaseFromCatalog(dbId, payload, prevDatabases)
+    );
+  }, []);
 
   const handleRenameDatabase = useCallback((id: string, newName: string) => {
     const updated = LocalStorageManager.renameDatabase(id, newName, databases);
@@ -725,6 +745,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     handleSetStrikes,
     handleSelectDatabase,
     handleAddDatabase,
+    handleUpdateDatabaseFromCatalog,
     handleRenameDatabase,
     handleDeleteDatabase,
     handleRestoreDefaultDatabases,

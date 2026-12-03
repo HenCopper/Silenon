@@ -1,6 +1,7 @@
 import { Question, QuestionDatabase, SRSItem, UserAnswerRecord, UserBookmark, SimuladoResult, UserStatistics, ThemeMode, UserAccount } from '../types/question';
 import { getTodayDateString } from './srsEngine';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
+import { getQuestionContentHash } from './duplicateEngine';
 
 const STORAGE_KEYS = {
   DATABASES: 'memoriz_databases_v2',
@@ -606,7 +607,14 @@ export class LocalStorageManager {
    * Adds a new database and re-indexes questions with collision-free sequence_ids
    */
   static addDatabase(
-    newDb: { name: string; filename?: string; databaseId?: string; questions: Question[]; isDefault?: boolean },
+    newDb: {
+      name: string;
+      filename?: string;
+      databaseId?: string;
+      catalog_version?: string;
+      questions: Question[];
+      isDefault?: boolean;
+    },
     existingDatabases: QuestionDatabase[]
   ): { updatedDatabases: QuestionDatabase[]; newDatabaseId: string } {
     // 1. Calculate max sequence_id across existing questions AND existing stored answer/SRS records
@@ -645,6 +653,7 @@ export class LocalStorageManager {
       id: dbId,
       name: newDb.name,
       filename: newDb.filename,
+      ...(newDb.catalog_version ? { catalog_version: newDb.catalog_version } : {}),
       questions: normalizedQuestions,
       created_at: Date.now(),
       is_default: Boolean(newDb.isDefault),
@@ -653,6 +662,119 @@ export class LocalStorageManager {
     const updated = [...existingDatabases, createdDatabase];
     this.saveDatabases(updated);
     return { updatedDatabases: updated, newDatabaseId: dbId };
+  }
+
+  /**
+   * Updates an existing database in-place from catalog without losing study progress.
+   * Reuses existing sequence_ids by reference_code / content_hash so answers, SRS, bookmarks & simulados stay linked.
+   */
+  static updateDatabaseFromCatalog(
+    dbId: string,
+    payload: {
+      questions: Question[];
+      catalog_version?: string;
+      name?: string;
+      filename?: string;
+    },
+    existingDatabases?: QuestionDatabase[]
+  ): QuestionDatabase[] {
+    const currentList = existingDatabases ? [...existingDatabases] : this.getDatabases();
+    const targetDb = currentList.find((db) => db.id === dbId);
+    if (!targetDb) return currentList;
+
+    let maxId = 0;
+    for (const db of currentList) {
+      for (const q of db.questions) {
+        if (q.sequence_id > maxId) maxId = q.sequence_id;
+      }
+    }
+    const existingAnswers = this.getAnswers();
+    for (const qidStr of Object.keys(existingAnswers)) {
+      const qid = Number(qidStr);
+      if (!isNaN(qid) && qid > maxId) maxId = qid;
+    }
+    const existingSRS = this.getSRSItems();
+    for (const qidStr of Object.keys(existingSRS)) {
+      const qid = Number(qidStr);
+      if (!isNaN(qid) && qid > maxId) maxId = qid;
+    }
+
+    const byRefCode = new Map<string, Question>();
+    const byContentHash = new Map<string, Question>();
+    for (const eq of targetDb.questions) {
+      const refKey = String(eq.metadata?.reference_code || '').trim().toUpperCase();
+      if (refKey && !byRefCode.has(refKey)) {
+        byRefCode.set(refKey, eq);
+      }
+      const hashKey = eq.content_hash || getQuestionContentHash(eq);
+      if (hashKey && !byContentHash.has(hashKey)) {
+        byContentHash.set(hashKey, eq);
+      }
+    }
+
+    const usedSequenceIds = new Set<number>();
+    const nextName =
+      typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : targetDb.name;
+    const nextFilename =
+      typeof payload.filename === 'string' && payload.filename.trim()
+        ? payload.filename.trim()
+        : targetDb.filename;
+
+    const updatedQuestions: Question[] = payload.questions.map((rawQ, idx) => {
+      const refKey = String(rawQ.metadata?.reference_code || '').trim().toUpperCase();
+      const hashKey = rawQ.content_hash || getQuestionContentHash(rawQ);
+      const matchedExisting =
+        (refKey && byRefCode.get(refKey)) ||
+        (hashKey && byContentHash.get(hashKey)) ||
+        targetDb.questions[idx];
+
+      let assignedSeqId: number;
+      if (
+        matchedExisting &&
+        typeof matchedExisting.sequence_id === 'number' &&
+        !usedSequenceIds.has(matchedExisting.sequence_id)
+      ) {
+        assignedSeqId = matchedExisting.sequence_id;
+      } else {
+        maxId++;
+        assignedSeqId = maxId;
+      }
+      usedSequenceIds.add(assignedSeqId);
+
+      const v2q = normalizeQuestionToSchemaV2(rawQ, assignedSeqId);
+      return {
+        ...v2q,
+        sequence_id: assignedSeqId,
+        database_id: targetDb.id,
+        database_name: nextName,
+        ...(rawQ.metadata?.language_option
+          ? {
+              metadata: {
+                ...v2q.metadata,
+                language_option: rawQ.metadata.language_option,
+              },
+            }
+          : {}),
+      };
+    });
+
+    const updatedList = currentList.map((db) => {
+      if (db.id !== dbId) return db;
+      return {
+        ...db,
+        name: nextName,
+        ...(nextFilename !== undefined ? { filename: nextFilename } : {}),
+        ...(payload.catalog_version !== undefined
+          ? { catalog_version: payload.catalog_version }
+          : {}),
+        questions: updatedQuestions,
+      };
+    });
+
+    this.saveDatabases(updatedList);
+    return updatedList;
   }
 
   static getActiveDatabaseId(): string | 'all' {

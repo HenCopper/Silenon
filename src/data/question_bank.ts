@@ -1,5 +1,5 @@
 import { QuestionBankRoot, QuestionDatabase } from '../types/question';
-import { importQuestionBankFromZip, ImportedZipBankResult } from '../lib/zipBankImporter';
+import type { ImportedZipBankResult } from '../lib/zipBankImporter';
 
 export const initialQuestionBank: QuestionBankRoot = {
   schema_version: '2.0',
@@ -136,6 +136,7 @@ async function fetchAndImportDefaultZipBanks(
       type: blob.type || 'application/zip',
     });
 
+    const { importQuestionBankFromZip } = await import('../lib/zipBankImporter');
     const imported = await importQuestionBankFromZip(file);
     importedBanks.push({
       ...imported,

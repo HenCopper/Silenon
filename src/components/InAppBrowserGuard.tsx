@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { ExternalLink, Copy, Check, Compass } from 'lucide-react';
 import { SilenonLogo } from './SilenonLogo';
 
@@ -31,7 +32,23 @@ export function detectInAppBrowser(customUA?: string): InAppBrowserDetection {
   };
 }
 
-export const InAppBrowserGuard: React.FC = () => {
+export function shouldShowInAppBrowserGuard(customUA?: string): boolean {
+  const { isInApp } = detectInAppBrowser(customUA);
+  if (!isInApp) return false;
+  try {
+    return sessionStorage.getItem(SESSION_DISMISS_KEY) !== '1';
+  } catch {
+    return true;
+  }
+}
+
+export interface InAppBrowserGuardProps {
+  onVisibilityChange?: (isVisible: boolean) => void;
+}
+
+export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
+  onVisibilityChange,
+}) => {
   const [detection] = useState<InAppBrowserDetection>(() => detectInAppBrowser());
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
@@ -53,7 +70,13 @@ export const InAppBrowserGuard: React.FC = () => {
     }
   }, [detection.isInApp]);
 
-  if (!detection.isInApp || dismissed) {
+  const isVisible = detection.isInApp && !dismissed;
+
+  useEffect(() => {
+    onVisibilityChange?.(isVisible);
+  }, [isVisible, onVisibilityChange]);
+
+  if (!isVisible || typeof document === 'undefined') {
     return null;
   }
 
@@ -82,14 +105,15 @@ export const InAppBrowserGuard: React.FC = () => {
       // Ignore sessionStorage errors
     }
     setDismissed(true);
+    onVisibilityChange?.(false);
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="inapp-browser-guard-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 theme-backdrop-vignette overflow-y-auto"
+      className="fixed inset-0 z-[110] flex items-center justify-center p-4 theme-backdrop-vignette overflow-y-auto"
     >
       <div className="theme-modal-enter w-full max-w-md rounded-2xl bg-surface border border-border p-6 sm:p-7 shadow-2xl text-center space-y-5 my-auto">
         <div className="flex flex-col items-center gap-3">
@@ -179,6 +203,7 @@ export const InAppBrowserGuard: React.FC = () => {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -1,4 +1,4 @@
-import {StrictMode} from 'react';
+import React, {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
@@ -15,41 +15,26 @@ const signalPreloaderReady = () => {
   });
 };
 
-const mountApp = () => {
-  const rootEl = document.getElementById('root');
-  if (!rootEl) return;
-
-  // Garante que o #app-preloader nunca seja destruído bruscamente pelo createRoot caso esteja dentro de #root
-  const preloaderEl = document.getElementById('app-preloader');
-  if (preloaderEl && rootEl.contains(preloaderEl) && document.body) {
-    document.body.appendChild(preloaderEl);
+const scheduleIdleTask = (task: () => void, fallbackDelayMs: number) => {
+  if (typeof window === 'undefined') {
+    task();
+    return;
   }
-
-  createRoot(rootEl).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  );
-  signalPreloaderReady();
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(task, { timeout: fallbackDelayMs });
+  } else {
+    window.setTimeout(task, fallbackDelayMs);
+  }
 };
 
-let hasBooted = false;
+const registerServiceWorkerOnIdle = (versionCheckPromise: Promise<unknown>) => {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
-const bootApplication = () => {
-  if (hasBooted) return;
-  hasBooted = true;
-
-  initDebugMonitor();
-
-  // Run version enforcement to wipe stale cache if a new deployment is detected
-  const versionCheckPromise = enforceLatestVersion().catch((err) => {
-    console.warn('[PWA] Version check caught error:', err);
-  });
-
-  mountApp();
-
-  if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-    versionCheckPromise.finally(() => {
+  versionCheckPromise.finally(() => {
+    scheduleIdleTask(() => {
       navigator.serviceWorker
         .register('/sw.js', {scope: '/'})
         .then((reg) => {
@@ -62,44 +47,57 @@ const bootApplication = () => {
             err instanceof Error ? err.stack || err.message : String(err),
           );
         });
-    });
-  }
+    }, 1500);
+  });
 };
 
-const scheduleBootAfterPreloader = () => {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    bootApplication();
-    return;
+const mountApp = () => {
+  const rootEl = document.getElementById('root');
+  if (!rootEl) return;
+
+  // Garante que o #app-preloader nunca seja destruído bruscamente pelo createRoot caso esteja dentro de #root
+  const preloaderEl = document.getElementById('app-preloader');
+  if (preloaderEl && rootEl.contains(preloaderEl) && document.body) {
+    document.body.appendChild(preloaderEl);
   }
 
-  let prefersReducedMotion = false;
-  try {
-    prefersReducedMotion = Boolean(
-      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  const root = createRoot(rootEl);
+  React.startTransition(() => {
+    root.render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
     );
-  } catch {
-    prefersReducedMotion = false;
-  }
-
-  const win = window as Window & { __logoDrawFinished?: boolean };
-  const dotSwellEl = document.querySelector('#app-preloader .si-swell-i-dot');
-
-  if (prefersReducedMotion || win.__logoDrawFinished || !dotSwellEl) {
-    bootApplication();
-    return;
-  }
-
-  let fallbackTimerId: number | null = null;
-  const triggerBoot = () => {
-    if (fallbackTimerId !== null) {
-      window.clearTimeout(fallbackTimerId);
-      fallbackTimerId = null;
-    }
-    bootApplication();
-  };
-
-  dotSwellEl.addEventListener('animationend', triggerBoot, {once: true});
-  fallbackTimerId = window.setTimeout(triggerBoot, 650);
+  });
+  signalPreloaderReady();
 };
 
-scheduleBootAfterPreloader();
+let hasBooted = false;
+
+const bootApplication = () => {
+  if (hasBooted) return;
+  hasBooted = true;
+
+  const scheduleFrame =
+    typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
+
+  // Etapa 1 (1º frame): inicia monitoramento e verificação de versão em paralelo à animação
+  scheduleFrame(() => {
+    initDebugMonitor();
+
+    const versionCheckPromise = enforceLatestVersion().catch((err) => {
+      console.warn('[PWA] Version check caught error:', err);
+    });
+
+    registerServiceWorkerOnIdle(versionCheckPromise);
+
+    // Etapa 2 (frame seguinte): monta a interface de forma concorrente via React.startTransition
+    scheduleFrame(() => {
+      mountApp();
+    });
+  });
+};
+
+bootApplication();

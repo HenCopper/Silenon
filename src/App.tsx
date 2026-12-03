@@ -30,7 +30,7 @@ import { QuestionCard } from './components/QuestionCard';
 import { AssociatedContextPanel } from './components/AssociatedContextPanel';
 import { PauseOverlay } from './components/PauseOverlay';
 import { DraggableModeSwitcher } from './components/DraggableModeSwitcher';
-import { InAppBrowserGuard } from './components/InAppBrowserGuard';
+import { InAppBrowserGuard, shouldShowInAppBrowserGuard } from './components/InAppBrowserGuard';
 import { SelectionAskPopover } from './components/SelectionAskPopover';
 import { hasAnyAIKey, setVoiceOnboardingDone } from './lib/aiOrchestrator';
 import { syncWindow } from './lib/mediaWindowCache';
@@ -44,7 +44,7 @@ import {
   startTelemetryLifecycle,
   trackTelemetryEvent,
 } from './lib/telemetry';
-import { importQuestionBankFromZip, resolveQuestionLanguageOption } from './lib/zipBankImporter';
+import { resolveQuestionLanguageOption } from './lib/questionLanguage';
 import { recordAppHealthIssue } from './lib/debugMonitor';
 
 // Lazy-loaded Secondary Views & Modals (Code Splitting)
@@ -117,6 +117,9 @@ export default function App() {
     const initialProfileId = LocalStorageManager.getUserAccount().id;
     return !isWelcomeOnboardingDone(initialProfileId);
   });
+  const [isInAppGuardVisible, setIsInAppGuardVisible] = React.useState<boolean>(() =>
+    shouldShowInAppBrowserGuard()
+  );
   const [isDebugVoiceOnboardingOpen, setIsDebugVoiceOnboardingOpen] = React.useState<boolean>(false);
   const [forceGoogleNudgePreview, setForceGoogleNudgePreview] = React.useState<boolean>(false);
   interface BlindAnswerEntry {
@@ -204,6 +207,7 @@ export default function App() {
     handleSetStrikes,
     handleSelectDatabase,
     handleAddDatabase,
+    handleUpdateDatabaseFromCatalog,
     handleRenameDatabase,
     handleDeleteDatabase,
     handleRestoreDefaultDatabases,
@@ -482,31 +486,41 @@ export default function App() {
     }
   }, [validCurrentQuestion?.sequence_id]);
 
+  const prepareQuestionsWithLanguageOption = React.useCallback((incomingQuestions: Question[]) => {
+    return incomingQuestions.map((q) => {
+      const langOpt = resolveQuestionLanguageOption(
+        q,
+        q.metadata?.subject,
+        q.metadata?.reference_code
+      );
+      if (!langOpt) return q;
+      const rawRef = String(q.metadata?.reference_code || `Q-${q.sequence_id}`).trim();
+      const suffix = langOpt === 'Inglês' ? 'ING' : 'ESP';
+      const hasLangInRef = /(?:^|[-_])(ING|INGLES|EN|ESP|ESPANHOL|ES)(?:$|[-_])/i.test(rawRef);
+      const safeRef = hasLangInRef ? rawRef : `${rawRef}-${suffix}`;
+      return {
+        ...q,
+        metadata: {
+          ...q.metadata,
+          reference_code: safeRef,
+          language_option: langOpt,
+        },
+      };
+    });
+  }, []);
+
   const handleAddDatabaseWithLanguageOption = React.useCallback(
     (
-      newDb: { name: string; filename?: string; databaseId?: string; questions: Question[] },
+      newDb: {
+        name: string;
+        filename?: string;
+        databaseId?: string;
+        catalog_version?: string;
+        questions: Question[];
+      },
       activateImmediately: boolean
     ) => {
-      const preparedQuestions = newDb.questions.map((q) => {
-        const langOpt = resolveQuestionLanguageOption(
-          q,
-          q.metadata?.subject,
-          q.metadata?.reference_code
-        );
-        if (!langOpt) return q;
-        const rawRef = String(q.metadata?.reference_code || `Q-${q.sequence_id}`).trim();
-        const suffix = langOpt === 'Inglês' ? 'ING' : 'ESP';
-        const hasLangInRef = /(?:^|[-_])(ING|INGLES|EN|ESP|ESPANHOL|ES)(?:$|[-_])/i.test(rawRef);
-        const safeRef = hasLangInRef ? rawRef : `${rawRef}-${suffix}`;
-        return {
-          ...q,
-          metadata: {
-            ...q.metadata,
-            reference_code: safeRef,
-            language_option: langOpt,
-          },
-        };
-      });
+      const preparedQuestions = prepareQuestionsWithLanguageOption(newDb.questions);
 
       handleAddDatabase({ ...newDb, questions: preparedQuestions }, activateImmediately);
 
@@ -538,7 +552,7 @@ export default function App() {
         return updatedDbs;
       });
     },
-    [handleAddDatabase, setDatabases]
+    [handleAddDatabase, prepareQuestionsWithLanguageOption, setDatabases]
   );
 
   const scrollPracticeSlideToTop = React.useCallback(() => {
@@ -819,6 +833,13 @@ export default function App() {
     message: string;
   } | null>(null);
 
+  const [catalogUpdateToast, setCatalogUpdateToast] = React.useState<string | null>(null);
+  const catalogAutoSyncAttemptedRef = React.useRef(false);
+  const handleUpdateDatabaseFromCatalogRef = React.useRef(handleUpdateDatabaseFromCatalog);
+  handleUpdateDatabaseFromCatalogRef.current = handleUpdateDatabaseFromCatalog;
+  const prepareQuestionsWithLanguageOptionRef = React.useRef(prepareQuestionsWithLanguageOption);
+  prepareQuestionsWithLanguageOptionRef.current = prepareQuestionsWithLanguageOption;
+
   const handleAddDatabaseRef = React.useRef(handleAddDatabaseWithLanguageOption);
   handleAddDatabaseRef.current = handleAddDatabaseWithLanguageOption;
 
@@ -833,6 +854,7 @@ export default function App() {
         message: `Importando pacote "${file.name}"...`,
       });
       try {
+        const { importQuestionBankFromZip } = await import('./lib/zipBankImporter');
         const imported = await importQuestionBankFromZip(file);
         if (cancelled) return;
         handleAddDatabaseRef.current(imported, true);
@@ -974,33 +996,256 @@ export default function App() {
   }, [currentMode, isDragging, isModeTransitioning]);
 
   React.useEffect(() => {
-    const prefetchChunks = () => {
-      void loadGlobalAssistantPopover();
-      void loadDatabaseManagerModal();
-      void loadSimuladoView();
-      void loadMetricsDashboard();
-      void loadSRSModeView();
-      void loadErrorNotebookView();
-      setShouldMountSecondarySlides(true);
-    };
+    let cancelled = false;
+    let activeTimerId: number | null = null;
+    let activeIdleId: number | null = null;
 
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
 
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(prefetchChunks, { timeout: 3000 });
-      return () => {
-        if (typeof win.cancelIdleCallback === 'function') {
-          win.cancelIdleCallback(idleId);
+    const waitIdle = (timeoutMs: number) =>
+      new Promise<void>((resolve) => {
+        if (cancelled) {
+          resolve();
+          return;
         }
-      };
+        if (typeof win.requestIdleCallback === 'function') {
+          activeIdleId = win.requestIdleCallback(
+            () => {
+              activeIdleId = null;
+              resolve();
+            },
+            { timeout: timeoutMs }
+          );
+        } else {
+          resolve();
+        }
+      });
+
+    const waitDelay = (delayMs: number) =>
+      new Promise<void>((resolve) => {
+        if (cancelled) {
+          resolve();
+          return;
+        }
+        activeTimerId = window.setTimeout(() => {
+          activeTimerId = null;
+          resolve();
+        }, delayMs);
+      });
+
+    const chunkQueue: Array<() => Promise<unknown>> = [
+      loadGlobalAssistantPopover,
+      loadSimuladoView,
+      loadErrorNotebookView,
+      loadMetricsDashboard,
+      loadSRSModeView,
+      loadDatabaseManagerModal,
+    ];
+
+    const runPrefetchQueue = async () => {
+      if (typeof win.requestIdleCallback === 'function') {
+        await waitIdle(2000);
+      } else {
+        await waitDelay(800);
+      }
+      if (cancelled) return;
+
+      for (let i = 0; i < chunkQueue.length; i++) {
+        if (cancelled) return;
+        await waitIdle(1500);
+        if (cancelled) return;
+
+        try {
+          await chunkQueue[i]();
+        } catch {
+          // Falha silenciosa no prefetch; React.lazy recarrega sob demanda se necessário
+        }
+
+        if (cancelled) return;
+        if (i < chunkQueue.length - 1) {
+          await waitDelay(450);
+        }
+      }
+
+      if (!cancelled) {
+        await waitIdle(1000);
+        if (!cancelled) {
+          setShouldMountSecondarySlides(true);
+        }
+      }
+    };
+
+    void runPrefetchQueue();
+
+    return () => {
+      cancelled = true;
+      if (activeTimerId !== null) {
+        window.clearTimeout(activeTimerId);
+        activeTimerId = null;
+      }
+      if (activeIdleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(activeIdleId);
+        activeIdleId = null;
+      }
+    };
+  }, []);
+
+  // Silent background catalog version sync (at most 1x/session & 1x/day, idle & online only)
+  const hasInstalledDatabases = databases.length > 0;
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || isLoadingDefaultBanks || !hasInstalledDatabases) return;
+    if (catalogAutoSyncAttemptedRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const CATALOG_SYNC_DATE_KEY = 'silenon_catalog_auto_sync_date_v1';
+    const todayKey = new Date().toISOString().slice(0, 10);
+
+    try {
+      if (localStorage.getItem(CATALOG_SYNC_DATE_KEY) === todayKey) {
+        catalogAutoSyncAttemptedRef.current = true;
+        return;
+      }
+    } catch {
+      // Ignore storage read restrictions
     }
 
-    const timerId = window.setTimeout(prefetchChunks, 2500);
-    return () => window.clearTimeout(timerId);
-  }, []);
+    catalogAutoSyncAttemptedRef.current = true;
+
+    let cancelled = false;
+    let startTimerId: number | null = null;
+    let idleId: number | null = null;
+    let toastTimerId: number | null = null;
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const runSilentCatalogSync = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      try {
+        const { fetchHubCatalog, extractFilenameFromUrl } = await import('./lib/hubCatalog');
+        const catalogItems = await fetchHubCatalog();
+        if (cancelled) return;
+
+        try {
+          localStorage.setItem(CATALOG_SYNC_DATE_KEY, todayKey);
+        } catch {
+          // Ignore storage write restrictions
+        }
+
+        const installedDatabases = LocalStorageManager.getDatabases();
+        if (installedDatabases.length === 0 || catalogItems.length === 0) return;
+
+        const updatedNames: string[] = [];
+
+        for (const db of installedDatabases) {
+          if (cancelled) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+          const dbIdLower = String(db.id || '').trim().toLowerCase();
+          const dbFilenameLower =
+            typeof db.filename === 'string' ? db.filename.trim().toLowerCase() : '';
+
+          const matchedItem = catalogItems.find((item) => {
+            const itemIdLower = String(item.id || '').trim().toLowerCase();
+            const itemFilenameLower = extractFilenameFromUrl(item.zipUrl).trim().toLowerCase();
+            return (
+              (dbIdLower && dbIdLower === itemIdLower) ||
+              (dbFilenameLower && dbFilenameLower === itemFilenameLower)
+            );
+          });
+
+          if (!matchedItem || !matchedItem.version || matchedItem.version === db.catalog_version) {
+            continue;
+          }
+
+          try {
+            const response = await fetch(matchedItem.zipUrl, { cache: 'no-cache' });
+            if (!response.ok) continue;
+
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.toLowerCase().includes('text/html')) continue;
+
+            const blob = await response.blob();
+            if (cancelled) return;
+
+            const filename = extractFilenameFromUrl(matchedItem.zipUrl);
+            const file = new File([blob], filename, {
+              type: blob.type || 'application/zip',
+            });
+
+            const { importQuestionBankFromZip } = await import('./lib/zipBankImporter');
+            const imported = await importQuestionBankFromZip(file);
+            if (cancelled) return;
+
+            const preparedQuestions = prepareQuestionsWithLanguageOptionRef.current(imported.questions);
+            handleUpdateDatabaseFromCatalogRef.current(db.id, {
+              questions: preparedQuestions,
+              catalog_version: matchedItem.version,
+              filename,
+              name: db.name || matchedItem.title || imported.name,
+            });
+            updatedNames.push(db.name || matchedItem.title || imported.name);
+          } catch {
+            // Ignora falha individual de rede ou leitura silenciosamente
+          }
+        }
+
+        if (updatedNames.length > 0 && !cancelled) {
+          void trackTelemetryEvent(
+            'feature_used',
+            `catalog_auto_update:${updatedNames.length}`
+          );
+          const msg =
+            updatedNames.length === 1
+              ? `Caderno "${updatedNames[0]}" atualizado automaticamente.`
+              : `${updatedNames.length} cadernos atualizados automaticamente.`;
+          setCatalogUpdateToast(msg);
+          toastTimerId = window.setTimeout(() => {
+            setCatalogUpdateToast((curr) => (curr === msg ? null : curr));
+          }, 4500);
+        }
+      } catch {
+        // Ignora falha de rede silenciosamente (offline / conexão instável)
+      }
+    };
+
+    const scheduleSync = () => {
+      if (cancelled) return;
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(
+          () => {
+            idleId = null;
+            void runSilentCatalogSync();
+          },
+          { timeout: 2500 }
+        );
+      } else {
+        void runSilentCatalogSync();
+      }
+    };
+
+    startTimerId = window.setTimeout(scheduleSync, 3500);
+
+    return () => {
+      cancelled = true;
+      if (startTimerId !== null) {
+        window.clearTimeout(startTimerId);
+      }
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (toastTimerId !== null) {
+        window.clearTimeout(toastTimerId);
+      }
+    };
+  }, [isLoadingDefaultBanks, hasInstalledDatabases]);
 
   if (isReportRoute) {
     return (
@@ -1557,9 +1802,9 @@ export default function App() {
           />
         )}
 
-        {isWelcomeOnboardingOpen && (
+        {isWelcomeOnboardingOpen && !isInAppGuardVisible && (
           <WelcomeOnboardingModal
-            isOpen={isWelcomeOnboardingOpen}
+            isOpen={isWelcomeOnboardingOpen && !isInAppGuardVisible}
             onClose={() => setIsWelcomeOnboardingOpen(false)}
             profileId={userAccount.id}
             theme={theme}
@@ -1726,6 +1971,28 @@ export default function App() {
         </div>
       )}
 
+      {/* Silent Catalog Auto-Update Toast */}
+      {catalogUpdateToast && !zipImportBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-5 left-3 sm:left-5 z-30 max-w-xs sm:max-w-sm px-3.5 py-2.5 rounded-2xl border shadow-xl flex items-center justify-between gap-3 text-xs bg-surface/95 text-primary border-border animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Check className="w-3.5 h-3.5 shrink-0 text-success" />
+            <span className="font-medium truncate">{catalogUpdateToast}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCatalogUpdateToast(null)}
+            className="p-0.5 text-muted hover:text-primary cursor-pointer shrink-0"
+            aria-label="Fechar aviso"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Floating Selection Ask Strive Popover */}
       <SelectionAskPopover
         onAskStrive={(selectedText) => {
@@ -1735,7 +2002,7 @@ export default function App() {
       />
 
       {/* In-App Browser (WebView) Guard */}
-      <InAppBrowserGuard />
+      <InAppBrowserGuard onVisibilityChange={setIsInAppGuardVisible} />
 
       {/* Full-Screen Blur Pause Overlay */}
       <PauseOverlay
@@ -1748,7 +2015,10 @@ export default function App() {
         aria-label="Navegação de modos de estudo"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-transparent pointer-events-none pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(max-height:500px)]:pb-1.5 px-3 select-none flex justify-center"
       >
-        <div className="w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/95 border border-border [@media(max-height:500px)]:scale-[0.94] [@media(max-height:500px)]:origin-bottom">
+        <div
+          onPointerDown={() => setShouldMountSecondarySlides(true)}
+          className="w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/95 border border-border [@media(max-height:500px)]:scale-[0.94] [@media(max-height:500px)]:origin-bottom"
+        >
           <DraggableModeSwitcher
             variant="bottom-bar"
             currentMode={currentMode}

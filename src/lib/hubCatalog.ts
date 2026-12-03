@@ -8,6 +8,7 @@ export interface HubCatalogItem {
   bank: string;
   year: number;
   day?: number;
+  version?: string;
   questionCount: number;
   validQuestionCount?: number;
   hasForeignLanguageOptions?: boolean;
@@ -41,8 +42,15 @@ export async function fetchHubCatalog(): Promise<HubCatalogItem[]> {
       const resolvedZipUrl = /^https?:\/\//i.test(rawUrl)
         ? rawUrl
         : new URL(rawUrl, HUB_CATALOG_URL).href;
+      const normalizedVersion =
+        typeof item.version === 'string' && item.version.trim()
+          ? item.version.trim()
+          : typeof (item as { version?: unknown }).version === 'number'
+            ? String((item as { version?: unknown }).version)
+            : undefined;
       return {
         ...item,
+        ...(normalizedVersion ? { version: normalizedVersion } : {}),
         zipUrl: resolvedZipUrl,
       };
     });

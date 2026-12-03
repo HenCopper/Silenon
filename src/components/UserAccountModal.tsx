@@ -479,7 +479,15 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `perfil_estudo_${targetAccount.name.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}.json`;
+    const dateStr = new Date().toISOString().split('T')[0];
+    const safeName =
+      targetAccount.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'estudante';
+    a.download = `silenon-perfil-${safeName}-${dateStr}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -914,8 +922,8 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             type="button"
                             onClick={() => handleExportAccountData(prof)}
                             className="p-1.5 rounded-lg theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
-                            title="Baixar backup da conta"
-                            aria-label="Baixar backup da conta"
+                            title="Baixar backup do perfil (progresso e estatísticas, sem incluir os arquivos de provas/cadernos)"
+                            aria-label="Baixar backup do perfil (somente progresso do perfil, sem incluir os arquivos de provas/cadernos)"
                           >
                             <Download className="w-3.5 h-3.5" />
                           </button>

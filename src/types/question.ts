@@ -117,6 +117,7 @@ export interface QuestionDatabase {
   id: string;
   name: string;
   filename?: string;
+  catalog_version?: string;
   questions: Question[];
   created_at: number;
   is_default?: boolean;
