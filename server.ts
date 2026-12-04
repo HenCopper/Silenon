@@ -12,7 +12,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 interface IncomingAIMessage {
   role: 'system' | 'user' | 'assistant';
@@ -80,10 +80,6 @@ function normalizeGeminiModelName(requestedModel?: string): string {
 
 const PER_ATTEMPT_SDK_TIMEOUT_MS = 25000;
 
-function getUpstreamModelCandidates(resolvedModel: string): string[] {
-  return [resolvedModel];
-}
-
 function resolveThinkingLevelEnum(rawLevel?: string): ThinkingLevel | undefined {
   if (!rawLevel) return undefined;
   const upper = String(rawLevel).trim().toUpperCase();
@@ -123,9 +119,52 @@ function isAttemptTimeoutError(err: any): boolean {
   return Boolean(err?.isAttemptTimeout) || String(err?.message || '').includes('SDK_ATTEMPT_TIMEOUT');
 }
 
-function callWithAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number = PER_ATTEMPT_SDK_TIMEOUT_MS): Promise<T> {
+function callWithAttemptTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number = PER_ATTEMPT_SDK_TIMEOUT_MS,
+  options?: { signal?: AbortSignal; onTimeout?: () => void }
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      const abortErr: any = new Error('Requisição cancelada pelo cliente.');
+      abortErr.name = 'AbortError';
+      abortErr.isClientAbort = true;
+      reject(abortErr);
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const abortErr: any = new Error('Requisição cancelada pelo cliente.');
+      abortErr.name = 'AbortError';
+      abortErr.isClientAbort = true;
+      reject(abortErr);
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        options?.onTimeout?.();
+      } catch {
+        // Ignore abort callback errors
+      }
       const timeoutErr: any = new Error(
         `SDK_ATTEMPT_TIMEOUT: Tentativa excedeu ${Math.round(timeoutMs / 1000)}s (${timeoutMs}ms).`
       );
@@ -136,11 +175,15 @@ function callWithAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number = PER_
 
     promise
       .then((val) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(val);
       })
       .catch((err) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(err);
       });
   });
@@ -217,14 +260,7 @@ interface RateLimitBucket {
 }
 
 function getClientIp(req: express.Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim().slice(0, 128);
-  }
-  if (Array.isArray(forwarded) && forwarded.length > 0 && forwarded[0]) {
-    return String(forwarded[0]).split(',')[0].trim().slice(0, 128);
-  }
-  return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 128);
+  return String(req.ip || req.socket?.remoteAddress || 'unknown').trim().slice(0, 128);
 }
 
 function createMemoryRateLimiter(options: { windowMs: number; max: number }) {
@@ -270,6 +306,7 @@ function createMemoryRateLimiter(options: { windowMs: number; max: number }) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const aiJsonParser = express.json({ limit: '16mb' });
   app.use(['/api/gemini', '/api/groq'], aiJsonParser);
   app.use(express.json({ limit: '1mb' }));
@@ -501,17 +538,20 @@ async function startServer() {
       }
 
       if (writes.length > 0) {
-        await fetch(commitUrl, {
+        const commitResp = await fetch(commitUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ writes }),
         });
+        if (!commitResp.ok) {
+          res.status(502).json({ status: 'upstream_error', upstreamStatus: commitResp.status });
+          return;
+        }
       }
 
       res.status(200).json({ status: 'ok', count: writes.length });
     } catch {
-      // Never return an error status to client telemetry background flushes
-      res.status(200).json({ status: 'ignored' });
+      res.status(502).json({ status: 'error' });
     }
   });
 
@@ -555,19 +595,6 @@ async function startServer() {
         userAgent: String(body.userAgent || req.headers['user-agent'] || '').slice(0, 600),
       };
 
-      const reportsFilePath = path.resolve(__dirname, 'reports-log.json');
-      let existing: any[] = [];
-      if (fs.existsSync(reportsFilePath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(reportsFilePath, 'utf-8'));
-          if (Array.isArray(parsed)) existing = parsed;
-        } catch {
-          existing = [];
-        }
-      }
-      existing.unshift(reportEntry);
-      fs.writeFileSync(reportsFilePath, JSON.stringify(existing.slice(0, 500), null, 2));
-
       const webhookUrl = (process.env.REPORT_WEBHOOK_URL || '').trim();
       if (webhookUrl) {
         try {
@@ -604,7 +631,6 @@ async function startServer() {
       attachments
     );
     const thinkingEnum = resolveThinkingLevelEnum(thinkingLevel);
-    const candidates = getUpstreamModelCandidates(resolvedModel);
     const attempts: GeminiAttemptLog[] = [];
 
     try {
@@ -651,122 +677,107 @@ async function startServer() {
       let actualUpstreamModel = resolvedModel;
       let lastError: any = null;
 
-      for (const candidateModel of candidates) {
-        const isGemini3FlashBoost =
-          candidateModel === 'gemini-4-hydrogen' ||
-          candidateModel === 'gemini-3.8-flash' ||
-          candidateModel === 'gemini-3.6-flash';
-        const isGemmaModel = candidateModel.toLowerCase().startsWith('gemma-');
-        const thinkingSequence: Array<ThinkingLevel | undefined> =
-          isGemmaModel
-            ? [undefined]
-            : thinkingEnum === ThinkingLevel.HIGH && isGemini3FlashBoost
-            ? [ThinkingLevel.HIGH, ThinkingLevel.LOW, undefined]
-            : thinkingEnum === ThinkingLevel.HIGH
-            ? [ThinkingLevel.HIGH, ThinkingLevel.LOW, undefined]
-            : thinkingEnum
-            ? [thinkingEnum, undefined]
-            : [undefined];
+      const isGemmaModel = resolvedModel.toLowerCase().startsWith('gemma-');
+      const thinkingSequence: Array<ThinkingLevel | undefined> =
+        isGemmaModel
+          ? [undefined]
+          : thinkingEnum === ThinkingLevel.HIGH
+          ? [ThinkingLevel.HIGH, ThinkingLevel.LOW, undefined]
+          : thinkingEnum
+          ? [thinkingEnum, undefined]
+          : [undefined];
 
-        let succeededOnCandidate = false;
-
-        for (const currentThinking of thinkingSequence) {
-          const tAttempt = Date.now();
-          const thinkingLabel = currentThinking ? String(currentThinking) : 'NONE';
-          try {
-            const reqConfig: Record<string, any> = currentThinking
-              ? {
-                  ...baseConfig,
-                  thinkingConfig: { thinkingLevel: currentThinking },
-                }
-              : { ...baseConfig };
-            delete reqConfig.maxOutputTokens;
-
-            let attemptContents = contents;
-            if (isGemmaModel) {
-              delete reqConfig.responseMimeType;
-              if (reqConfig.systemInstruction) {
-                const sysText = String(reqConfig.systemInstruction);
-                delete reqConfig.systemInstruction;
-                const firstParts = Array.isArray(contents?.[0]?.parts) ? contents[0].parts : [];
-                attemptContents = [
-                  {
-                    role: 'user',
-                    parts: [{ text: `${sysText}\n\n` }, ...firstParts],
-                  },
-                ];
+      for (const currentThinking of thinkingSequence) {
+        const tAttempt = Date.now();
+        const thinkingLabel = currentThinking ? String(currentThinking) : 'NONE';
+        try {
+          const reqConfig: Record<string, any> = currentThinking
+            ? {
+                ...baseConfig,
+                thinkingConfig: { thinkingLevel: currentThinking },
               }
+            : { ...baseConfig };
+          delete reqConfig.maxOutputTokens;
+
+          let attemptContents = contents;
+          if (isGemmaModel) {
+            delete reqConfig.responseMimeType;
+            if (reqConfig.systemInstruction) {
+              const sysText = String(reqConfig.systemInstruction);
+              delete reqConfig.systemInstruction;
+              const firstParts = Array.isArray(contents?.[0]?.parts) ? contents[0].parts : [];
+              attemptContents = [
+                {
+                  role: 'user',
+                  parts: [{ text: `${sysText}\n\n` }, ...firstParts],
+                },
+              ];
             }
+          }
 
-            const attemptResp = await callWithAttemptTimeout(
-              ai.models.generateContent({
-                model: candidateModel,
-                contents: attemptContents,
-                config: reqConfig,
-              }),
-              PER_ATTEMPT_SDK_TIMEOUT_MS
-            );
+          const attemptResp = await callWithAttemptTimeout(
+            ai.models.generateContent({
+              model: resolvedModel,
+              contents: attemptContents,
+              config: reqConfig,
+            }),
+            PER_ATTEMPT_SDK_TIMEOUT_MS
+          );
 
-            const finishReason = extractFinishReason(attemptResp);
-            const attemptText = extractResponseText(attemptResp);
+          const finishReason = extractFinishReason(attemptResp);
+          const attemptText = extractResponseText(attemptResp);
 
-            if (attemptText) {
-              response = attemptResp;
-              extractedText = attemptText;
-              actualUpstreamModel = candidateModel;
-              attempts.push({
-                model: candidateModel,
-                thinkingLevel: thinkingLabel,
-                status: 200,
-                finishReason,
-                durationMs: Date.now() - tAttempt,
-              });
-              succeededOnCandidate = true;
-              break;
-            } else {
-              attempts.push({
-                model: candidateModel,
-                thinkingLevel: thinkingLabel,
-                status: 204,
-                finishReason,
-                error: `HTTP 204 | finishReason=${finishReason} (thinkingLevel=${thinkingLabel})`,
-                durationMs: Date.now() - tAttempt,
-              });
-            }
-          } catch (attemptErr: any) {
-            lastError = attemptErr;
-            const errStatus =
-              typeof attemptErr?.status === 'number' ? attemptErr.status : 500;
-            const rawErrMessage = attemptErr?.message || String(attemptErr);
-
+          if (attemptText) {
+            response = attemptResp;
+            extractedText = attemptText;
+            actualUpstreamModel = resolvedModel;
             attempts.push({
-              model: candidateModel,
+              model: resolvedModel,
               thinkingLevel: thinkingLabel,
-              status: errStatus,
-              error: rawErrMessage,
+              status: 200,
+              finishReason,
               durationMs: Date.now() - tAttempt,
             });
+            break;
+          } else {
+            attempts.push({
+              model: resolvedModel,
+              thinkingLevel: thinkingLabel,
+              status: 204,
+              finishReason,
+              error: `HTTP 204 | finishReason=${finishReason} (thinkingLevel=${thinkingLabel})`,
+              durationMs: Date.now() - tAttempt,
+            });
+          }
+        } catch (attemptErr: any) {
+          lastError = attemptErr;
+          const errStatus =
+            typeof attemptErr?.status === 'number' ? attemptErr.status : 500;
+          const rawErrMessage = attemptErr?.message || String(attemptErr);
 
-            // Only abort immediately on invalid/unauthorized API key (401/403)
-            if (errStatus === 401 || errStatus === 403) {
-              throw attemptErr;
-            }
+          attempts.push({
+            model: resolvedModel,
+            thinkingLevel: thinkingLabel,
+            status: errStatus,
+            error: rawErrMessage,
+            durationMs: Date.now() - tAttempt,
+          });
 
-            // If model does not exist or is unsupported on this key, skip remaining thinking levels and try next candidate model
-            if (isModelNotFoundOrUnsupportedError(attemptErr)) {
-              break;
-            }
+          // Only abort immediately on invalid/unauthorized API key (401/403)
+          if (errStatus === 401 || errStatus === 403) {
+            throw attemptErr;
+          }
 
-            // Only retry without thinkingConfig on the same model if the error was an invalid thinking argument (400).
-            // On timeout, 429, 502, 503, 504, break immediately so the cascade advances to the next model.
-            if (currentThinking && isThinkingRejectedError(attemptErr)) {
-              continue;
-            }
+          // If model does not exist or is unsupported on this key, skip remaining thinking levels
+          if (isModelNotFoundOrUnsupportedError(attemptErr)) {
             break;
           }
-        }
 
-        if (succeededOnCandidate) {
+          // Only retry without thinkingConfig on the same model if the error was an invalid thinking argument (400).
+          // On timeout, 429, 502, 503, 504, break immediately so the cascade advances to the next model.
+          if (currentThinking && isThinkingRejectedError(attemptErr)) {
+            continue;
+          }
           break;
         }
       }
@@ -978,22 +989,39 @@ async function startServer() {
       (res as any).flushHeaders();
     }
 
-    const flushStream = () => {
-      if (typeof (res as any).flush === 'function') {
-        (res as any).flush();
+    const streamAbortController = new AbortController();
+    let clientDisconnected = false;
+    const handleClientClose = () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        streamAbortController.abort();
+      }
+    };
+    req.on('close', handleClientClose);
+
+    const safeWriteSse = (payload: string) => {
+      if (clientDisconnected || streamAbortController.signal.aborted || res.writableEnded) {
+        return false;
+      }
+      res.write(payload);
+      return true;
+    };
+
+    const safeEndSse = () => {
+      if (!res.writableEnded) {
+        res.end();
       }
     };
 
-    // Immediate real SSE event upon HTTP 200 stream establishment so client enters "Pensando (model)..."
-    res.write(
-      `data: ${JSON.stringify({
-        phase: 'thinking',
-        thought: true,
-        modelUsed: resolvedModel,
-        upstreamModelUsed: resolvedModel,
-      })}\n\n`
-    );
-    flushStream();
+    const flushStream = () => {
+      if (
+        !clientDisconnected &&
+        !res.writableEnded &&
+        typeof (res as any).flush === 'function'
+      ) {
+        (res as any).flush();
+      }
+    };
 
     try {
       const ai = createByokGenAIClient(clientApiKey);
@@ -1009,18 +1037,29 @@ async function startServer() {
       let lastOpenError: any = null;
 
       for (const currentThinking of thinkingSequence) {
+        if (clientDisconnected || streamAbortController.signal.aborted) {
+          break;
+        }
         tAttemptStart = Date.now();
         chosenThinkingLabel = currentThinking ? String(currentThinking) : 'NONE';
+        const attemptAbortController = new AbortController();
+        const forwardStreamAbort = () => attemptAbortController.abort();
+        streamAbortController.signal.addEventListener('abort', forwardStreamAbort, { once: true });
+
         try {
           const reqConfig: Record<string, any> = currentThinking
             ? {
                 ...baseConfig,
+                abortSignal: attemptAbortController.signal,
                 thinkingConfig: {
                   thinkingLevel: currentThinking,
                   includeThoughts: true,
                 },
               }
-            : { ...baseConfig };
+            : {
+                ...baseConfig,
+                abortSignal: attemptAbortController.signal,
+              };
           delete reqConfig.maxOutputTokens;
 
           let attemptContents = contents;
@@ -1045,10 +1084,18 @@ async function startServer() {
               contents: attemptContents,
               config: reqConfig,
             }),
-            PER_ATTEMPT_SDK_TIMEOUT_MS
+            PER_ATTEMPT_SDK_TIMEOUT_MS,
+            {
+              signal: streamAbortController.signal,
+              onTimeout: () => attemptAbortController.abort(),
+            }
           );
           break;
         } catch (openErr: any) {
+          streamAbortController.signal.removeEventListener('abort', forwardStreamAbort);
+          if (clientDisconnected || streamAbortController.signal.aborted || openErr?.isClientAbort) {
+            break;
+          }
           lastOpenError = openErr;
           const errStatus = typeof openErr?.status === 'number' ? openErr.status : 500;
           const rawErrMessage = openErr?.message || String(openErr);
@@ -1067,6 +1114,11 @@ async function startServer() {
         }
       }
 
+      if (clientDisconnected || streamAbortController.signal.aborted) {
+        safeEndSse();
+        return;
+      }
+
       if (!streamResponse) {
         const errStatus =
           typeof lastOpenError?.status === 'number' &&
@@ -1076,7 +1128,7 @@ async function startServer() {
             : 502;
         const rawErrMessage =
           lastOpenError?.message || String(lastOpenError) || 'Erro ao iniciar stream do Gemini.';
-        res.write(
+        safeWriteSse(
           `data: ${JSON.stringify({
             error: `HTTP ${errStatus} | Gemini [${resolvedModel}]: ${rawErrMessage}`,
             rawError: rawErrMessage,
@@ -1084,8 +1136,8 @@ async function startServer() {
             attempts,
           })}\n\n`
         );
-        res.write('data: [DONE]\n\n');
-        res.end();
+        safeWriteSse('data: [DONE]\n\n');
+        safeEndSse();
         return;
       }
 
@@ -1093,6 +1145,9 @@ async function startServer() {
       let lastFinishReason = 'STOP';
 
       for await (const chunk of streamResponse) {
+        if (clientDisconnected || streamAbortController.signal.aborted || res.writableEnded) {
+          break;
+        }
         const c = chunk as GenerateContentResponse;
         const candReason = c.candidates?.[0]?.finishReason;
         if (candReason) {
@@ -1107,7 +1162,7 @@ async function startServer() {
           for (const p of parts) {
             if (p?.thought) {
               if (typeof p?.text === 'string') {
-                res.write(
+                safeWriteSse(
                   `data: ${JSON.stringify({
                     thought: true,
                     thoughtText: p.text,
@@ -1136,7 +1191,7 @@ async function startServer() {
         }
 
         if (hasThoughtWithoutText && !visibleChunkText) {
-          res.write(
+          safeWriteSse(
             `data: ${JSON.stringify({
               thought: true,
               phase: 'thinking',
@@ -1149,7 +1204,7 @@ async function startServer() {
 
         if (visibleChunkText) {
           totalVisibleText += visibleChunkText;
-          res.write(
+          safeWriteSse(
             `data: ${JSON.stringify({
               text: visibleChunkText,
               phase: 'responding',
@@ -1161,6 +1216,11 @@ async function startServer() {
         }
       }
 
+      if (clientDisconnected || streamAbortController.signal.aborted || res.writableEnded) {
+        safeEndSse();
+        return;
+      }
+
       if (!totalVisibleText.trim()) {
         attempts.push({
           model: resolvedModel,
@@ -1170,7 +1230,7 @@ async function startServer() {
           error: `HTTP 204 | finishReason=${lastFinishReason} (thinkingLevel=${chosenThinkingLabel})`,
           durationMs: Date.now() - tAttemptStart,
         });
-        res.write(
+        safeWriteSse(
           `data: ${JSON.stringify({
             error: `HTTP 204 | Gemini [${resolvedModel}] encerrou stream sem texto visível (finishReason=${lastFinishReason}).`,
             rawError: `HTTP 204 | finishReason=${lastFinishReason}`,
@@ -1178,8 +1238,8 @@ async function startServer() {
             attempts,
           })}\n\n`
         );
-        res.write('data: [DONE]\n\n');
-        res.end();
+        safeWriteSse('data: [DONE]\n\n');
+        safeEndSse();
         return;
       }
 
@@ -1191,7 +1251,7 @@ async function startServer() {
         durationMs: Date.now() - tAttemptStart,
       });
 
-      res.write(
+      safeWriteSse(
         `data: ${JSON.stringify({
           done: true,
           modelUsed: resolvedModel,
@@ -1199,9 +1259,13 @@ async function startServer() {
           attempts,
         })}\n\n`
       );
-      res.write('data: [DONE]\n\n');
-      res.end();
+      safeWriteSse('data: [DONE]\n\n');
+      safeEndSse();
     } catch (err: any) {
+      if (clientDisconnected || streamAbortController.signal.aborted || err?.isClientAbort) {
+        safeEndSse();
+        return;
+      }
       const errStatus =
         typeof err?.status === 'number' && err.status >= 400 && err.status < 600
           ? err.status
@@ -1216,7 +1280,7 @@ async function startServer() {
           durationMs: 0,
         });
       }
-      res.write(
+      safeWriteSse(
         `data: ${JSON.stringify({
           error: `HTTP ${errStatus} | Gemini [${resolvedModel}]: ${rawMessage}`,
           rawError: rawMessage,
@@ -1224,8 +1288,10 @@ async function startServer() {
           attempts,
         })}\n\n`
       );
-      res.write('data: [DONE]\n\n');
-      res.end();
+      safeWriteSse('data: [DONE]\n\n');
+      safeEndSse();
+    } finally {
+      req.off('close', handleClientClose);
     }
   });
 
@@ -1241,8 +1307,27 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        },
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

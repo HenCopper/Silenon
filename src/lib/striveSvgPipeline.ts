@@ -66,51 +66,248 @@ export function buildFallbackGraphSvg(title: string, description: string): strin
 </svg>`;
 }
 
+const ALLOWED_SVG_TAGS = new Set([
+  'svg',
+  'g',
+  'path',
+  'circle',
+  'ellipse',
+  'rect',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'defs',
+  'marker',
+  'clippath',
+  'mask',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'pattern',
+  'symbol',
+  'use',
+  'title',
+  'desc',
+]);
+
+const URL_BEARING_ATTRS = new Set([
+  'fill',
+  'stroke',
+  'filter',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+]);
+
+function isSafeFragmentReference(rawValue: string): boolean {
+  const trimmed = (rawValue || '').trim();
+  return /^#[A-Za-z_][\w:.-]*$/.test(trimmed);
+}
+
+function hasUnsafeCssUrlOrExpression(rawValue: string): boolean {
+  const compact = (rawValue || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, ' ').trim();
+  if (/expression\s*\(|javascript\s*:|vbscript\s*:|@import/i.test(compact)) {
+    return true;
+  }
+  const urlMatches = compact.matchAll(/url\s*\(\s*(['"]?)(.*?)\1\s*\)/gi);
+  for (const m of urlMatches) {
+    const target = (m[2] || '').trim();
+    if (!isSafeFragmentReference(target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function removeAttrCleanly(el: Element, attr: Attr): void {
+  if (attr.namespaceURI) {
+    el.removeAttributeNS(attr.namespaceURI, attr.localName);
+  } else {
+    el.removeAttribute(attr.name);
+  }
+}
+
+function parseAndSanitizeSvgDocument(rawSvg: string): { doc: Document; svgRoot: Element } | null {
+  if (!rawSvg || typeof rawSvg !== 'string') return null;
+  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return null;
+  }
+
+  const svgStart = rawSvg.search(/<svg[\s>]/i);
+  if (svgStart < 0) return null;
+  const svgEnd = rawSvg.toLowerCase().lastIndexOf('</svg>');
+  const extracted = svgEnd >= svgStart ? rawSvg.slice(svgStart, svgEnd + 6) : rawSvg.slice(svgStart);
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(extracted, 'image/svg+xml');
+  if (doc.getElementsByTagName('parsererror').length > 0) {
+    return null;
+  }
+
+  const svgRoot = doc.documentElement;
+  if (!svgRoot || svgRoot.localName.toLowerCase() !== 'svg') {
+    return null;
+  }
+
+  // Remove any element not strictly in the static SVG whitelist (blocks script, foreignObject, iframe, style, animate, set, etc.)
+  const descendants = Array.from(svgRoot.getElementsByTagName('*'));
+  for (let i = descendants.length - 1; i >= 0; i--) {
+    const el = descendants[i];
+    if (!el.parentNode) continue;
+    const tag = el.localName.toLowerCase();
+    if (!ALLOWED_SVG_TAGS.has(tag)) {
+      el.parentNode.removeChild(el);
+    }
+  }
+
+  // Sanitize attributes on root and all allowed descendants
+  const cleanElements: Element[] = [svgRoot, ...Array.from(svgRoot.getElementsByTagName('*'))];
+  for (const el of cleanElements) {
+    if (!el.parentNode && el !== svgRoot) continue;
+    const tag = el.localName.toLowerCase();
+    const attrs = Array.from(el.attributes);
+    let removeElement = false;
+
+    for (const attr of attrs) {
+      const attrNameLower = attr.name.toLowerCase();
+      const attrLocalLower = (attr.localName || attr.name).toLowerCase();
+      const attrValue = attr.value || '';
+
+      // Block all inline event handlers (on*)
+      if (attrNameLower.startsWith('on') || attrLocalLower.startsWith('on')) {
+        removeAttrCleanly(el, attr);
+        continue;
+      }
+
+      // Block external <use> and unsafe href / xlink:href / src references
+      if (
+        attrNameLower === 'href' ||
+        attrNameLower === 'xlink:href' ||
+        attrLocalLower === 'href' ||
+        attrNameLower === 'src' ||
+        attrLocalLower === 'src'
+      ) {
+        if (!isSafeFragmentReference(attrValue)) {
+          if (tag === 'use') {
+            removeElement = true;
+            break;
+          }
+          removeAttrCleanly(el, attr);
+        }
+        continue;
+      }
+
+      // Block unsafe inline style values (external url(...), expression(...), javascript:)
+      if (attrLocalLower === 'style') {
+        if (hasUnsafeCssUrlOrExpression(attrValue)) {
+          removeAttrCleanly(el, attr);
+        }
+        continue;
+      }
+
+      // Block external url(...) references on paint/filter/clip/marker attributes
+      if (URL_BEARING_ATTRS.has(attrLocalLower) && hasUnsafeCssUrlOrExpression(attrValue)) {
+        removeAttrCleanly(el, attr);
+      }
+    }
+
+    if (removeElement && el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  }
+
+  return { doc, svgRoot };
+}
+
+/**
+ * Sanitizador SVG unificado baseado em DOMParser com whitelist estrita de tags e atributos.
+ * Bloqueia <script>, <foreignObject>, <iframe>, <style>, <animate>, <set>, <use> externo e handlers on*.
+ */
+export function sanitizeSvgMarkup(rawSvg: string): string {
+  const parsed = parseAndSanitizeSvgDocument(rawSvg);
+  if (!parsed) return '';
+  return new XMLSerializer().serializeToString(parsed.svgRoot);
+}
+
+function normalizeThemeColorValue(rawValue: string): string {
+  const trimmed = (rawValue || '').trim();
+  if (!trimmed) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'none' ||
+    lower === 'transparent' ||
+    lower === 'currentcolor' ||
+    lower.startsWith('url(#') ||
+    lower.startsWith('var(')
+  ) {
+    return trimmed;
+  }
+  const hexRegex = new RegExp('^\\x23[0-9a-fA-F]{3,8}$');
+  if (hexRegex.test(trimmed) || /^(?:rgb|hsl)a?\([^)]*\)$/i.test(trimmed) || lower === 'black' || lower === 'white') {
+    return 'currentColor';
+  }
+  return trimmed;
+}
+
 export function sanitizeGeneratedSvg(rawOutput: string): string | null {
-  if (!rawOutput || typeof rawOutput !== 'string') return null;
+  const parsed = parseAndSanitizeSvgDocument(rawOutput);
+  if (!parsed) return null;
 
-  const svgMatch = rawOutput.match(/<svg[\s\S]*?<\/svg>/i);
-  if (!svgMatch) return null;
-
-  let svg = svgMatch[0].trim();
-
-  // Remove elementos potencialmente inseguros ou incompatíveis
-  svg = svg
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, '');
+  const { svgRoot } = parsed;
 
   // Remove retângulos de fundo opaco que cobrem todo o canvas (ex: width="100%" ou width="600")
-  svg = svg.replace(
-    /<rect\b[^>]*(?:width\s*=\s*["'](?:100%|600(?:px)?)["'])[^>]*(?:height\s*=\s*["'](?:100%|360(?:px)?)["'])[^>]*\/?>/gi,
-    ''
-  );
-
-  // Converte cores literais hexadecimais ou white/black para tokens de tema/currentColor
-  const hexRegex = new RegExp('\\x23[0-9a-fA-F]{3,8}\\b', 'g');
-  svg = svg
-    .replace(hexRegex, 'currentColor')
-    .replace(/\b(?:rgb|hsl)a?\([^)]*\)/gi, 'currentColor')
-    .replace(/(fill|stroke)\s*=\s*["'](?:black|white)["']/gi, '$1="currentColor"');
-
-  // Garante viewBox="0 0 600 360" e xmlns na tag <svg>
-  svg = svg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
-    let updatedAttrs = attrs;
-    if (!/\bviewBox\s*=/i.test(updatedAttrs)) {
-      updatedAttrs += ' viewBox="0 0 600 360"';
+  const rects = Array.from(svgRoot.getElementsByTagName('rect'));
+  for (const rect of rects) {
+    const w = (rect.getAttribute('width') || '').trim().toLowerCase();
+    const h = (rect.getAttribute('height') || '').trim().toLowerCase();
+    const isFullWidth = w === '100%' || w === '600' || w === '600px';
+    const isFullHeight = h === '100%' || h === '360' || h === '360px';
+    if (isFullWidth && isFullHeight && rect.parentNode) {
+      rect.parentNode.removeChild(rect);
     }
-    if (!/\bxmlns\s*=/i.test(updatedAttrs)) {
-      updatedAttrs += ' xmlns="http://www.w3.org/2000/svg"';
-    }
-    if (!/\bclass\s*=/i.test(updatedAttrs)) {
-      updatedAttrs += ' class="w-full h-auto max-h-[65vh]"';
-    }
-    return `<svg${updatedAttrs}>`;
-  });
+  }
 
-  return svg;
+  // Normaliza cores literais hex/rgb/hsl/black/white para currentColor preservando var(--theme-accent) e none
+  const allNodes: Element[] = [svgRoot, ...Array.from(svgRoot.getElementsByTagName('*'))];
+  for (const el of allNodes) {
+    for (const paintAttr of ['fill', 'stroke', 'color', 'stop-color']) {
+      const val = el.getAttribute(paintAttr);
+      if (val !== null) {
+        const normalized = normalizeThemeColorValue(val);
+        if (normalized !== val) {
+          el.setAttribute(paintAttr, normalized);
+        }
+      }
+    }
+    const styleAttr = el.getAttribute('style');
+    if (styleAttr) {
+      const hexInlineRegex = new RegExp('\\x23[0-9a-fA-F]{3,8}\\b', 'g');
+      const cleanedStyle = styleAttr
+        .replace(hexInlineRegex, 'currentColor')
+        .replace(/\b(?:rgb|hsl)a?\([^)]*\)/gi, 'currentColor')
+        .replace(/(fill|stroke|color)\s*:\s*(?:black|white)\b/gi, '$1:currentColor');
+      if (cleanedStyle !== styleAttr) {
+        el.setAttribute('style', cleanedStyle);
+      }
+    }
+  }
+
+  // Garante viewBox="0 0 600 360", xmlns e classe responsiva na tag <svg>
+  if (!svgRoot.getAttribute('viewBox')) {
+    svgRoot.setAttribute('viewBox', '0 0 600 360');
+  }
+  if (!svgRoot.getAttribute('xmlns')) {
+    svgRoot.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  }
+  if (!svgRoot.getAttribute('class')) {
+    svgRoot.setAttribute('class', 'w-full h-auto max-h-[65vh]');
+  }
+
+  return new XMLSerializer().serializeToString(svgRoot);
 }
 
 /**

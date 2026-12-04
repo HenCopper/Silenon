@@ -188,19 +188,11 @@ function resolveBaseIdentity(overrides?: {
     };
   }
 
-  const rawDisplayName = String(
-    overrides?.displayName ||
-      fbUser?.displayName ||
-      (rawEmail ? rawEmail.split('@')[0] : 'Usuário Google')
-  )
-    .trim()
-    .slice(0, 100);
-
   const hasValidUid = Boolean(rawUid && rawUid !== 'anon' && !rawUid.startsWith('local_'));
   return {
     uid: hasValidUid ? rawUid : 'anon',
-    email: rawEmail,
-    displayName: rawDisplayName || 'Usuário Google',
+    email: '',
+    displayName: 'Anônimo',
     provider: hasValidUid ? 'google' : 'local',
     seed: rawEmail.toLowerCase() || rawUid || 'anon',
   };
@@ -600,7 +592,8 @@ function flushOnHideOrPageHide(): void {
   let sentViaBeacon = false;
   try {
     if (typeof navigator.sendBeacon === 'function') {
-      sentViaBeacon = navigator.sendBeacon('/api/telemetry/ingest', body);
+      const blob = new Blob([body], { type: 'application/json' });
+      sentViaBeacon = navigator.sendBeacon('/api/telemetry/ingest', blob);
     }
   } catch {
     sentViaBeacon = false;

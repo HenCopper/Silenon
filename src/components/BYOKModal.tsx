@@ -26,7 +26,8 @@ import {
 import {
   encryptKeysWithPin,
   decryptKeysWithPin,
-  isValidFourDigitPin,
+  isValidVaultPassphrase,
+  isValidVaultUnlockSecret,
 } from '../lib/cryptoVault';
 
 export const GEMINI_TUTORIAL_URL = 'https://youtu.be/7bgWVbZUxfI?si=gel7UMme_8bElyV8';
@@ -52,7 +53,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
   const [accumulatedTokens, setAccumulatedTokens] = useState(0);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
-  // Cloud Encrypted Vault State (4-digit numeric PIN)
+  // Cloud Encrypted Vault State (alphanumeric passphrase 8+ chars; legacy 4-digit PIN unlock supported)
   const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(null);
   const [cloudVault, setCloudVault] = useState<EncryptedKeysCloudPayload | null>(null);
   const [isCheckingVault, setIsCheckingVault] = useState(false);
@@ -117,8 +118,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
   const handleUnlockVault = async () => {
     if (!cloudVault) return;
-    if (!isValidFourDigitPin(unlockPin)) {
-      setVaultError('Digite os 4 dígitos numéricos do seu PIN.');
+    if (!isValidVaultUnlockSecret(unlockPin)) {
+      setVaultError('Digite sua senha do cofre (8+ caracteres) ou PIN antigo de 4 dígitos.');
       return;
     }
 
@@ -140,7 +141,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
       }, 650);
     } catch (err: unknown) {
       setVaultError(
-        err instanceof Error ? err.message : 'PIN incorreto ou falha ao descriptografar o cofre.'
+        err instanceof Error ? err.message : 'Senha incorreta ou falha ao descriptografar o cofre.'
       );
     } finally {
       setIsVaultBusy(false);
@@ -152,9 +153,9 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     if (!canSaveBothKeys || isVaultBusy) return;
 
     const cleanPin = savePin.trim();
-    if (cleanPin.length > 0 && !isValidFourDigitPin(cleanPin)) {
+    if (cleanPin.length > 0 && !isValidVaultPassphrase(cleanPin)) {
       setVaultError(
-        'O PIN do cofre precisa ter exatamente 4 dígitos numéricos (ou deixe em branco para salvar apenas neste navegador).'
+        'A senha do cofre precisa ter ao menos 8 caracteres com letras e números (ou deixe em branco para salvar apenas neste navegador).'
       );
       return;
     }
@@ -169,12 +170,12 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
     saveAIKeys(cleanKeys);
 
-    if (googleUser && isValidFourDigitPin(cleanPin)) {
+    if (googleUser && isValidVaultPassphrase(cleanPin)) {
       setIsVaultBusy(true);
       try {
         const encryptedBlob = await encryptKeysWithPin(cleanKeys, cleanPin);
         await saveEncryptedKeysToFirestore(googleUser.uid, encryptedBlob);
-        setVaultSuccess('Chaves salvas localmente e protegidas com PIN na sua Conta Google!');
+        setVaultSuccess('Chaves salvas localmente e protegidas com senha no cofre da sua Conta Google!');
       } catch (err: unknown) {
         setVaultError(
           err instanceof Error
@@ -263,8 +264,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       </h3>
                       <p className="text-[11px] text-secondary leading-snug">
                         {isUnlockPanelOpen
-                          ? 'Digite seu PIN numérico de 4 dígitos para restaurar suas chaves de acesso neste aparelho.'
-                          : 'Suas chaves de acesso gratuitas (Google e Groq) estão salvas com PIN na nuvem.'}
+                          ? 'Digite a senha do cofre (ou PIN antigo de 4 dígitos) para restaurar suas chaves neste aparelho.'
+                          : 'Suas chaves de acesso gratuitas (Google e Groq) estão protegidas no cofre na nuvem.'}
                       </p>
                     </div>
                   </div>
@@ -279,7 +280,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-semibold text-primary transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
                     >
                       <Unlock className="w-3.5 h-3.5 text-accent" />
-                      <span>Restaurar com PIN</span>
+                      <span>Restaurar do Cofre</span>
                     </button>
                   )}
                 </div>
@@ -289,13 +290,12 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                     <input
                       id="unlock-vault-pin-input"
                       type="password"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={4}
+                      maxLength={64}
+                      autoComplete="current-password"
                       value={unlockPin}
                       onChange={(e) => {
                         setVaultError(null);
-                        setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        setUnlockPin(e.target.value.slice(0, 64));
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
@@ -303,13 +303,13 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                           void handleUnlockVault();
                         }
                       }}
-                      placeholder="PIN de 4 dígitos (••••)"
+                      placeholder="Senha do cofre (ou PIN antigo)"
                       autoFocus={!canSaveBothKeys}
-                      className="flex-1 px-3 py-2 rounded-lg theme-input bg-surface border border-border text-xs font-mono tracking-widest text-center sm:text-left text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                      className="flex-1 px-3 py-2 rounded-lg theme-input bg-surface border border-border text-xs font-mono text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                     />
                     <button
                       type="button"
-                      disabled={unlockPin.length !== 4 || isVaultBusy}
+                      disabled={!isValidVaultUnlockSecret(unlockPin) || isVaultBusy}
                       onClick={() => void handleUnlockVault()}
                       className="px-4 py-2 rounded-lg theme-btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
@@ -475,7 +475,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                 </motion.div>
               </div>
 
-              {/* 4-Digit PIN Cloud Vault Save Section (when logged in with Google) */}
+              {/* Cloud Vault Passphrase Save Section (when logged in with Google) */}
               {googleUser && canSaveBothKeys && (
                 <div className="rounded-xl border border-border bg-surface-subtle p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -483,35 +483,34 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-semibold text-primary">
-                          Salvar no Cofre da Conta Google (PIN de 4 dígitos)
+                          Salvar no Cofre da Conta Google
                         </span>
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-lg bg-surface border border-border text-muted">
-                          Protegido com PIN
+                          8+ letras e números
                         </span>
                       </div>
                       <p className="text-[11px] text-muted mt-0.5 leading-snug">
                         {cloudVault
-                          ? 'Digite um PIN de 4 dígitos para atualizar seu cofre na nuvem (ou deixe vazio para salvar só neste aparelho).'
-                          : 'Defina um PIN numérico de 4 dígitos para recuperar suas chaves em qualquer outro aparelho.'}
+                          ? 'Digite uma senha (8+ caracteres com letras e números) para atualizar seu cofre na nuvem, ou deixe vazio para salvar só neste aparelho.'
+                          : 'Defina uma senha forte (mín. 8 caracteres com letras e números) para recuperar suas chaves em qualquer outro aparelho.'}
                       </p>
                     </div>
                   </div>
 
-                  <div className="w-full sm:w-44 shrink-0">
+                  <div className="w-full sm:w-52 shrink-0">
                     <input
                       id="save-vault-pin-input"
                       type="password"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={4}
+                      maxLength={64}
+                      autoComplete="new-password"
                       value={savePin}
                       onChange={(e) => {
                         setVaultError(null);
-                        setSavePin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        setSavePin(e.target.value.slice(0, 64));
                       }}
-                      placeholder="PIN 4 dígitos"
-                      aria-label="PIN de 4 dígitos para criptografar chaves na nuvem"
-                      className="w-full px-3 py-2 text-xs font-mono tracking-widest text-center rounded-lg theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                      placeholder="Senha (8+ letras e números)"
+                      aria-label="Senha do cofre com 8 ou mais caracteres alfanuméricos para criptografar chaves na nuvem"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                     />
                   </div>
                 </div>
@@ -530,8 +529,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                           : !hasGemini
                             ? 'Falta preencher a chave do Google Gemini para trabalhar junto com a Groq.'
                             : 'Falta preencher a chave da Groq para trabalhar junto com o Google Gemini.'
-                        : savePin.length === 4 && googleUser
-                          ? 'As duas chaves serão salvas no navegador e criptografadas com seu PIN na nuvem.'
+                        : isValidVaultPassphrase(savePin) && googleUser
+                          ? 'As duas chaves serão salvas no navegador e criptografadas com sua senha na nuvem.'
                           : 'As duas chaves estão prontas e ficam salvas no seu navegador.'}
                   </span>
                 </div>
@@ -582,8 +581,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                   <span>
                     {savedFeedback
                       ? 'Salvo!'
-                      : savePin.length === 4 && googleUser
-                        ? 'Salvar + Cofre PIN'
+                      : isValidVaultPassphrase(savePin) && googleUser
+                        ? 'Salvar + Cofre'
                         : 'Salvar'}
                   </span>
                 </button>

@@ -2,9 +2,13 @@ import { Question, QuestionDatabase, SRSItem, UserAnswerRecord, UserBookmark, Si
 import { getTodayDateString } from './srsEngine';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
 import { getQuestionContentHash } from './duplicateEngine';
+import { deleteHeavyKv, getHeavyKv, setHeavyKv } from './heavyKvStorage';
+import { recordAppHealthIssue } from './debugMonitor';
 
 const STORAGE_KEYS = {
   DATABASES: 'memoriz_databases_v2',
+  DATABASES_SYNC_SIGNAL: 'silenon_databases_sync_ts_v1',
+  LEGACY_MIGRATION_DONE: 'silenon_legacy_progress_migrated_v1',
   ACTIVE_DB: 'memoriz_active_db_v2',
   ANSWERS: 'memoriz_answers_v1',
   SRS: 'memoriz_srs_v1',
@@ -19,6 +23,19 @@ const STORAGE_KEYS = {
   LAST_QUESTION: 'memoriz_last_question_index_v1',
   UNANSWERED_TIMES: 'memoriz_unanswered_times_v1',
 };
+
+function parseIsoDateToUtcMs(dateStr?: string): number | null {
+  if (typeof dateStr !== 'string') return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ms = Date.UTC(year, month - 1, day);
+  return Number.isFinite(ms) ? ms : null;
+}
 
 export interface UserPreferences {
   theme: ThemeMode;
@@ -64,6 +81,33 @@ export const defaultUserAccount: UserAccount = {
 };
 
 export class LocalStorageManager {
+  private static legacyProgressMigrationDone = false;
+  private static databasesCache: QuestionDatabase[] | null = null;
+  private static databasesHydratedFromIdb = false;
+  private static databasesHydrationPromise: Promise<QuestionDatabase[]> | null = null;
+  private static pendingLegacyDbMigration = false;
+
+  static isDatabasesSyncKey(key: string | null): boolean {
+    return key === STORAGE_KEYS.DATABASES || key === STORAGE_KEYS.DATABASES_SYNC_SIGNAL;
+  }
+
+  static isSilenonProgressStorageKey(key: string | null): boolean {
+    if (!key) return false;
+    return (
+      key.startsWith(`${STORAGE_KEYS.ANSWERS}_`) ||
+      key.startsWith(`${STORAGE_KEYS.SRS}_`) ||
+      key.startsWith(`${STORAGE_KEYS.BOOKMARKS}_`) ||
+      key.startsWith(`${STORAGE_KEYS.SIMULADOS}_`) ||
+      key.startsWith(`${STORAGE_KEYS.STATS}_`) ||
+      key.startsWith(`${STORAGE_KEYS.STRIKES}_`) ||
+      key.startsWith(`${STORAGE_KEYS.UNANSWERED_TIMES}_`) ||
+      key.startsWith(`${STORAGE_KEYS.LAST_QUESTION}_`) ||
+      key === STORAGE_KEYS.USER_ACCOUNT ||
+      key === STORAGE_KEYS.USER_PROFILES ||
+      key === STORAGE_KEYS.ACTIVE_DB
+    );
+  }
+
   private static getLegacyOwnerProfileId(): string {
     try {
       const profilesData = localStorage.getItem(STORAGE_KEYS.USER_PROFILES);
@@ -108,7 +152,13 @@ export class LocalStorageManager {
   }
 
   private static ensureLegacyProgressMigrated(explicitOwnerProfileId?: string): void {
+    if (this.legacyProgressMigrationDone) return;
     try {
+      if (localStorage.getItem(STORAGE_KEYS.LEGACY_MIGRATION_DONE) === '1') {
+        this.legacyProgressMigrationDone = true;
+        return;
+      }
+
       const targetProfileId = explicitOwnerProfileId || this.getLegacyOwnerProfileId();
       const legacyBaseKeys = [
         STORAGE_KEYS.ANSWERS,
@@ -183,7 +233,11 @@ export class LocalStorageManager {
           localStorage.removeItem(key);
         }
       }
+
+      this.legacyProgressMigrationDone = true;
+      localStorage.setItem(STORAGE_KEYS.LEGACY_MIGRATION_DONE, '1');
     } catch (e) {
+      this.legacyProgressMigrationDone = true;
       console.warn('Error migrating legacy progress keys', e);
     }
   }
@@ -253,25 +307,92 @@ export class LocalStorageManager {
   }
 
   static saveAnswer(record: UserAnswerRecord, twinQuestionIds?: number[]): Record<number, UserAnswerRecord[]> {
-    const answers = this.getAnswers();
-    const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [record.question_id];
+    return this.saveAnswersBatch([{ record, twinQuestionIds }]);
+  }
 
-    for (const qid of ids) {
-      if (!answers[qid]) {
-        answers[qid] = [];
+  static saveAnswersBatch(
+    entries: Array<{ record: UserAnswerRecord; twinQuestionIds?: number[] }>
+  ): Record<number, UserAnswerRecord[]> {
+    const answers = this.getAnswers();
+    if (!entries || entries.length === 0) return answers;
+
+    for (const { record, twinQuestionIds } of entries) {
+      const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [record.question_id];
+      for (const qid of ids) {
+        if (!answers[qid]) {
+          answers[qid] = [];
+        }
+        answers[qid].push({
+          ...record,
+          question_id: qid,
+        });
       }
-      answers[qid].push({
-        ...record,
-        question_id: qid,
-      });
     }
 
     try {
       localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(answers));
     } catch (e) {
       console.warn('LocalStorage save error', e);
+      recordAppHealthIssue('storage', 'Falha ao salvar lote de respostas no armazenamento local.');
     }
     return answers;
+  }
+
+  static mergeAnswers(cloudAnswers: Record<number, UserAnswerRecord[]>): Record<number, UserAnswerRecord[]> {
+    const localAnswers = this.getAnswers();
+    const merged: Record<number, UserAnswerRecord[]> = { ...localAnswers };
+
+    const getRecordTimeMs = (rec: UserAnswerRecord): number => {
+      const legacyTsMs = (rec as UserAnswerRecord & { timestamp_ms?: unknown }).timestamp_ms;
+      if (typeof legacyTsMs === 'number' && Number.isFinite(legacyTsMs)) {
+        return legacyTsMs;
+      }
+      if (typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)) {
+        return rec.timestamp;
+      }
+      if (typeof rec.timestamp === 'string') {
+        const parsed = Date.parse(rec.timestamp);
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+      return 0;
+    };
+
+    const getRecordSignature = (rec: UserAnswerRecord): string => {
+      const ts = getRecordTimeMs(rec);
+      return `${ts}|${rec.selected_letter || ''}|${rec.is_correct ? '1' : '0'}|${rec.time_spent_seconds ?? ''}`;
+    };
+
+    for (const [rawQid, cloudList] of Object.entries(cloudAnswers || {})) {
+      const qid = Number(rawQid);
+      if (!Number.isFinite(qid) || !Array.isArray(cloudList) || cloudList.length === 0) continue;
+
+      const existingList = Array.isArray(merged[qid]) ? merged[qid] : [];
+      const seen = new Set<string>();
+      const combined: UserAnswerRecord[] = [];
+
+      for (const rec of [...cloudList, ...existingList]) {
+        if (!rec || typeof rec !== 'object') continue;
+        const normalizedRec: UserAnswerRecord = {
+          ...rec,
+          question_id: qid,
+        };
+        const sig = getRecordSignature(normalizedRec);
+        if (!seen.has(sig)) {
+          seen.add(sig);
+          combined.push(normalizedRec);
+        }
+      }
+
+      combined.sort((a, b) => getRecordTimeMs(a) - getRecordTimeMs(b));
+      merged[qid] = combined;
+    }
+
+    try {
+      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(merged));
+    } catch (e) {
+      console.warn('LocalStorage mergeAnswers save error', e);
+    }
+    return merged;
   }
 
   // SRS Items
@@ -285,20 +406,31 @@ export class LocalStorageManager {
   }
 
   static saveSRSItem(item: SRSItem, twinQuestionIds?: number[]): Record<number, SRSItem> {
-    const items = this.getSRSItems();
-    const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [item.question_id];
+    return this.saveSRSItemsBatch([{ item, twinQuestionIds }]);
+  }
 
-    for (const qid of ids) {
-      items[qid] = {
-        ...item,
-        question_id: qid,
-      };
+  static saveSRSItemsBatch(
+    entries: Array<{ item: SRSItem; twinQuestionIds?: number[] }>
+  ): Record<number, SRSItem> {
+    const items = this.getSRSItems();
+    if (!entries || entries.length === 0) return items;
+
+    for (const { item, twinQuestionIds } of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [item.question_id];
+      for (const qid of ids) {
+        items[qid] = {
+          ...item,
+          question_id: qid,
+        };
+      }
     }
 
     try {
       localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SRS), JSON.stringify(items));
     } catch (e) {
       console.warn('LocalStorage save error', e);
+      recordAppHealthIssue('storage', 'Falha ao salvar lote de itens SRS no armazenamento local.');
     }
     return items;
   }
@@ -439,18 +571,23 @@ export class LocalStorageManager {
         stats.subject_stats = {};
       }
 
-      // Check day rollover for streak
+      // Check day rollover for streak (compare normalized YYYY-MM-DD in UTC without mixing local/UTC)
       const today = getTodayDateString();
       if (stats.last_study_date !== today) {
-        const lastDate = new Date(stats.last_study_date);
-        const currDate = new Date(today);
-        const diffDays = Math.round((currDate.getTime() - lastDate.getTime()) / (1000 * 3600 * 24));
-        
-        if (diffDays === 1) {
-          // Continuous streak
-        } else if (diffDays > 1) {
-          // Streak broken
-          stats.streak_days = 1;
+        const lastUtc = parseIsoDateToUtcMs(stats.last_study_date);
+        const currUtc = parseIsoDateToUtcMs(today);
+        const diffDays =
+          lastUtc !== null && currUtc !== null
+            ? Math.round((currUtc - lastUtc) / (1000 * 3600 * 24))
+            : NaN;
+
+        if (Number.isFinite(diffDays)) {
+          if (diffDays === 1) {
+            // Continuous streak
+          } else if (diffDays > 1) {
+            // Streak broken
+            stats.streak_days = 1;
+          }
         }
         stats.today_xp = 0;
       } else {
@@ -541,13 +678,110 @@ export class LocalStorageManager {
     }
   }
 
-  // Multiple Question Databases Management
+  // Multiple Question Databases Management (IndexedDB backed + synchronous memory cache)
+  private static migrateLegacyDatabasesToIdb(parsed: QuestionDatabase[]): void {
+    if (this.pendingLegacyDbMigration) return;
+    this.pendingLegacyDbMigration = true;
+    void setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, parsed)
+      .then((ok) => {
+        if (ok) {
+          this.databasesHydratedFromIdb = true;
+          try {
+            localStorage.removeItem(STORAGE_KEYS.DATABASES);
+            localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .finally(() => {
+        this.pendingLegacyDbMigration = false;
+      });
+  }
+
+  static async hydrateDatabasesFromIndexedDB(forceRefresh = false): Promise<QuestionDatabase[]> {
+    if (!forceRefresh && this.databasesHydratedFromIdb && this.databasesCache !== null) {
+      return this.databasesCache;
+    }
+    if (!forceRefresh && this.databasesHydrationPromise) {
+      return this.databasesHydrationPromise;
+    }
+
+    const loadPromise = (async (): Promise<QuestionDatabase[]> => {
+      try {
+        const idbValue = await getHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES);
+        if (Array.isArray(idbValue)) {
+          this.databasesCache = idbValue;
+          this.databasesHydratedFromIdb = true;
+          try {
+            if (localStorage.getItem(STORAGE_KEYS.DATABASES) !== null) {
+              localStorage.removeItem(STORAGE_KEYS.DATABASES);
+            }
+          } catch {
+            // ignore
+          }
+          return idbValue;
+        }
+      } catch {
+        // fallback below
+      }
+
+      // Check if legacy localStorage payload exists and migrate it transparently
+      try {
+        const legacyRaw = localStorage.getItem(STORAGE_KEYS.DATABASES);
+        if (legacyRaw) {
+          const parsed = JSON.parse(legacyRaw);
+          if (Array.isArray(parsed)) {
+            this.databasesCache = parsed;
+            const saved = await setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, parsed);
+            this.databasesHydratedFromIdb = true;
+            if (saved) {
+              try {
+                localStorage.removeItem(STORAGE_KEYS.DATABASES);
+                localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
+              } catch {
+                // ignore
+              }
+            }
+            return parsed;
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      this.databasesHydratedFromIdb = true;
+      if (this.databasesCache === null) {
+        this.databasesCache = [];
+      }
+      return this.databasesCache;
+    })();
+
+    if (!forceRefresh) {
+      this.databasesHydrationPromise = loadPromise;
+    }
+
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.databasesHydrationPromise === loadPromise) {
+        this.databasesHydrationPromise = null;
+      }
+    }
+  }
+
   static getDatabases(defaultQuestions: Question[] = []): QuestionDatabase[] {
     try {
+      if (this.databasesCache !== null && (this.databasesCache.length > 0 || this.databasesHydratedFromIdb)) {
+        return this.databasesCache;
+      }
+
       const data = localStorage.getItem(STORAGE_KEYS.DATABASES);
       if (data) {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          this.databasesCache = parsed;
+          this.migrateLegacyDatabasesToIdb(parsed);
           return parsed;
         }
       }
@@ -573,7 +807,7 @@ export class LocalStorageManager {
 
       // Initialize with default bank only when explicit default questions exist
       if (!defaultQuestions || defaultQuestions.length === 0) {
-        return [];
+        return this.databasesCache ?? [];
       }
 
       const defaultDb: QuestionDatabase = {
@@ -591,16 +825,65 @@ export class LocalStorageManager {
       this.saveDatabases(initialList);
       return initialList;
     } catch {
-      return [];
+      return this.databasesCache ?? [];
     }
   }
 
   static saveDatabases(databases: QuestionDatabase[]) {
-    try {
-      localStorage.setItem(STORAGE_KEYS.DATABASES, JSON.stringify(databases));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
+    this.databasesCache = databases;
+    this.databasesHydratedFromIdb = true;
+
+    void setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, databases).then((savedToIdb) => {
+      if (savedToIdb) {
+        try {
+          if (localStorage.getItem(STORAGE_KEYS.DATABASES) !== null) {
+            localStorage.removeItem(STORAGE_KEYS.DATABASES);
+          }
+          localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      // Fallback to localStorage only if IndexedDB write failed
+      try {
+        localStorage.setItem(STORAGE_KEYS.DATABASES, JSON.stringify(databases));
+        localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
+      } catch (e) {
+        console.warn('LocalStorage fallback save error for databases', e);
+        recordAppHealthIssue(
+          'storage',
+          'Falha ao persistir bancos de questões no IndexedDB e no fallback localStorage.'
+        );
+      }
+    });
+  }
+
+  private static computeMaxQuestionId(databases: QuestionDatabase[]): number {
+    let maxId = 0;
+    for (const db of databases) {
+      for (const q of db.questions) {
+        if (q.sequence_id > maxId) maxId = q.sequence_id;
+      }
     }
+
+    const keyMaps: Array<Record<string, unknown>> = [
+      this.getAnswers(),
+      this.getSRSItems(),
+      this.getBookmarks(),
+      this.getOptionStrikes(),
+      this.getUnansweredTimes(),
+    ];
+
+    for (const map of keyMaps) {
+      for (const qidStr of Object.keys(map)) {
+        const qid = Number(qidStr);
+        if (Number.isFinite(qid) && qid > maxId) maxId = qid;
+      }
+    }
+
+    return maxId;
   }
 
   /**
@@ -617,23 +900,8 @@ export class LocalStorageManager {
     },
     existingDatabases: QuestionDatabase[]
   ): { updatedDatabases: QuestionDatabase[]; newDatabaseId: string } {
-    // 1. Calculate max sequence_id across existing questions AND existing stored answer/SRS records
-    let maxId = 0;
-    for (const db of existingDatabases) {
-      for (const q of db.questions) {
-        if (q.sequence_id > maxId) maxId = q.sequence_id;
-      }
-    }
-    const existingAnswers = this.getAnswers();
-    for (const qidStr of Object.keys(existingAnswers)) {
-      const qid = Number(qidStr);
-      if (!isNaN(qid) && qid > maxId) maxId = qid;
-    }
-    const existingSRS = this.getSRSItems();
-    for (const qidStr of Object.keys(existingSRS)) {
-      const qid = Number(qidStr);
-      if (!isNaN(qid) && qid > maxId) maxId = qid;
-    }
+    // 1. Calculate max sequence_id across existing questions AND stored answers/SRS/bookmarks/strikes/unanswered_times
+    let maxId = this.computeMaxQuestionId(existingDatabases);
 
     const dbId = newDb.databaseId || `db_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     
@@ -682,22 +950,7 @@ export class LocalStorageManager {
     const targetDb = currentList.find((db) => db.id === dbId);
     if (!targetDb) return currentList;
 
-    let maxId = 0;
-    for (const db of currentList) {
-      for (const q of db.questions) {
-        if (q.sequence_id > maxId) maxId = q.sequence_id;
-      }
-    }
-    const existingAnswers = this.getAnswers();
-    for (const qidStr of Object.keys(existingAnswers)) {
-      const qid = Number(qidStr);
-      if (!isNaN(qid) && qid > maxId) maxId = qid;
-    }
-    const existingSRS = this.getSRSItems();
-    for (const qidStr of Object.keys(existingSRS)) {
-      const qid = Number(qidStr);
-      if (!isNaN(qid) && qid > maxId) maxId = qid;
-    }
+    let maxId = this.computeMaxQuestionId(currentList);
 
     const byRefCode = new Map<string, Question>();
     const byContentHash = new Map<string, Question>();
@@ -931,13 +1184,15 @@ export class LocalStorageManager {
     const backup = {
       app: 'Silenon',
       backup_type: 'full_library_backup',
-      version: '1.0.2',
+      version: '1.0.3',
       exported_at: new Date().toISOString(),
       databases: databases,
       question_bank: questions,
       answers: this.getAnswers(),
       srs_items: this.getSRSItems(),
       bookmarks: this.getBookmarks(),
+      strikes: this.getOptionStrikes(),
+      unanswered_times: this.getUnansweredTimes(),
       statistics: this.getStatistics(),
       simulados: this.getSimulados(),
       preferences: this.getPreferences(),
@@ -958,6 +1213,8 @@ export class LocalStorageManager {
         if (data.answers) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(data.answers));
         if (data.srs_items) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SRS), JSON.stringify(data.srs_items));
         if (data.bookmarks) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS), JSON.stringify(data.bookmarks));
+        if (data.strikes) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES), JSON.stringify(data.strikes));
+        if (data.unanswered_times) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES), JSON.stringify(data.unanswered_times));
         if (data.statistics) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(data.statistics));
         if (data.simulados) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS), JSON.stringify(data.simulados));
         if (data.preferences) localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(data.preferences));
@@ -973,6 +1230,8 @@ export class LocalStorageManager {
         if (data.answers) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(data.answers));
         if (data.srs_items) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SRS), JSON.stringify(data.srs_items));
         if (data.bookmarks) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS), JSON.stringify(data.bookmarks));
+        if (data.strikes) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES), JSON.stringify(data.strikes));
+        if (data.unanswered_times) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES), JSON.stringify(data.unanswered_times));
         if (data.statistics) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(data.statistics));
         if (data.simulados) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS), JSON.stringify(data.simulados));
         if (data.preferences) localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(data.preferences));
@@ -996,17 +1255,19 @@ export class LocalStorageManager {
           questions: singleDb.questions,
         };
       } else if (Array.isArray(data)) {
+        const dbId = `db_${Date.now()}`;
         const singleDb: QuestionDatabase = {
-          id: `db_${Date.now()}`,
+          id: dbId,
           name: 'Banco Importado',
           questions: data.map((q: any, i: number) => ({
             ...q,
             sequence_id: q.sequence_id || i + 1,
-            database_id: `db_${Date.now()}`,
+            database_id: dbId,
             database_name: 'Banco Importado',
           })),
           created_at: Date.now(),
         };
+        this.saveDatabases([singleDb]);
         return {
           success: true,
           message: `Banco com ${data.length} questões importado com sucesso!`,
@@ -1164,6 +1425,11 @@ export class LocalStorageManager {
       }
       localStorage.removeItem(`silenon_loading_tips_stock_v1_${profileId}`);
       localStorage.removeItem(`silenon_loading_tips_meta_v1_${profileId}`);
+      localStorage.removeItem(`silenon_google_nudge_milestone_v1_${profileId}`);
+      localStorage.removeItem(`memoriz_strive_suggestions_v1_${profileId}`);
+      localStorage.removeItem(`memoriz_ai_last_diagnosis_v1_${profileId}`);
+      localStorage.removeItem(`memoriz_global_chat_history_v1_${profileId}`);
+      void deleteHeavyKv(`memoriz_global_chat_history_v1_${profileId}`);
 
       const lastQuestionPrefix = `${STORAGE_KEYS.LAST_QUESTION}_${profileId}_`;
       const keysToRemove: string[] = [];

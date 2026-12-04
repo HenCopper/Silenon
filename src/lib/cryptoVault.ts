@@ -1,6 +1,7 @@
 /**
  * Pure Web Crypto API Vault for encrypting/decrypting AI API Keys (Gemini + Groq)
- * using a 4-digit numeric PIN (PBKDF2 SHA-256 100,000 iterations + AES-GCM 256-bit).
+ * using an alphanumeric passphrase (8+ chars, letters + numbers) with PBKDF2 SHA-256
+ * (100,000 iterations) + AES-GCM 256-bit. Legacy 4-digit PIN vaults remain decryptable.
  * Zero plaintext keys ever leave the browser.
  */
 
@@ -21,6 +22,15 @@ const IV_BYTE_LENGTH = 12;
 
 export function isValidFourDigitPin(pin: string): boolean {
   return /^\d{4}$/.test((pin || '').trim());
+}
+
+export function isValidVaultPassphrase(secret: string): boolean {
+  const clean = (secret || '').trim();
+  return clean.length >= 8 && /[a-zA-Z]/.test(clean) && /\d/.test(clean);
+}
+
+export function isValidVaultUnlockSecret(secret: string): boolean {
+  return isValidVaultPassphrase(secret) || isValidFourDigitPin(secret);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -69,8 +79,8 @@ export async function encryptKeysWithPin(
   pin: string
 ): Promise<EncryptedVaultBlob> {
   const cleanPin = (pin || '').trim();
-  if (!isValidFourDigitPin(cleanPin)) {
-    throw new Error('O PIN deve conter exatamente 4 dígitos numéricos.');
+  if (!isValidVaultPassphrase(cleanPin)) {
+    throw new Error('A senha do cofre deve ter ao menos 8 caracteres com letras e números.');
   }
 
   const geminiApiKey = (keys.geminiApiKey || '').trim();
@@ -112,8 +122,8 @@ export async function decryptKeysWithPin(
   pin: string
 ): Promise<VaultAIKeys> {
   const cleanPin = (pin || '').trim();
-  if (!isValidFourDigitPin(cleanPin)) {
-    throw new Error('Digite o PIN de 4 dígitos numéricos.');
+  if (!isValidVaultUnlockSecret(cleanPin)) {
+    throw new Error('Digite a senha do cofre (8+ caracteres) ou seu PIN antigo de 4 dígitos.');
   }
 
   if (!vault?.saltB64 || !vault?.ivB64 || !vault?.cipherB64) {
@@ -149,6 +159,6 @@ export async function decryptKeysWithPin(
     if (err instanceof Error && err.message.includes('corrompidas')) {
       throw err;
     }
-    throw new Error('PIN incorreto. Verifique os 4 dígitos e tente novamente.');
+    throw new Error('Senha do cofre incorreta. Verifique e tente novamente.');
   }
 }

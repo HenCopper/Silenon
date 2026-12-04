@@ -4,6 +4,7 @@ import {
   QuestionDatabase,
   StudyMode,
   FilterState, 
+  ForeignLanguageOption,
   SRSItem, 
   SRSRating, 
   UserAnswerRecord, 
@@ -23,6 +24,7 @@ import { LocalStorageManager, defaultStatistics } from '../lib/storage';
 import { FastSearchEngine } from '../lib/searchEngine';
 import { calculateNextSRS, isItemDueForReview } from '../lib/srsEngine';
 import { buildTwinMap, getQuestionContentHash, countUniqueQuestions } from '../lib/duplicateEngine';
+import { resolveQuestionLanguageOption } from '../lib/questionLanguage';
 import { deleteDatabaseMedia } from '../lib/mediaBlobStorage';
 import { acquireMediaUrl, getCachedMediaUrlSync } from '../lib/mediaWindowCache';
 import { preloadAndAnalyzeImage } from '../components/SmartQuestionImage';
@@ -30,9 +32,13 @@ import { detectMediaRenderKind, preloadSvgMarkup } from '../components/QuestionM
 
 interface UseStudyDataOptions {
   currentMode: StudyMode;
+  selectedLanguageOption?: ForeignLanguageOption;
 }
 
-export function useStudyData({ currentMode }: UseStudyDataOptions) {
+export function useStudyData({
+  currentMode,
+  selectedLanguageOption = 'Inglês',
+}: UseStudyDataOptions) {
   // 1. Core Data State
   const [databases, setDatabases] = useState<QuestionDatabase[]>(() => {
     return LocalStorageManager.getDatabases(initialQuestionBank.question_bank);
@@ -42,7 +48,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
   );
   const [defaultBanksError, setDefaultBanksError] = useState<string | null>(null);
 
-  const questions = useMemo(() => {
+  const allRawQuestions = useMemo(() => {
     return LocalStorageManager.getAllQuestions(databases);
   }, [databases]);
 
@@ -50,7 +56,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
   const [srsItems, setSRSItems] = useState<Record<number, SRSItem>>(() => LocalStorageManager.getSRSItems());
   const [bookmarks, setBookmarks] = useState<Record<number, UserBookmark>>(() => LocalStorageManager.getBookmarks());
   const [strikes, setStrikes] = useState<Record<number, string[]>>(() => LocalStorageManager.getOptionStrikes());
-  const [stats, setStats] = useState<UserStatistics>(() => LocalStorageManager.getStatistics());
+  const [rawStats, setRawStats] = useState<UserStatistics>(() => LocalStorageManager.getStatistics());
   const [unansweredTimes, setUnansweredTimes] = useState<Record<number, number>>(() => {
     return LocalStorageManager.getUnansweredTimes();
   });
@@ -83,12 +89,20 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
   }, [filters.database_id, databases.length]);
 
   const bootstrapDefaultBanks = useCallback(async () => {
+    await LocalStorageManager.hydrateDatabasesFromIndexedDB();
     const existing = LocalStorageManager.getDatabases(initialQuestionBank.question_bank);
     const missingSpecs = getMissingDefaultZipBanks(existing);
     const outdatedSpecs = getOutdatedDefaultZipBanks(existing);
 
     if (existing.length > 0 && missingSpecs.length === 0 && outdatedSpecs.length === 0) {
       setDatabases(existing);
+      const savedDbId = LocalStorageManager.getActiveDatabaseId();
+      if (savedDbId !== 'all' && existing.some((db) => db.id === savedDbId)) {
+        setFilters((prev) =>
+          prev.database_id === savedDbId ? prev : { ...prev, database_id: savedDbId }
+        );
+        setCurrentIndex(LocalStorageManager.getLastQuestionIndex(savedDbId));
+      }
       setIsLoadingDefaultBanks(false);
       setDefaultBanksError(null);
       return;
@@ -220,7 +234,119 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     };
   }, []);
 
-  // 3. High-performance Search Engine Instance
+  // Foreign language detection & filtering (single source of truth before building FastSearchEngine)
+  const bilingualDatabaseIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const db of databases) {
+      let hasIngles = false;
+      let hasEspanhol = false;
+      for (const q of db.questions) {
+        const lang = resolveQuestionLanguageOption(
+          q,
+          q.metadata?.subject,
+          q.metadata?.reference_code
+        );
+        if (lang === 'Inglês') hasIngles = true;
+        else if (lang === 'Espanhol') hasEspanhol = true;
+        if (hasIngles && hasEspanhol) {
+          ids.add(db.id);
+          break;
+        }
+      }
+    }
+    return ids;
+  }, [databases]);
+
+  const rawActivePoolQuestions = useMemo(() => {
+    if (filters.database_id === 'all') return allRawQuestions;
+    return allRawQuestions.filter(
+      (q) => (q.database_id || 'default_main') === filters.database_id
+    );
+  }, [allRawQuestions, filters.database_id]);
+
+  const hasForeignLanguageOption = useMemo(() => {
+    let hasIngles = false;
+    let hasEspanhol = false;
+    for (const q of rawActivePoolQuestions) {
+      const lang = resolveQuestionLanguageOption(
+        q,
+        q.metadata?.subject,
+        q.metadata?.reference_code
+      );
+      if (lang === 'Inglês') hasIngles = true;
+      else if (lang === 'Espanhol') hasEspanhol = true;
+      if (hasIngles && hasEspanhol) return true;
+    }
+    return false;
+  }, [rawActivePoolQuestions]);
+
+  const hasAnyBilingualBank = hasForeignLanguageOption || bilingualDatabaseIds.size > 0;
+
+  const isQuestionAllowedByLanguageOption = useCallback(
+    (q: Question): boolean => {
+      const dbId = q.database_id || 'default_main';
+      if (!hasForeignLanguageOption && !bilingualDatabaseIds.has(dbId)) {
+        return true;
+      }
+      const qLang = resolveQuestionLanguageOption(
+        q,
+        q.metadata?.subject,
+        q.metadata?.reference_code
+      );
+      if (!qLang) return true; // Common questions (06 to 90)
+      return qLang === selectedLanguageOption;
+    },
+    [hasForeignLanguageOption, bilingualDatabaseIds, selectedLanguageOption]
+  );
+
+  const questions = useMemo(
+    () =>
+      hasAnyBilingualBank
+        ? allRawQuestions.filter(isQuestionAllowedByLanguageOption)
+        : allRawQuestions,
+    [hasAnyBilingualBank, allRawQuestions, isQuestionAllowedByLanguageOption]
+  );
+
+  const stats = useMemo<UserStatistics>(() => {
+    if (!hasAnyBilingualBank) return rawStats;
+    const excludedLang: ForeignLanguageOption =
+      selectedLanguageOption === 'Inglês' ? 'Espanhol' : 'Inglês';
+    let excludedAnswered = 0;
+    let excludedCorrect = 0;
+    let excludedWrong = 0;
+
+    for (const q of allRawQuestions) {
+      if (isQuestionAllowedByLanguageOption(q)) continue;
+      const hist = answers[q.sequence_id];
+      if (hist && hist.length > 0) {
+        for (const rec of hist) {
+          excludedAnswered++;
+          if (rec.is_correct) excludedCorrect++;
+          else excludedWrong++;
+        }
+      }
+    }
+
+    const nextSubjectStats = { ...(rawStats.subject_stats || {}) };
+    delete nextSubjectStats[excludedLang];
+
+    return {
+      ...rawStats,
+      total_answered: Math.max(0, (rawStats.total_answered || 0) - excludedAnswered),
+      total_correct: Math.max(0, (rawStats.total_correct || 0) - excludedCorrect),
+      total_wrong: Math.max(0, (rawStats.total_wrong || 0) - excludedWrong),
+      subject_stats: nextSubjectStats,
+    };
+  }, [
+    hasAnyBilingualBank,
+    rawStats,
+    selectedLanguageOption,
+    allRawQuestions,
+    isQuestionAllowedByLanguageOption,
+    answers,
+  ]);
+
+  // 3. Single High-performance Search Engine Instance (already language-filtered)
   const searchEngine = useMemo(() => {
     return new FastSearchEngine(questions);
   }, [questions]);
@@ -416,7 +542,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     setAnswers(updatedAnswers);
 
     const updatedStats = LocalStorageManager.addXP(earnedXP, isCorrect, q.metadata.subject);
-    setStats(updatedStats);
+    setRawStats(updatedStats);
 
     const existingSRS = srsItems[q.sequence_id];
     const defaultRating: SRSRating = isCorrect ? 2 : 1;
@@ -633,6 +759,10 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
   // 18. Simulado and SRS view helpers
   const handleRecordSimuladoResult = useCallback((result: SimuladoResult) => {
     LocalStorageManager.saveSimulado(result);
+    const now = Date.now();
+    const avgTimeSpent = Math.round(result.time_spent_seconds / Math.max(1, result.total_questions));
+    const answerEntries: Array<{ record: UserAnswerRecord; twinQuestionIds?: number[] }> = [];
+
     for (const [qidStr, ans] of Object.entries(result.answers) as [string, { selected: string; correct: string; is_correct: boolean }][]) {
       if (!ans.selected) continue;
       const qid = Number(qidStr);
@@ -641,19 +771,26 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
         question_id: qid,
         selected_letter: ans.selected,
         is_correct: ans.is_correct,
-        timestamp: Date.now(),
-        time_spent_seconds: Math.round(result.time_spent_seconds / Math.max(1, result.total_questions)),
+        timestamp: now,
+        time_spent_seconds: avgTimeSpent,
         mode: 'simulado',
       };
-      LocalStorageManager.saveAnswer(record, twinIds);
+      answerEntries.push({ record, twinQuestionIds: twinIds });
     }
-    setAnswers(LocalStorageManager.getAnswers());
+
+    if (answerEntries.length > 0) {
+      const updatedAnswers = LocalStorageManager.saveAnswersBatch(answerEntries);
+      setAnswers(updatedAnswers);
+    } else {
+      setAnswers(LocalStorageManager.getAnswers());
+    }
+
     const updatedStats = LocalStorageManager.addXP(
       result.correct_count * 20, 
       result.score_percentage >= 70, 
       'Simulados'
     );
-    setStats(updatedStats);
+    setRawStats(updatedStats);
   }, [twinMap]);
 
   const handleSaveSRSFromView = useCallback((item: SRSItem) => {
@@ -670,7 +807,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     const q = questions.find(item => item.sequence_id === record.question_id);
     if (q) {
       const updatedStats = LocalStorageManager.addXP(isCorrect ? 20 : 5, isCorrect, q.metadata.subject);
-      setStats(updatedStats);
+      setRawStats(updatedStats);
     }
   }, [twinMap, questions]);
 
@@ -679,10 +816,33 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     setSRSItems(LocalStorageManager.getSRSItems());
     setBookmarks(LocalStorageManager.getBookmarks());
     setStrikes(LocalStorageManager.getOptionStrikes());
-    setStats(LocalStorageManager.getStatistics());
+    setRawStats(LocalStorageManager.getStatistics());
     setUnansweredTimes(LocalStorageManager.getUnansweredTimes());
     setCurrentIndex(LocalStorageManager.getLastQuestionIndex(filters.database_id));
   }, [filters.database_id]);
+
+  // Multi-tab synchronization: react to external changes on Silenon keys in other open tabs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorageSync = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+
+      if (event.key === null || LocalStorageManager.isDatabasesSyncKey(event.key)) {
+        void LocalStorageManager.hydrateDatabasesFromIndexedDB(true).then((freshDbs) => {
+          setDatabases(freshDbs);
+        });
+      }
+
+      if (event.key === null || LocalStorageManager.isSilenonProgressStorageKey(event.key)) {
+        reloadStudyProgress();
+      }
+    };
+
+    window.addEventListener('storage', handleStorageSync);
+    return () => {
+      window.removeEventListener('storage', handleStorageSync);
+    };
+  }, [reloadStudyProgress]);
 
   const handleResetAllProgress = useCallback(() => {
     LocalStorageManager.resetAllProgress();
@@ -690,7 +850,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     setSRSItems({});
     setBookmarks({});
     setStrikes({});
-    setStats({ ...defaultStatistics, subject_stats: {} });
+    setRawStats({ ...defaultStatistics, subject_stats: {} });
     setUnansweredTimes({});
   }, []);
 
@@ -704,7 +864,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
 
   const handleUpdateDailyGoalXP = useCallback((newGoal: number) => {
     const updated = LocalStorageManager.setDailyGoalXP(newGoal);
-    setStats(updated);
+    setRawStats(updated);
   }, []);
 
   return {
@@ -719,6 +879,7 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     bookmarks,
     strikes,
     stats,
+    rawStats,
     unansweredTimes,
     filters,
     setFilters,
@@ -737,6 +898,8 @@ export function useStudyData({ currentMode }: UseStudyDataOptions) {
     activePoolQuestions,
     totalPoolUniqueQuestions,
     hasActiveFilters,
+    hasForeignLanguageOption,
+    hasAnyBilingualBank,
     handleAnswer,
     handleRateSRS,
     handleToggleBookmark,

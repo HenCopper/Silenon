@@ -13,7 +13,7 @@ import {
   getDoc, 
   setDoc, 
   deleteDoc,
-  getDocFromServer 
+  writeBatch
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -41,19 +41,7 @@ googleProvider.setCustomParameters({
   prompt: 'select_account',
 });
 
-// 2. Validate Connection to Firestore on boot
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firebase client is offline or database is provisioning.');
-    }
-  }
-}
-testConnection();
-
-// 3. Error Handling adhering to the ABAC / Firestore specification
+// 2. Error Handling adhering to the ABAC / Firestore specification
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -367,6 +355,12 @@ export async function syncDatabasesToFirestore(
   const chunkCounts: Record<string, number> = {};
   const usedSafeIds = new Set<string>();
 
+  type BatchWriteOp =
+    | { type: 'set'; docId: string; data: Record<string, unknown> }
+    | { type: 'delete'; docId: string };
+
+  const writeOps: BatchWriteOp[] = [];
+
   for (const database of databases) {
     if (!database || !Array.isArray(database.questions)) continue;
 
@@ -390,10 +384,11 @@ export async function syncDatabasesToFirestore(
         (chunkIdx + 1) * MAX_DB_CHUNK_CHARS
       );
       const chunkDocId = `db_${safeId}_${chunkIdx}`;
-      const chunkDocPath = `users/${userId}/sync/${chunkDocId}`;
 
-      try {
-        await setDoc(doc(db, 'users', userId, 'sync', chunkDocId), {
+      writeOps.push({
+        type: 'set',
+        docId: chunkDocId,
+        data: {
           userId,
           lastSyncedAt: timestamp,
           dbId: database.id,
@@ -401,39 +396,68 @@ export async function syncDatabasesToFirestore(
           chunkIndex: chunkIdx,
           totalChunks,
           payload: chunkPayload,
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, chunkDocPath);
-      }
+        },
+      });
     }
 
     databaseIds.push(safeId);
     chunkCounts[safeId] = totalChunks;
   }
 
-  // Save databases_index document
-  try {
-    await setDoc(doc(db, 'users', userId, 'sync', 'databases_index'), {
+  // Queue databases_index document
+  writeOps.push({
+    type: 'set',
+    docId: 'databases_index',
+    data: {
       userId,
       lastSyncedAt: timestamp,
       databaseIds,
       chunkCounts,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, indexDocPath);
-  }
+    },
+  });
 
-  // Clean up removed database chunks or extra chunks from shrunken databases
+  // Queue cleanup of removed database chunks or extra chunks from shrunken databases
+  const deleteOps: BatchWriteOp[] = [];
   for (const prevSafeId of previousDatabaseIds) {
     const prevCount = Number(previousChunkCounts[prevSafeId]) || 1;
     const currentCount = usedSafeIds.has(prevSafeId) ? chunkCounts[prevSafeId] || 0 : 0;
     for (let idx = currentCount; idx < prevCount; idx++) {
-      const staleDocId = `db_${prevSafeId}_${idx}`;
-      try {
-        await deleteDoc(doc(db, 'users', userId, 'sync', staleDocId));
-      } catch {
-        // Ignore cleanup errors
+      deleteOps.push({
+        type: 'delete',
+        docId: `db_${prevSafeId}_${idx}`,
+      });
+    }
+  }
+
+  const MAX_BATCH_OPS = 500;
+  for (let i = 0; i < writeOps.length; i += MAX_BATCH_OPS) {
+    const slice = writeOps.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      const ref = doc(db, 'users', userId, 'sync', op.docId);
+      if (op.type === 'set') {
+        batch.set(ref, op.data);
+      } else {
+        batch.delete(ref);
       }
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, indexDocPath);
+    }
+  }
+
+  for (let i = 0; i < deleteOps.length; i += MAX_BATCH_OPS) {
+    const slice = deleteOps.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      batch.delete(doc(db, 'users', userId, 'sync', op.docId));
+    }
+    try {
+      await batch.commit();
+    } catch {
+      // Ignore stale cleanup errors
     }
   }
 
@@ -464,53 +488,82 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
     return [];
   }
 
-  const loadedDatabases: QuestionDatabase[] = [];
-
-  for (const safeId of safeIds) {
-    const cleanSafeId = toFirestoreSafeId(safeId);
-    const firstChunkId = `db_${cleanSafeId}_0`;
-    const firstChunkPath = `users/${userId}/sync/${firstChunkId}`;
-
-    let firstChunkData: any = null;
+  const fetchChunkData = async (chunkDocId: string) => {
+    const chunkDocPath = `users/${userId}/sync/${chunkDocId}`;
     try {
-      const firstSnap = await getDoc(doc(db, 'users', userId, 'sync', firstChunkId));
-      if (!firstSnap.exists()) continue;
-      firstChunkData = firstSnap.data();
+      const snap = await getDoc(doc(db, 'users', userId, 'sync', chunkDocId));
+      return snap.exists() ? snap.data() : null;
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, firstChunkPath);
+      handleFirestoreError(error, OperationType.GET, chunkDocPath);
+      return null;
     }
+  };
 
-    const totalChunks = Math.max(
-      1,
-      Number(firstChunkData?.totalChunks || indexData?.chunkCounts?.[cleanSafeId] || 1)
-    );
-    const chunks: string[] = [String(firstChunkData?.payload || '')];
+  const results = await Promise.all(
+    safeIds.map(async (safeId): Promise<QuestionDatabase | null> => {
+      const cleanSafeId = toFirestoreSafeId(safeId);
+      const indexedChunkCount = Number(indexData?.chunkCounts?.[cleanSafeId]);
 
-    for (let chunkIdx = 1; chunkIdx < totalChunks; chunkIdx++) {
-      const chunkDocId = `db_${cleanSafeId}_${chunkIdx}`;
-      const chunkDocPath = `users/${userId}/sync/${chunkDocId}`;
-      try {
-        const snap = await getDoc(doc(db, 'users', userId, 'sync', chunkDocId));
-        if (snap.exists()) {
-          chunks.push(String(snap.data()?.payload || ''));
+      let chunks: string[] = [];
+
+      if (Number.isInteger(indexedChunkCount) && indexedChunkCount > 0) {
+        const chunkPayloads = await Promise.all(
+          Array.from({ length: indexedChunkCount }, (_, chunkIdx) =>
+            fetchChunkData(`db_${cleanSafeId}_${chunkIdx}`)
+          )
+        );
+        const firstChunkData = chunkPayloads[0];
+        if (!firstChunkData) return null;
+
+        const declaredTotal = Math.max(
+          indexedChunkCount,
+          Number(firstChunkData?.totalChunks || indexedChunkCount)
+        );
+        chunks = chunkPayloads.map((data) => String(data?.payload || ''));
+
+        if (declaredTotal > indexedChunkCount) {
+          const extraChunks = await Promise.all(
+            Array.from({ length: declaredTotal - indexedChunkCount }, (_, offset) =>
+              fetchChunkData(`db_${cleanSafeId}_${indexedChunkCount + offset}`)
+            )
+          );
+          for (const extra of extraChunks) {
+            if (extra) chunks.push(String(extra?.payload || ''));
+          }
         }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, chunkDocPath);
-      }
-    }
+      } else {
+        const firstChunkData = await fetchChunkData(`db_${cleanSafeId}_0`);
+        if (!firstChunkData) return null;
 
-    try {
-      const fullJson = chunks.join('');
-      const parsed = JSON.parse(fullJson) as QuestionDatabase;
-      if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.questions)) {
-        loadedDatabases.push(parsed);
-      }
-    } catch (err) {
-      console.warn(`[Firebase] Falha ao reconstruir banco ${cleanSafeId}:`, err);
-    }
-  }
+        const totalChunks = Math.max(1, Number(firstChunkData?.totalChunks || 1));
+        chunks = [String(firstChunkData?.payload || '')];
 
-  return loadedDatabases;
+        if (totalChunks > 1) {
+          const remainingChunks = await Promise.all(
+            Array.from({ length: totalChunks - 1 }, (_, offset) =>
+              fetchChunkData(`db_${cleanSafeId}_${offset + 1}`)
+            )
+          );
+          for (const chunkData of remainingChunks) {
+            if (chunkData) chunks.push(String(chunkData?.payload || ''));
+          }
+        }
+      }
+
+      try {
+        const fullJson = chunks.join('');
+        const parsed = JSON.parse(fullJson) as QuestionDatabase;
+        if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.questions)) {
+          return parsed;
+        }
+      } catch (err) {
+        console.warn(`[Firebase] Falha ao reconstruir banco ${cleanSafeId}:`, err);
+      }
+      return null;
+    })
+  );
+
+  return results.filter((item): item is QuestionDatabase => item !== null);
 }
 
 export function mergeCloudDatabasesWithLocal(

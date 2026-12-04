@@ -86,9 +86,14 @@ function sanitizeStringList(items: unknown, maxItems = 8): string[] {
   return out;
 }
 
+let thinkingCacheDbPromise: Promise<IDBDatabase> | null = null;
+
 function openThinkingCacheDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (thinkingCacheDbPromise) return thinkingCacheDbPromise;
+
+  thinkingCacheDbPromise = new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      thinkingCacheDbPromise = null;
       reject(new Error('IndexedDB não suportado neste ambiente.'));
       return;
     }
@@ -107,13 +112,73 @@ function openThinkingCacheDB(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
-      resolve(request.result);
+      const db = request.result;
+      db.onclose = () => {
+        thinkingCacheDbPromise = null;
+      };
+      db.onversionchange = () => {
+        thinkingCacheDbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      };
+      resolve(db);
     };
 
     request.onerror = () => {
+      thinkingCacheDbPromise = null;
       reject(request.error || new Error('Falha ao abrir IndexedDB do cache de raciocínio.'));
     };
+
+    request.onblocked = () => {
+      thinkingCacheDbPromise = null;
+      reject(new Error('Abertura do IndexedDB de raciocínio bloqueada.'));
+    };
   });
+
+  return thinkingCacheDbPromise;
+}
+
+function buildNormalizedThinkingEntry(
+  cleanProfileId: string,
+  cleanQuestionId: number,
+  cacheKey: string,
+  entry: Omit<ThinkingCacheEntry, 'cacheKey' | 'updatedAt'> & {
+    cacheKey?: string;
+    updatedAt?: number;
+  },
+  existing: ThinkingCacheEntry | null
+): ThinkingCacheEntry {
+  const consolidatedTags = consolidateThinkingTags(existing?.tags || [], entry.tags || []);
+
+  return {
+    cacheKey,
+    profileId: cleanProfileId,
+    questionId: cleanQuestionId,
+    subject: String(entry.subject || existing?.subject || 'Geral').trim() || 'Geral',
+    tags: consolidatedTags,
+    coreConcept:
+      String(entry.coreConcept || existing?.coreConcept || '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    stepHints: sanitizeStringList(
+      Array.isArray(entry.stepHints) && entry.stepHints.length > 0
+        ? entry.stepHints
+        : existing?.stepHints || []
+    ),
+    commonTraps: sanitizeStringList(
+      Array.isArray(entry.commonTraps) && entry.commonTraps.length > 0
+        ? entry.commonTraps
+        : existing?.commonTraps || []
+    ),
+    sourceModel: String(entry.sourceModel || existing?.sourceModel || 'openai/gpt-oss-120b').trim(),
+    updatedAt:
+      typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+        ? entry.updatedAt
+        : Date.now(),
+  };
 }
 
 export async function getThinkingCacheEntry(
@@ -159,53 +224,59 @@ export async function saveThinkingCacheEntry(
   const cleanQuestionId = Number(entry.questionId);
   const cacheKey = buildThinkingCacheKey(cleanProfileId, cleanQuestionId);
 
-  const existing = await getThinkingCacheEntry(cleanProfileId, cleanQuestionId);
-  const consolidatedTags = consolidateThinkingTags(existing?.tags || [], entry.tags || []);
-
-  const normalized: ThinkingCacheEntry = {
-    cacheKey,
-    profileId: cleanProfileId,
-    questionId: cleanQuestionId,
-    subject: String(entry.subject || existing?.subject || 'Geral').trim() || 'Geral',
-    tags: consolidatedTags,
-    coreConcept:
-      String(entry.coreConcept || existing?.coreConcept || '')
-        .replace(/\s+/g, ' ')
-        .trim(),
-    stepHints: sanitizeStringList(
-      Array.isArray(entry.stepHints) && entry.stepHints.length > 0
-        ? entry.stepHints
-        : existing?.stepHints || []
-    ),
-    commonTraps: sanitizeStringList(
-      Array.isArray(entry.commonTraps) && entry.commonTraps.length > 0
-        ? entry.commonTraps
-        : existing?.commonTraps || []
-    ),
-    sourceModel: String(entry.sourceModel || existing?.sourceModel || 'openai/gpt-oss-120b').trim(),
-    updatedAt:
-      typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
-        ? entry.updatedAt
-        : Date.now(),
-  };
-
-  memoryFallbackStore.set(cacheKey, normalized);
-
   try {
     const db = await openThinkingCacheDB();
-    await new Promise<void>((resolve, reject) => {
+    const saved = await new Promise<ThinkingCacheEntry>((resolve, reject) => {
       const tx = db.transaction(THINKING_ENTRIES_STORE, 'readwrite');
       const store = tx.objectStore(THINKING_ENTRIES_STORE);
-      const req = store.put(normalized);
+      const getReq = store.get(cacheKey);
+      let normalizedResult: ThinkingCacheEntry | null = null;
 
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      getReq.onsuccess = () => {
+        const existing =
+          (getReq.result as ThinkingCacheEntry | undefined) ||
+          memoryFallbackStore.get(cacheKey) ||
+          null;
+        normalizedResult = buildNormalizedThinkingEntry(
+          cleanProfileId,
+          cleanQuestionId,
+          cacheKey,
+          entry,
+          existing
+        );
+        memoryFallbackStore.set(cacheKey, normalizedResult);
+        store.put(normalizedResult);
+      };
+
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => {
+        resolve(
+          normalizedResult ||
+            buildNormalizedThinkingEntry(
+              cleanProfileId,
+              cleanQuestionId,
+              cacheKey,
+              entry,
+              memoryFallbackStore.get(cacheKey) || null
+            )
+        );
+      };
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transação abortada.'));
     });
-  } catch {
-    // Fallback in memory already stored
-  }
 
-  return normalized;
+    return saved;
+  } catch {
+    const fallback = buildNormalizedThinkingEntry(
+      cleanProfileId,
+      cleanQuestionId,
+      cacheKey,
+      entry,
+      memoryFallbackStore.get(cacheKey) || null
+    );
+    memoryFallbackStore.set(cacheKey, fallback);
+    return fallback;
+  }
 }
 
 export async function exportProfileThinkingCache(
@@ -251,46 +322,116 @@ export async function mergeProfileThinkingCache(
     return 0;
   }
 
-  let mergedCount = 0;
+  const validRemotes = remoteEntries.filter(
+    (remote) => remote && Number.isFinite(Number(remote.questionId))
+  );
+  if (validRemotes.length === 0) return 0;
 
-  for (const remote of remoteEntries) {
-    if (!remote || !Number.isFinite(Number(remote.questionId))) continue;
-    const qId = Number(remote.questionId);
-    const local = await getThinkingCacheEntry(cleanProfileId, qId);
+  try {
+    const db = await openThinkingCacheDB();
+    return await new Promise<number>((resolve, reject) => {
+      const tx = db.transaction(THINKING_ENTRIES_STORE, 'readwrite');
+      const store = tx.objectStore(THINKING_ENTRIES_STORE);
+      let mergedCount = 0;
 
-    if (!local) {
-      await saveThinkingCacheEntry({
-        ...remote,
-        profileId: cleanProfileId,
-        questionId: qId,
-      });
-      mergedCount += 1;
-      continue;
-    }
+      for (const remote of validRemotes) {
+        const qId = Number(remote.questionId);
+        const cacheKey = buildThinkingCacheKey(cleanProfileId, qId);
+        const getReq = store.get(cacheKey);
 
-    const remoteNewer = (remote.updatedAt || 0) >= (local.updatedAt || 0);
-    const base = remoteNewer ? remote : local;
-    const mergedTags = consolidateThinkingTags(local.tags, remote.tags);
+        getReq.onsuccess = () => {
+          const local =
+            (getReq.result as ThinkingCacheEntry | undefined) ||
+            memoryFallbackStore.get(cacheKey) ||
+            null;
 
-    await saveThinkingCacheEntry({
-      profileId: cleanProfileId,
-      questionId: qId,
-      subject: base.subject || local.subject,
-      tags: mergedTags,
-      coreConcept: base.coreConcept || local.coreConcept,
-      stepHints:
-        Array.isArray(base.stepHints) && base.stepHints.length > 0
-          ? base.stepHints
-          : local.stepHints,
-      commonTraps:
-        Array.isArray(base.commonTraps) && base.commonTraps.length > 0
-          ? base.commonTraps
-          : local.commonTraps,
-      sourceModel: base.sourceModel || local.sourceModel,
-      updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+          let mergedEntry: ThinkingCacheEntry;
+          if (!local) {
+            mergedEntry = buildNormalizedThinkingEntry(
+              cleanProfileId,
+              qId,
+              cacheKey,
+              {
+                ...remote,
+                profileId: cleanProfileId,
+                questionId: qId,
+              },
+              null
+            );
+          } else {
+            const remoteNewer = (remote.updatedAt || 0) >= (local.updatedAt || 0);
+            const base = remoteNewer ? remote : local;
+            const mergedTags = consolidateThinkingTags(local.tags, remote.tags);
+
+            mergedEntry = buildNormalizedThinkingEntry(
+              cleanProfileId,
+              qId,
+              cacheKey,
+              {
+                profileId: cleanProfileId,
+                questionId: qId,
+                subject: base.subject || local.subject,
+                tags: mergedTags,
+                coreConcept: base.coreConcept || local.coreConcept,
+                stepHints:
+                  Array.isArray(base.stepHints) && base.stepHints.length > 0
+                    ? base.stepHints
+                    : local.stepHints,
+                commonTraps:
+                  Array.isArray(base.commonTraps) && base.commonTraps.length > 0
+                    ? base.commonTraps
+                    : local.commonTraps,
+                sourceModel: base.sourceModel || local.sourceModel,
+                updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+              },
+              local
+            );
+          }
+
+          memoryFallbackStore.set(cacheKey, mergedEntry);
+          store.put(mergedEntry);
+          mergedCount += 1;
+        };
+      }
+
+      tx.oncomplete = () => resolve(mergedCount);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transação abortada.'));
     });
-    mergedCount += 1;
+  } catch {
+    let mergedCount = 0;
+    for (const remote of validRemotes) {
+      const qId = Number(remote.questionId);
+      const cacheKey = buildThinkingCacheKey(cleanProfileId, qId);
+      const local = memoryFallbackStore.get(cacheKey) || null;
+      const remoteNewer = !local || (remote.updatedAt || 0) >= (local.updatedAt || 0);
+      const base = remoteNewer ? remote : local!;
+      const mergedEntry = buildNormalizedThinkingEntry(
+        cleanProfileId,
+        qId,
+        cacheKey,
+        {
+          profileId: cleanProfileId,
+          questionId: qId,
+          subject: base.subject || local?.subject || 'Geral',
+          tags: consolidateThinkingTags(local?.tags || [], remote.tags || []),
+          coreConcept: base.coreConcept || local?.coreConcept || '',
+          stepHints:
+            Array.isArray(base.stepHints) && base.stepHints.length > 0
+              ? base.stepHints
+              : local?.stepHints || [],
+          commonTraps:
+            Array.isArray(base.commonTraps) && base.commonTraps.length > 0
+              ? base.commonTraps
+              : local?.commonTraps || [],
+          sourceModel: base.sourceModel || local?.sourceModel || 'openai/gpt-oss-120b',
+          updatedAt: Math.max(local?.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+        },
+        local
+      );
+      memoryFallbackStore.set(cacheKey, mergedEntry);
+      mergedCount += 1;
+    }
+    return mergedCount;
   }
-
-  return mergedCount;
 }

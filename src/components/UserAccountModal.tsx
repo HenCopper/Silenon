@@ -18,7 +18,7 @@ import {
   ArrowLeftRight,
   Pencil
 } from 'lucide-react';
-import { UserAccount, UserStatistics, SRSItem, UserBookmark, QuestionDatabase, ForeignLanguageOption } from '../types/question';
+import { UserAccount, UserStatistics, SRSItem, UserBookmark, UserAnswerRecord, QuestionDatabase, ForeignLanguageOption } from '../types/question';
 import { LocalStorageManager } from '../lib/storage';
 import { checkStorageMetrics, requestPersistentStorage, StorageMetricsInfo } from '../lib/storageMetrics';
 import { ConfirmModal } from './ConfirmModal';
@@ -269,11 +269,15 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
           LocalStorageManager.saveStatistics(cloudData.stats as UserStatistics);
         }
         if (cloudData.srsItems) {
-          for (const item of Object.values(cloudData.srsItems)) {
-            if (item && typeof item === 'object') {
-              LocalStorageManager.saveSRSItem(item as SRSItem);
-            }
+          const srsEntries = Object.values(cloudData.srsItems)
+            .filter((item): item is SRSItem => Boolean(item && typeof item === 'object'))
+            .map((item) => ({ item }));
+          if (srsEntries.length > 0) {
+            LocalStorageManager.saveSRSItemsBatch(srsEntries);
           }
+        }
+        if (cloudData.answers && typeof cloudData.answers === 'object') {
+          LocalStorageManager.mergeAnswers(cloudData.answers as Record<number, UserAnswerRecord[]>);
         }
         if (cloudData.bookmarks) {
           for (const bm of Object.values(cloudData.bookmarks)) {

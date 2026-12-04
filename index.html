@@ -2,7 +2,7 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Silenon — Simples no silício</title>
     <meta name="description" content="Plataforma offline de fixação acelerada de conteúdo, filtros ultra-rápidos e banco de questões estruturado em JSON." />
     <meta property="og:title" content="Silenon — Simples no silício" />
@@ -140,9 +140,9 @@
       };
     </script>
     <style>
-      html[data-theme="light"] { --theme-bg: #e9eff5; --theme-app-bg: #e9eff5; --theme-surface: #f7fafe; --theme-surface-elevated: #f7fafe; --theme-surface-subtle: #dde6f0; --theme-border: #becada; --theme-border-strong: #a6b7cc; --theme-text-primary: #0d1626; --theme-text-secondary: #43526b; --theme-accent: #254878; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
-      html[data-theme="dark"] { --theme-bg: #0c0e12; --theme-app-bg: #0c0e12; --theme-surface: #14181f; --theme-surface-elevated: #14181f; --theme-surface-subtle: #1c222b; --theme-border: #2a323f; --theme-border-strong: #394456; --theme-text-primary: #e9edf2; --theme-text-secondary: #919aa6; --theme-accent: #647fa3; --theme-accent-contrast: #0c0e12; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
-      html[data-theme="reading"], html[data-theme="sepia"] { --theme-bg: #e5d8bf; --theme-app-bg: #e5d8bf; --theme-surface: #f0e6d2; --theme-surface-elevated: #f0e6d2; --theme-surface-subtle: #dacab0; --theme-border: #bca889; --theme-border-strong: #a6906f; --theme-text-primary: #261b10; --theme-text-secondary: #5f4c37; --theme-accent: #6e472b; --theme-accent-contrast: #f0e6d2; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #ff2b00; }
+      html[data-theme="light"] { --theme-bg: #e9eff5; --theme-app-bg: #e9eff5; --theme-surface: #f7fafe; --theme-surface-elevated: #f7fafe; --theme-surface-subtle: #dde6f0; --theme-border: #becada; --theme-border-strong: #a6b7cc; --theme-text-primary: #0d1626; --theme-text-secondary: #43526b; --theme-accent: #254878; --theme-accent-contrast: #ffffff; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #254878; }
+      html[data-theme="dark"] { --theme-bg: #0c0e12; --theme-app-bg: #0c0e12; --theme-surface: #14181f; --theme-surface-elevated: #14181f; --theme-surface-subtle: #1c222b; --theme-border: #2a323f; --theme-border-strong: #394456; --theme-text-primary: #e9edf2; --theme-text-secondary: #919aa6; --theme-accent: #647fa3; --theme-accent-contrast: #0c0e12; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #647fa3; }
+      html[data-theme="reading"], html[data-theme="sepia"] { --theme-bg: #e5d8bf; --theme-app-bg: #e5d8bf; --theme-surface: #f0e6d2; --theme-surface-elevated: #f0e6d2; --theme-surface-subtle: #dacab0; --theme-border: #bca889; --theme-border-strong: #a6906f; --theme-text-primary: #261b10; --theme-text-secondary: #5f4c37; --theme-accent: #6e472b; --theme-accent-contrast: #f0e6d2; --silenon-mark-bg: #080b12; --silenon-mark-fg: #ffffff; --silenon-mark-dot: #6e472b; }
       html[data-theme="night"], html[data-theme="amber"] { --theme-bg: #100a07; --theme-app-bg: #100a07; --theme-surface: #1c140e; --theme-surface-elevated: #1c140e; --theme-surface-subtle: #2a2016; --theme-border: #423121; --theme-border-strong: #56402c; --theme-text-primary: #e9dcc8; --theme-text-secondary: #a59179; --theme-accent: #d0a459; --theme-accent-contrast: #100a07; --silenon-mark-bg: var(--theme-surface-elevated); --silenon-mark-fg: var(--theme-text-primary); --silenon-mark-dot: var(--theme-accent); }
 
       html, body {
@@ -207,30 +207,30 @@
             </clipPath>
           </defs>
 
-          <rect class="silenon-mark-rect" width="512" height="512" rx="112" fill="var(--silenon-mark-bg, #080b12)" stroke="var(--theme-border-strong)" />
+          <rect class="silenon-mark-rect" width="512" height="512" rx="112" fill="var(--silenon-mark-bg)" stroke="var(--theme-border-strong)" />
 
           <g clip-path="url(#clip-s-top)">
-            <path class="si-outline si-outline-s-top" pathLength="100" d="M 328 136 H 124 V 264 L 328 216 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-outline si-outline-s-top" pathLength="100" d="M 176 184 H 260.44 L 176 204 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-swell si-swell-s-top" d="M 124 136 H 328" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-swell si-swell-s-top" d="M 124 264 L 328 216" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-outline si-outline-s-top" pathLength="100" d="M 328 136 H 124 V 264 L 328 216 Z" stroke="var(--silenon-mark-fg)" />
+            <path class="si-outline si-outline-s-top" pathLength="100" d="M 176 184 H 260.44 L 176 204 Z" stroke="var(--silenon-mark-fg)" />
+            <path class="si-swell si-swell-s-top" d="M 124 136 H 328" stroke="var(--silenon-mark-fg)" />
+            <path class="si-swell si-swell-s-top" d="M 124 264 L 328 216" stroke="var(--silenon-mark-fg)" />
           </g>
 
           <g clip-path="url(#clip-s-bottom)">
-            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 124 292 L 328 244 V 376 H 124 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 174.67 328 H 276 V 304 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-swell si-swell-s-bottom" d="M 124 292 L 328 244" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-swell si-swell-s-bottom" d="M 124 376 H 328" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 124 292 L 328 244 V 376 H 124 Z" stroke="var(--silenon-mark-fg)" />
+            <path class="si-outline si-outline-s-bottom" pathLength="100" d="M 174.67 328 H 276 V 304 Z" stroke="var(--silenon-mark-fg)" />
+            <path class="si-swell si-swell-s-bottom" d="M 124 292 L 328 244" stroke="var(--silenon-mark-fg)" />
+            <path class="si-swell si-swell-s-bottom" d="M 124 376 H 328" stroke="var(--silenon-mark-fg)" />
           </g>
 
           <g clip-path="url(#clip-i-stem)">
-            <path class="si-outline si-outline-i-stem" pathLength="100" d="M 368 235 L 420 223 V 376 H 368 Z" stroke="var(--silenon-mark-fg, #ffffff)" />
-            <path class="si-swell si-swell-i-stem" d="M 360 376 H 430" stroke="var(--silenon-mark-fg, #ffffff)" />
+            <path class="si-outline si-outline-i-stem" pathLength="100" d="M 368 235 L 420 223 V 376 H 368 Z" stroke="var(--silenon-mark-fg)" />
+            <path class="si-swell si-swell-i-stem" d="M 360 376 H 430" stroke="var(--silenon-mark-fg)" />
           </g>
 
           <g clip-path="url(#clip-i-dot)">
-            <path class="si-outline si-outline-i-dot" pathLength="100" d="M 382 136 H 434 L 420 195 L 368 207 Z" stroke="var(--silenon-mark-dot, #ff2b00)" />
-            <path class="si-swell si-swell-i-dot" d="M 360 207 L 430 190" stroke="var(--silenon-mark-dot, #ff2b00)" />
+            <path class="si-outline si-outline-i-dot" pathLength="100" d="M 382 136 H 434 L 420 195 L 368 207 Z" stroke="var(--silenon-mark-dot)" />
+            <path class="si-swell si-swell-i-dot" d="M 360 207 L 430 190" stroke="var(--silenon-mark-dot)" />
           </g>
         </svg>
       </div>

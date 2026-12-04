@@ -230,24 +230,26 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
         console.warn('Firestore report write warning (falling back to /api/report):', fsErr);
       }
 
-      const response = await fetchWithTimeout('/api/report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...reportFirestoreDoc,
-          rating: activeAction === 'rating' ? rating : undefined,
-          subject: cleanSubject,
-          contactInfo: cleanContact,
-          theme,
-          timestamp: nowIso,
-        }),
-      }).catch(() => null);
+      if (!savedToFirestore) {
+        const response = await fetchWithTimeout('/api/report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...reportFirestoreDoc,
+            rating: activeAction === 'rating' ? rating : undefined,
+            subject: cleanSubject,
+            contactInfo: cleanContact,
+            theme,
+            timestamp: nowIso,
+          }),
+        }).catch(() => null);
 
-      if (!savedToFirestore && (!response || !response.ok)) {
-        const errData = response ? await response.json().catch(() => null) : null;
-        throw new Error(
-          errData?.error || `Falha no envio${response ? ` (HTTP ${response.status})` : ''}.`
-        );
+        if (!response || !response.ok) {
+          const errData = response ? await response.json().catch(() => null) : null;
+          throw new Error(
+            errData?.error || `Falha no envio${response ? ` (HTTP ${response.status})` : ''}.`
+          );
+        }
       }
 
       setSubmitSuccess(true);

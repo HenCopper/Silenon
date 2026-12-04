@@ -49,12 +49,16 @@ export const Card: React.FC<CardProps> = ({
 // ==========================================
 // 2. PANEL (Structural Sections & Containers)
 // ==========================================
-export interface PanelProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface PanelProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
   elevated?: boolean;
+  title?: string;
+  description?: string;
 }
 
 export const Panel: React.FC<PanelProps> = ({
   elevated = false,
+  title,
+  description,
   className = '',
   children,
   ...props
@@ -63,9 +67,15 @@ export const Panel: React.FC<PanelProps> = ({
     <div
       className={`theme-surface bg-surface border border-border text-primary rounded-2xl ${
         elevated ? 'shadow-xl' : 'shadow-sm'
-      } ${className}`}
+      } ${title || description ? 'p-4 sm:p-5 space-y-4' : ''} ${className}`}
       {...props}
     >
+      {(title || description) && (
+        <div className="space-y-0.5">
+          {title && <h3 className="text-sm font-semibold text-primary">{title}</h3>}
+          {description && <p className="text-xs text-secondary">{description}</p>}
+        </div>
+      )}
       {children}
     </div>
   );

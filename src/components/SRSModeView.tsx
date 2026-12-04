@@ -10,7 +10,6 @@ import {
   X,
   Timer
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { calculateNextSRS } from '../lib/srsEngine';
 import { deduplicateQuestions } from '../lib/duplicateEngine';
 
@@ -228,13 +227,6 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
       setTimeElapsed(0);
     } else {
       setSessionCompleted(true);
-      try {
-        confetti({
-          particleCount: 100,
-          spread: 70,
-          origin: { y: 0.6 },
-        });
-      } catch {}
     }
   };
 
@@ -381,7 +373,7 @@ export const SRSModeView: React.FC<SRSModeViewProps> = ({
             
             if (isAnsweredCorrectly) {
               if (isTarget) {
-                btnClass = 'theme-option-correct font-medium';
+                btnClass = 'theme-option-correct theme-option-correct-sweep font-medium';
               } else {
                 btnClass = 'opacity-40 theme-card-subtle text-muted';
               }

@@ -6,12 +6,18 @@
 import React from 'react';
 import { Loader2, EyeOff, Check, X } from 'lucide-react';
 import { LocalStorageManager } from './lib/storage';
-import { getQuestionContentHash, countUniqueQuestions } from './lib/duplicateEngine';
-import { FastSearchEngine } from './lib/searchEngine';
-import { isItemDueForReview } from './lib/srsEngine';
+import { getQuestionContentHash } from './lib/duplicateEngine';
 import { applyThemeToDOM } from './hooks/useTheme';
-import { Question, StudyMode, ForeignLanguageOption, UserAccount } from './types/question';
 import {
+  Question,
+  StudyMode,
+  ForeignLanguageOption,
+  UserAccount,
+  SimuladoResult,
+  UserAnswerRecord,
+} from './types/question';
+import {
+  WelcomeOnboardingModal,
   isWelcomeOnboardingDone,
   resetWelcomeOnboardingDone,
 } from './components/WelcomeOnboardingModal';
@@ -52,8 +58,8 @@ const loadSRSModeView = () =>
   import('./components/SRSModeView').then((m) => ({ default: m.SRSModeView }));
 const loadSimuladoView = () =>
   import('./components/SimuladoView').then((m) => ({ default: m.SimuladoView }));
-const loadErrorNotebookView = () =>
-  import('./components/ErrorNotebookView').then((m) => ({ default: m.ErrorNotebookView }));
+const loadMistakeNotebookView = () =>
+  import('./components/MistakeNotebookView').then((m) => ({ default: m.MistakeNotebookView }));
 const loadMetricsDashboard = () =>
   import('./components/MetricsDashboard').then((m) => ({ default: m.MetricsDashboard }));
 const loadDatabaseManagerModal = () =>
@@ -76,14 +82,12 @@ const loadAdminDebugModal = () =>
   import('./components/AdminDebugModal').then((m) => ({ default: m.AdminDebugModal }));
 const loadSupportPortalPage = () =>
   import('./components/SupportPortalPage').then((m) => ({ default: m.SupportPortalPage }));
-const loadWelcomeOnboardingModal = () =>
-  import('./components/WelcomeOnboardingModal').then((m) => ({ default: m.WelcomeOnboardingModal }));
 const loadVoiceOnboardingModal = () =>
   import('./components/VoiceOnboardingModal').then((m) => ({ default: m.VoiceOnboardingModal }));
 
 const SRSModeView = React.lazy(loadSRSModeView);
 const SimuladoView = React.lazy(loadSimuladoView);
-const ErrorNotebookView = React.lazy(loadErrorNotebookView);
+const MistakeNotebookView = React.lazy(loadMistakeNotebookView);
 const MetricsDashboard = React.lazy(loadMetricsDashboard);
 const DatabaseManagerModal = React.lazy(loadDatabaseManagerModal);
 const KeyboardShortcutsModal = React.lazy(loadKeyboardShortcutsModal);
@@ -95,7 +99,6 @@ const BYOKModal = React.lazy(loadBYOKModal);
 const GlobalAssistantPopover = React.lazy(loadGlobalAssistantPopover);
 const AdminDebugModal = React.lazy(loadAdminDebugModal);
 const SupportPortalPage = React.lazy(loadSupportPortalPage);
-const WelcomeOnboardingModal = React.lazy(loadWelcomeOnboardingModal);
 const VoiceOnboardingModal = React.lazy(loadVoiceOnboardingModal);
 
 export default function App() {
@@ -170,35 +173,58 @@ export default function App() {
     isDevEnvironment,
   });
 
-  // 3. Question Bank, Filters, Search & Progress State Hook
+  // Foreign language option ('Inglês' | 'Espanhol') synced with active profile before indexing in useStudyData
+  const FOREIGN_LANGUAGE_STORAGE_KEY = 'memoriz_foreign_language_option';
+  const [selectedLanguageOption, setSelectedLanguageOption] = React.useState<ForeignLanguageOption>(() => {
+    const initialAccount = LocalStorageManager.getUserAccount();
+    if (
+      initialAccount.foreign_language === 'Espanhol' ||
+      initialAccount.foreign_language === 'Inglês'
+    ) {
+      return initialAccount.foreign_language;
+    }
+    try {
+      const saved = localStorage.getItem(FOREIGN_LANGUAGE_STORAGE_KEY);
+      if (saved === 'Espanhol' || saved === 'Inglês') {
+        return saved;
+      }
+      localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, 'Inglês');
+    } catch {
+      // ignore storage restrictions
+    }
+    return 'Inglês';
+  });
+
+  // 3. Question Bank, Filters, Search & Progress State Hook (single FastSearchEngine already filtered by language)
   const {
     databases,
     setDatabases,
     isLoadingDefaultBanks,
     defaultBanksError,
     handleRetryDefaultBanks,
-    questions,
+    questions: validQuestions,
     answers,
     srsItems,
     bookmarks,
     strikes,
-    stats,
+    stats: validStats,
+    rawStats,
     unansweredTimes,
     filters,
     setFilters,
     currentIndex,
     setCurrentIndex,
-    searchEngine,
-    twinMap,
+    searchEngine: validSearchEngine,
     lastAnswerMap,
-    filteredQuestions,
-    currentQuestion,
-    subjectCounts,
-    statusCounts,
-    errorCount,
-    srsDueCount,
-    activePoolQuestions,
-    totalPoolUniqueQuestions,
+    filteredQuestions: validFilteredQuestions,
+    currentQuestion: validCurrentQuestion,
+    subjectCounts: validSubjectCounts,
+    statusCounts: validStatusCounts,
+    errorCount: validErrorCount,
+    srsDueCount: validSrsDueCount,
+    activePoolQuestions: validActivePoolQuestions,
+    totalPoolUniqueQuestions: validTotalPoolUniqueQuestions,
+    hasForeignLanguageOption,
     handleAnswer,
     handleRateSRS,
     handleToggleBookmark,
@@ -218,13 +244,13 @@ export default function App() {
     reloadStudyProgress,
     handleUpdateElapsedSeconds,
     handleUpdateDailyGoalXP,
-  } = useStudyData({ currentMode });
+  } = useStudyData({ currentMode, selectedLanguageOption });
 
   const openBYOKModalRef = React.useRef<() => void>(() => {});
 
   // User Account & Cloud Synchronization Hook (Progress, Databases & Encrypted Keys Vault)
   const { userAccount, setUserAccount, firebaseUserEmail } = useUserAccount({
-    stats,
+    stats: rawStats,
     srsItems,
     answers,
     bookmarks,
@@ -237,25 +263,12 @@ export default function App() {
     },
   });
 
-  // Foreign language option ('Inglês' | 'Espanhol') derived from active profile with migration fallback from memoriz_foreign_language_option
-  const FOREIGN_LANGUAGE_STORAGE_KEY = 'memoriz_foreign_language_option';
-  const legacySavedLanguageOption = React.useMemo<ForeignLanguageOption>(() => {
-    try {
-      const saved = localStorage.getItem(FOREIGN_LANGUAGE_STORAGE_KEY);
-      if (saved === 'Espanhol' || saved === 'Inglês') {
-        return saved;
-      }
-      localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, 'Inglês');
-    } catch {
-      // ignore storage restrictions
+  React.useEffect(() => {
+    const accountLang = userAccount?.foreign_language;
+    if (accountLang === 'Espanhol' || accountLang === 'Inglês') {
+      setSelectedLanguageOption((prev) => (prev === accountLang ? prev : accountLang));
     }
-    return 'Inglês';
-  }, []);
-
-  const selectedLanguageOption: ForeignLanguageOption =
-    userAccount?.foreign_language === 'Espanhol' || userAccount?.foreign_language === 'Inglês'
-      ? userAccount.foreign_language
-      : legacySavedLanguageOption || 'Inglês';
+  }, [userAccount?.foreign_language, userAccount?.id]);
 
   const handleUpdateUserAccount = React.useCallback(
     (updatedAccount: UserAccount) => {
@@ -266,6 +279,7 @@ export default function App() {
         foreign_language: nextLang,
       };
       setUserAccount(normalizedAccount);
+      setSelectedLanguageOption(nextLang);
       LocalStorageManager.saveUserAccount(normalizedAccount);
       try {
         localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, nextLang);
@@ -302,172 +316,10 @@ export default function App() {
     });
   }, [selectedLanguageOption, setFilters]);
 
-  // Detect which databases contain both 'Inglês' and 'Espanhol' (via language_option or subject)
-  const bilingualDatabaseIds = React.useMemo(() => {
-    const ids = new Set<string>();
-    for (const db of databases) {
-      let hasIngles = false;
-      let hasEspanhol = false;
-      for (const q of db.questions) {
-        const lang = resolveQuestionLanguageOption(
-          q,
-          q.metadata?.subject,
-          q.metadata?.reference_code
-        );
-        if (lang === 'Inglês') hasIngles = true;
-        else if (lang === 'Espanhol') hasEspanhol = true;
-        if (hasIngles && hasEspanhol) {
-          ids.add(db.id);
-          break;
-        }
-      }
-    }
-    return ids;
-  }, [databases]);
-
-  // Detect automatically if the active bank has both 'Inglês' and 'Espanhol'
-  const hasForeignLanguageOption = React.useMemo(() => {
-    let hasIngles = false;
-    let hasEspanhol = false;
-    for (const q of activePoolQuestions) {
-      const lang = resolveQuestionLanguageOption(
-        q,
-        q.metadata?.subject,
-        q.metadata?.reference_code
-      );
-      if (lang === 'Inglês') hasIngles = true;
-      else if (lang === 'Espanhol') hasEspanhol = true;
-      if (hasIngles && hasEspanhol) return true;
-    }
-    return false;
-  }, [activePoolQuestions]);
-
-  const hasAnyBilingualBank = hasForeignLanguageOption || bilingualDatabaseIds.size > 0;
-
-  const isQuestionAllowedByLanguageOption = React.useCallback(
-    (q: Question): boolean => {
-      const dbId = q.database_id || 'default_main';
-      if (!hasForeignLanguageOption && !bilingualDatabaseIds.has(dbId)) {
-        return true;
-      }
-      const qLang = resolveQuestionLanguageOption(
-        q,
-        q.metadata?.subject,
-        q.metadata?.reference_code
-      );
-      if (!qLang) return true; // Common questions (06 to 90)
-      return qLang === selectedLanguageOption;
-    },
-    [hasForeignLanguageOption, bilingualDatabaseIds, selectedLanguageOption]
-  );
-
-  const validQuestions = React.useMemo(
-    () => (hasAnyBilingualBank ? questions.filter(isQuestionAllowedByLanguageOption) : questions),
-    [hasAnyBilingualBank, questions, isQuestionAllowedByLanguageOption]
-  );
-
-  const validActivePoolQuestions = React.useMemo(
-    () =>
-      hasAnyBilingualBank
-        ? activePoolQuestions.filter(isQuestionAllowedByLanguageOption)
-        : activePoolQuestions,
-    [hasAnyBilingualBank, activePoolQuestions, isQuestionAllowedByLanguageOption]
-  );
-
-  const validTotalPoolUniqueQuestions = React.useMemo(
-    () =>
-      hasAnyBilingualBank
-        ? countUniqueQuestions(validActivePoolQuestions)
-        : totalPoolUniqueQuestions,
-    [hasAnyBilingualBank, validActivePoolQuestions, totalPoolUniqueQuestions]
-  );
-
-  const validSearchEngine = React.useMemo(
-    () => (hasAnyBilingualBank ? new FastSearchEngine(validQuestions) : searchEngine),
-    [hasAnyBilingualBank, validQuestions, searchEngine]
-  );
-
-  const validFilteredQuestions = React.useMemo(() => {
-    if (!hasAnyBilingualBank) return filteredQuestions;
-    const indices = validSearchEngine.filter(filters, srsItems, bookmarks, lastAnswerMap);
-    return indices
-      .map((idx) => validQuestions[idx])
-      .filter((q): q is Question => Boolean(q));
-  }, [hasAnyBilingualBank, filteredQuestions, validSearchEngine, filters, srsItems, bookmarks, lastAnswerMap, validQuestions]);
-
-  const { subjectCounts: validSubjectCounts, statusCounts: validStatusCounts } = React.useMemo(() => {
-    if (!hasAnyBilingualBank) {
-      return { subjectCounts, statusCounts };
-    }
-    return validSearchEngine.getFacetCounts(filters, srsItems, bookmarks, lastAnswerMap);
-  }, [hasAnyBilingualBank, subjectCounts, statusCounts, validSearchEngine, filters, srsItems, bookmarks, lastAnswerMap]);
-
-  const validErrorCount = React.useMemo(() => {
-    if (!hasAnyBilingualBank) return errorCount;
-    const wrongHashes = new Set<string>();
-    for (const q of validQuestions) {
-      const last = lastAnswerMap[q.sequence_id];
-      if (last && !last.is_correct) {
-        wrongHashes.add(getQuestionContentHash(q));
-      }
-    }
-    return wrongHashes.size;
-  }, [hasAnyBilingualBank, errorCount, validQuestions, lastAnswerMap]);
-
-  const validSrsDueCount = React.useMemo(() => {
-    if (!hasAnyBilingualBank) return srsDueCount;
-    const dueHashes = new Set<string>();
-    for (const q of validQuestions) {
-      if (isItemDueForReview(srsItems[q.sequence_id])) {
-        dueHashes.add(getQuestionContentHash(q));
-      }
-    }
-    return dueHashes.size;
-  }, [hasAnyBilingualBank, srsDueCount, validQuestions, srsItems]);
-
-  const validStats = React.useMemo(() => {
-    if (!hasAnyBilingualBank) return stats;
-    const excludedLang: ForeignLanguageOption =
-      selectedLanguageOption === 'Inglês' ? 'Espanhol' : 'Inglês';
-    let excludedAnswered = 0;
-    let excludedCorrect = 0;
-    let excludedWrong = 0;
-
-    for (const q of questions) {
-      if (isQuestionAllowedByLanguageOption(q)) continue;
-      const hist = answers[q.sequence_id];
-      if (hist && hist.length > 0) {
-        for (const rec of hist) {
-          excludedAnswered++;
-          if (rec.is_correct) excludedCorrect++;
-          else excludedWrong++;
-        }
-      }
-    }
-
-    const nextSubjectStats = { ...(stats.subject_stats || {}) };
-    delete nextSubjectStats[excludedLang];
-
-    return {
-      ...stats,
-      total_answered: Math.max(0, (stats.total_answered || 0) - excludedAnswered),
-      total_correct: Math.max(0, (stats.total_correct || 0) - excludedCorrect),
-      total_wrong: Math.max(0, (stats.total_wrong || 0) - excludedWrong),
-      subject_stats: nextSubjectStats,
-    };
-  }, [hasAnyBilingualBank, stats, selectedLanguageOption, questions, isQuestionAllowedByLanguageOption, answers]);
-
-  React.useEffect(() => {
-    if (currentIndex >= validFilteredQuestions.length && validFilteredQuestions.length > 0) {
-      setCurrentIndex(validFilteredQuestions.length - 1);
-    }
-  }, [validFilteredQuestions.length, currentIndex, setCurrentIndex]);
-
   const validCurrentIndex =
     validFilteredQuestions.length > 0
       ? Math.min(currentIndex, validFilteredQuestions.length - 1)
       : 0;
-  const validCurrentQuestion: Question | undefined = validFilteredQuestions[validCurrentIndex] ?? currentQuestion;
 
   // Track the previously viewed question ID whenever validCurrentQuestion changes
   const prevViewedQuestionIdRef = React.useRef<number | null>(null);
@@ -781,24 +633,23 @@ export default function App() {
   }, [isBlindMode, handleFinalizeBlindMode]);
 
   const handleRecordSRSAnswerWithTelemetry = React.useCallback(
-    (questionId: number, isCorrect: boolean, timeSpentSeconds: number) => {
-      handleRecordSRSAnswer(questionId, isCorrect, timeSpentSeconds);
+    (record: UserAnswerRecord) => {
+      handleRecordSRSAnswer(record);
       void trackTelemetryEvent(
         'question_answered',
-        `Fixação Q#${questionId} (${isCorrect ? 'acerto' : 'erro'})`
+        `Fixação Q#${record.question_id} (${record.is_correct ? 'acerto' : 'erro'})`
       );
     },
     [handleRecordSRSAnswer]
   );
 
   const handleRecordSimuladoWithTelemetry = React.useCallback(
-    (
-      result: { questionId: number; selectedLetter: string; isCorrect: boolean; timeSpentSeconds: number }[],
-      totalDurationSeconds: number
-    ) => {
-      handleRecordSimuladoResult(result, totalDurationSeconds);
-      const correctCount = result.filter((r) => r.isCorrect).length;
-      void trackTelemetryEvent('simulado_completed', `Simulado (${correctCount}/${result.length})`);
+    (result: SimuladoResult) => {
+      handleRecordSimuladoResult(result);
+      void trackTelemetryEvent(
+        'simulado_completed',
+        `Simulado (${result.correct_count}/${result.total_questions})`
+      );
     },
     [handleRecordSimuladoResult]
   );
@@ -816,7 +667,7 @@ export default function App() {
     if (!isMilestone) return;
 
     try {
-      const storageKey = 'silenon_google_nudge_milestone_v1';
+      const storageKey = `silenon_google_nudge_milestone_v1_${userAccount.id}`;
       const lastPrompted = Number(localStorage.getItem(storageKey) || '0');
       if (lastPrompted !== answered) {
         localStorage.setItem(storageKey, String(answered));
@@ -825,7 +676,7 @@ export default function App() {
     } catch {
       setShowGoogleNudge(true);
     }
-  }, [userAccount.provider, validStats.total_answered, isSimuladoActive]);
+  }, [userAccount.id, userAccount.provider, validStats.total_answered, isSimuladoActive]);
 
   // PWA Share Target (/share-zip-target -> Cache -> ?shared_zip=1) & File Handlers (launchQueue)
   const [zipImportBanner, setZipImportBanner] = React.useState<{
@@ -1039,7 +890,7 @@ export default function App() {
     const chunkQueue: Array<() => Promise<unknown>> = [
       loadGlobalAssistantPopover,
       loadSimuladoView,
-      loadErrorNotebookView,
+      loadMistakeNotebookView,
       loadMetricsDashboard,
       loadSRSModeView,
       loadDatabaseManagerModal,
@@ -1133,20 +984,25 @@ export default function App() {
         const catalogItems = await fetchHubCatalog();
         if (cancelled) return;
 
-        try {
-          localStorage.setItem(CATALOG_SYNC_DATE_KEY, todayKey);
-        } catch {
-          // Ignore storage write restrictions
+        const installedDatabases = LocalStorageManager.getDatabases();
+        if (installedDatabases.length === 0 || catalogItems.length === 0) {
+          try {
+            localStorage.setItem(CATALOG_SYNC_DATE_KEY, todayKey);
+          } catch {
+            // Ignore storage write restrictions
+          }
+          return;
         }
 
-        const installedDatabases = LocalStorageManager.getDatabases();
-        if (installedDatabases.length === 0 || catalogItems.length === 0) return;
-
         const updatedNames: string[] = [];
+        let hadNetworkFailure = false;
 
         for (const db of installedDatabases) {
           if (cancelled) return;
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            hadNetworkFailure = true;
+            break;
+          }
 
           const dbIdLower = String(db.id || '').trim().toLowerCase();
           const dbFilenameLower =
@@ -1167,10 +1023,16 @@ export default function App() {
 
           try {
             const response = await fetch(matchedItem.zipUrl, { cache: 'no-cache' });
-            if (!response.ok) continue;
+            if (!response.ok) {
+              hadNetworkFailure = true;
+              continue;
+            }
 
             const contentType = response.headers.get('content-type') || '';
-            if (contentType.toLowerCase().includes('text/html')) continue;
+            if (contentType.toLowerCase().includes('text/html')) {
+              hadNetworkFailure = true;
+              continue;
+            }
 
             const blob = await response.blob();
             if (cancelled) return;
@@ -1193,7 +1055,15 @@ export default function App() {
             });
             updatedNames.push(db.name || matchedItem.title || imported.name);
           } catch {
-            // Ignora falha individual de rede ou leitura silenciosamente
+            hadNetworkFailure = true;
+          }
+        }
+
+        if (!cancelled && !hadNetworkFailure) {
+          try {
+            localStorage.setItem(CATALOG_SYNC_DATE_KEY, todayKey);
+          } catch {
+            // Ignore storage write restrictions
           }
         }
 
@@ -1614,7 +1484,7 @@ export default function App() {
                     <div className="max-w-7xl mx-auto w-full">
                       {(shouldMountSecondarySlides || currentMode === 'error_notebook') && (
                         <React.Suspense fallback={null}>
-                          <ErrorNotebookView
+                          <MistakeNotebookView
                             questions={validQuestions}
                             lastAnswers={lastAnswerMap}
                             onStartPracticeQuestion={(q) => {
@@ -1682,7 +1552,7 @@ export default function App() {
                         <React.Suspense fallback={null}>
                           <SimuladoView
                             questions={validActivePoolQuestions}
-                            lastAnswers={answers}
+                            lastAnswers={lastAnswerMap}
                             isPaused={isSimuladoTimerPaused}
                             onRecordSimuladoResult={handleRecordSimuladoWithTelemetry}
                             onExit={() => handleSelectMode('practice')}
@@ -1754,7 +1624,47 @@ export default function App() {
         })()}
       </main>
 
-      {/* Lazy Modals & Popovers wrapped in Suspense */}
+      {/* Eager WelcomeOnboardingModal outside Suspense so lazy mounts never blink or remount it */}
+      <WelcomeOnboardingModal
+        isOpen={isWelcomeOnboardingOpen && !isInAppGuardVisible}
+        onClose={() => setIsWelcomeOnboardingOpen(false)}
+        profileId={userAccount.id}
+        theme={theme}
+        onSelectTheme={handleToggleTheme}
+        dailyGoalXP={validStats.daily_goal_xp}
+        onUpdateDailyGoalXP={handleUpdateDailyGoalXP}
+        foreignLanguage={selectedLanguageOption}
+        onSelectForeignLanguage={(lang) =>
+          handleUpdateUserAccount({ ...userAccount, foreign_language: lang })
+        }
+        databasesCount={databases.length}
+        totalQuestions={validQuestions.length}
+        onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
+        userAccount={userAccount}
+        onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
+      />
+
+      {/* Isolated Suspense boundary for GlobalAssistantPopover so its delayed mount never suspends modals */}
+      <React.Suspense fallback={null}>
+        {(shouldMountSecondarySlides || isGlobalAssistantOpen) && (
+          <GlobalAssistantPopover
+            isOpen={isGlobalAssistantOpen}
+            onClose={() => setIsGlobalAssistantOpen(false)}
+            onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
+            profileId={userAccount.id}
+            stats={validStats}
+            answers={answers}
+            questions={validQuestions}
+            currentQuestion={validCurrentQuestion}
+            unansweredTimes={unansweredTimes}
+            lastViewedQuestionId={lastViewedQuestionId}
+            pendingQuote={pendingStriveQuote}
+            onConsumePendingQuote={() => setPendingStriveQuote(null)}
+          />
+        )}
+      </React.Suspense>
+
+      {/* Lazy Modals wrapped in Suspense */}
       <React.Suspense fallback={null}>
         {isDatabaseManagerOpen && (
           <DatabaseManagerModal
@@ -1802,27 +1712,6 @@ export default function App() {
           />
         )}
 
-        {isWelcomeOnboardingOpen && !isInAppGuardVisible && (
-          <WelcomeOnboardingModal
-            isOpen={isWelcomeOnboardingOpen && !isInAppGuardVisible}
-            onClose={() => setIsWelcomeOnboardingOpen(false)}
-            profileId={userAccount.id}
-            theme={theme}
-            onSelectTheme={handleToggleTheme}
-            dailyGoalXP={validStats.daily_goal_xp}
-            onUpdateDailyGoalXP={handleUpdateDailyGoalXP}
-            foreignLanguage={selectedLanguageOption}
-            onSelectForeignLanguage={(lang) =>
-              handleUpdateUserAccount({ ...userAccount, foreign_language: lang })
-            }
-            databasesCount={databases.length}
-            totalQuestions={validQuestions.length}
-            onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
-            userAccount={userAccount}
-            onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
-          />
-        )}
-
         {isDebugVoiceOnboardingOpen && (
           <VoiceOnboardingModal
             isOpen={isDebugVoiceOnboardingOpen}
@@ -1858,22 +1747,6 @@ export default function App() {
           <BYOKModal
             isOpen={isBYOKModalOpen}
             onClose={() => setIsBYOKModalOpen(false)}
-          />
-        )}
-
-        {(shouldMountSecondarySlides || isGlobalAssistantOpen) && (
-          <GlobalAssistantPopover
-            isOpen={isGlobalAssistantOpen}
-            onClose={() => setIsGlobalAssistantOpen(false)}
-            onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
-            stats={validStats}
-            answers={answers}
-            questions={validQuestions}
-            currentQuestion={validCurrentQuestion}
-            unansweredTimes={unansweredTimes}
-            lastViewedQuestionId={lastViewedQuestionId}
-            pendingQuote={pendingStriveQuote}
-            onConsumePendingQuote={() => setPendingStriveQuote(null)}
           />
         )}
 

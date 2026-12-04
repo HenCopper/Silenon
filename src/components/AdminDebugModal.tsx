@@ -23,6 +23,7 @@ import {
 import {
   clearDebugMonitorLogs,
   DebugMonitorSnapshot,
+  enableAdminDebugCapture,
   getDebugMonitorSnapshot,
   startFpsMonitor,
   stopFpsMonitor,
@@ -238,6 +239,7 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
   useEffect(() => {
     if (!isOpen || !isAuthorizedAdmin) return;
 
+    enableAdminDebugCapture();
     startFpsMonitor();
     setMonitorSnap(getDebugMonitorSnapshot());
     setOrchestratorSnap(getOrchestratorDebugSnapshot());

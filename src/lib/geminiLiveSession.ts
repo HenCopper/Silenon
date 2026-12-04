@@ -13,6 +13,14 @@ import { Question } from '../types/question';
 import { recordUniversalLog } from './aiTelemetry';
 import { GEMINI_LIVE_AUDIO_MODEL } from './geminiLiveAudio';
 import { resolveGeminiLiveApiKeys } from './geminiLiveTranscribe';
+import {
+  base64ToUint8Array,
+  DEFAULT_LIVE_OUTPUT_SAMPLE_RATE,
+  downsampleTo16kHzPcm16,
+  int16ToBase64,
+  parseSampleRateFromMimeType,
+  pcm16BytesToFloat32,
+} from './audioPcmUtils';
 
 export type OttoLiveConnectionStatus =
   | 'idle'
@@ -20,72 +28,6 @@ export type OttoLiveConnectionStatus =
   | 'ouvindo'
   | 'falando'
   | 'silenciado';
-
-function base64ToUint8Array(base64: string): Uint8Array {
-  const clean = base64.replace(/^data:[^;]+;base64,/i, '').trim();
-  const binary = window.atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function downsampleTo16kHzPcm16(input: Float32Array, sourceRate: number): Int16Array {
-  if (sourceRate === 16000) {
-    const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const clamped = Math.max(-1, Math.min(1, input[i]));
-      out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    }
-    return out;
-  }
-
-  const ratio = sourceRate / 16000;
-  const newLength = Math.max(1, Math.round(input.length / ratio));
-  const result = new Int16Array(newLength);
-  let offsetResult = 0;
-  let offsetBuffer = 0;
-
-  while (offsetResult < result.length) {
-    const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
-      accum += input[i];
-      count++;
-    }
-    const avg = count > 0 ? accum / count : 0;
-    const clamped = Math.max(-1, Math.min(1, avg));
-    result[offsetResult] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    offsetResult++;
-    offsetBuffer = nextOffsetBuffer;
-  }
-
-  return result;
-}
-
-function int16ToBase64(samples: Int16Array): string {
-  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return window.btoa(binary);
-}
-
-function pcm16BytesToFloat32(pcmBytes: Uint8Array): Float32Array {
-  const sampleCount = Math.floor(pcmBytes.byteLength / 2);
-  const float32 = new Float32Array(sampleCount);
-  const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
-  for (let i = 0; i < sampleCount; i++) {
-    const int16 = view.getInt16(i * 2, true);
-    float32[i] = int16 < 0 ? int16 / 0x8000 : int16 / 0x7fff;
-  }
-  return float32;
-}
 
 function stripSpoilerPhrases(txt: string): string {
   return (txt || '')
@@ -596,15 +538,10 @@ export class OttoGeminiLiveSession {
 
         const b64 = part?.inlineData?.data;
         if (typeof b64 === 'string' && b64.trim().length > 0 && !this.isMuted) {
-          const mime = String(part?.inlineData?.mimeType || '');
-          let sampleRate = 24000;
-          const rateMatch = mime.match(/rate=(\d+)/i);
-          if (rateMatch) {
-            const parsedRate = Number(rateMatch[1]);
-            if (Number.isFinite(parsedRate) && parsedRate > 0) {
-              sampleRate = parsedRate;
-            }
-          }
+          const sampleRate = parseSampleRateFromMimeType(
+            part?.inlineData?.mimeType,
+            DEFAULT_LIVE_OUTPUT_SAMPLE_RATE
+          );
           const pcmBytes = base64ToUint8Array(b64);
           this.enqueuePcmAudioForPlayback(pcmBytes, sampleRate);
         }

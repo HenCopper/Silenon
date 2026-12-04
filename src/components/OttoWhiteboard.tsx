@@ -14,8 +14,8 @@ import {
   Eraser,
   Trash2,
   PenTool,
-  StickyNote,
-  GripHorizontal,
+  Type,
+  LogOut,
   Loader2,
   X,
   AlertCircle,
@@ -25,7 +25,7 @@ import { Question } from '../types/question';
 import { QuestionChatInteraction } from '../lib/questionChatStorage';
 import { sanitizeGeneratedSvg } from '../lib/striveSvgPipeline';
 import { SilenonLogo } from './SilenonLogo';
-import { OttoAvatar } from './OttoAvatar';
+import { ProtagonistAvatar } from './characters/ProtagonistAvatar';
 import { QuestionMediaRenderer } from './QuestionMediaRenderer';
 
 type KatexModule = typeof import('katex');
@@ -83,8 +83,14 @@ export interface WhiteboardTextNote {
   id: string;
   x: number;
   y: number;
+  width: number;
   text: string;
 }
+
+const INITIAL_EXTRA_BOTTOM_SPACE_PX = 480;
+const MAX_EXTRA_BOTTOM_SPACE_PX = 2000;
+const MAX_CANVAS_HEIGHT_PX = 4096;
+const MAX_CANVAS_DPR = 2;
 
 export interface OttoWhiteboardHandle {
   captureSnapshotPngBase64: () => string | undefined;
@@ -361,12 +367,7 @@ export interface OttoWhiteboardProps {
   isLoadingAI: boolean;
   isRecording: boolean;
   isSpeaking: boolean;
-  isSpeechPaused: boolean;
   isMuted: boolean;
-  activeSpeakingInteractionId: string | null;
-  synthesizingInteractionId: string | null;
-  unavailableAudioIds: Record<string, boolean>;
-  liveSpokenSnippet: string;
   draftTranscript: string;
   errorBanner: string | null;
   selectedLetter?: string;
@@ -378,7 +379,6 @@ export interface OttoWhiteboardProps {
   onMicButtonClick: () => void;
   onDraftChange: (value: string) => void;
   onSubmitReasoning: (customText?: string) => void;
-  onSpeakInteraction: (text: string, interactionId: string, forceRefresh?: boolean) => void;
   onClearBoardNotes: () => void;
   onUserDrawWhileMuted: () => void;
   onAutoReadWhiteboard?: (snapshotPngBase64: string) => void;
@@ -394,12 +394,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       isLoadingAI = false,
       isRecording = false,
       isSpeaking = false,
-      isSpeechPaused = false,
       isMuted = false,
-      activeSpeakingInteractionId = null,
-      synthesizingInteractionId = null,
-      unavailableAudioIds = {},
-      liveSpokenSnippet = '',
       draftTranscript = '',
       errorBanner = null,
       selectedLetter = '',
@@ -411,7 +406,6 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       onMicButtonClick,
       onDraftChange,
       onSubmitReasoning,
-      onSpeakInteraction,
       onClearBoardNotes,
       onUserDrawWhileMuted,
       onAutoReadWhiteboard,
@@ -419,15 +413,16 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
     },
     ref
   ) => {
-    void isSpeechPaused;
-    void activeSpeakingInteractionId;
-    void synthesizingInteractionId;
-    void unavailableAudioIds;
-    void liveSpokenSnippet;
-    void onSpeakInteraction;
-
     const [katexReady, setKatexReady] = useState(Boolean(katexCache));
     const [penOnlyMode, setPenOnlyMode] = useState<boolean>(false);
+    const [textToolMode, setTextToolMode] = useState<boolean>(false);
+    const [draftTextBox, setDraftTextBox] = useState<{
+      startX: number;
+      startY: number;
+      currentX: number;
+      currentY: number;
+      pointerId: number;
+    } | null>(null);
 
     useEffect(() => {
       if (katexReady && katexCache) return;
@@ -445,13 +440,14 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
     const [textNotes, setTextNotes] = useState<WhiteboardTextNote[]>([]);
     const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
     const [stepTopMargins, setStepTopMargins] = useState<Record<string, number>>({});
-    const [extraBottomSpacePx, setExtraBottomSpacePx] = useState<number>(480);
+    const [extraBottomSpacePx, setExtraBottomSpacePx] = useState<number>(INITIAL_EXTRA_BOTTOM_SPACE_PX);
     const [boardViewportHeight, setBoardViewportHeight] = useState<number>(480);
 
     const boardScrollRef = useRef<HTMLDivElement | null>(null);
     const boardContentRef = useRef<HTMLDivElement | null>(null);
     const stepsContainerRef = useRef<HTMLDivElement | null>(null);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const activeCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const boardEndRef = useRef<HTMLDivElement | null>(null);
 
     const strokesRef = useRef<WhiteboardStroke[]>([]);
@@ -463,15 +459,14 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
     const assignedStepIdsRef = useRef<Set<string>>(new Set());
     const lastKnownFlowHeightRef = useRef<number>(0);
     const lastExpandedScrollHeightRef = useRef<number>(0);
-
-    const draggingNoteRef = useRef<{
-      noteId: string;
+    const draftTextBoxRef = useRef<{
+      startX: number;
+      startY: number;
+      currentX: number;
+      currentY: number;
       pointerId: number;
-      startClientX: number;
-      startClientY: number;
-      initialX: number;
-      initialY: number;
     } | null>(null);
+    draftTextBoxRef.current = draftTextBox;
 
     const hasDetectedPenRef = useRef<boolean>(false);
     const activeDrawingStrokeRef = useRef<WhiteboardStroke | null>(null);
@@ -524,8 +519,10 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       setStrokes([]);
       setRedoStack([]);
       setTextNotes([]);
+      setTextToolMode(false);
+      setDraftTextBox(null);
       setStepTopMargins({});
-      setExtraBottomSpacePx(480);
+      setExtraBottomSpacePx(INITIAL_EXTRA_BOTTOM_SPACE_PX);
       assignedStepIdsRef.current.clear();
       lastKnownFlowHeightRef.current = 0;
       lastExpandedScrollHeightRef.current = 0;
@@ -565,57 +562,20 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       });
     }, [interactions, getMaxUserAnnotationY]);
 
-    const redrawCanvas = useCallback(() => {
-      const canvas = canvasRef.current;
-      const contentEl = boardContentRef.current;
-      if (!canvas || !contentEl) return;
+    const drawSingleStroke = useCallback(
+      (ctx: CanvasRenderingContext2D, stroke: WhiteboardStroke, strokeColor: string) => {
+        if (!stroke.points || stroke.points.length === 0) return;
+        ctx.strokeStyle = strokeColor;
+        ctx.fillStyle = strokeColor;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
 
-      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const width = Math.max(300, contentEl.clientWidth);
-      let activeStrokeMaxY = 0;
-      if (activeDrawingStrokeRef.current) {
-        for (const pt of activeDrawingStrokeRef.current.points) {
-          if (pt.y > activeStrokeMaxY) activeStrokeMaxY = pt.y;
-        }
-      }
-      const height = Math.max(
-        420,
-        contentEl.scrollHeight,
-        getMaxUserAnnotationY() + 180,
-        activeStrokeMaxY + 180
-      );
-
-      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-        canvas.width = Math.floor(width * dpr);
-        canvas.height = Math.floor(height * dpr);
-        canvas.style.width = `${width}px`;
-        canvas.style.height = `${height}px`;
-      }
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-
-      const strokeColor = getAccentColor();
-      ctx.strokeStyle = strokeColor;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      const allStrokes = activeDrawingStrokeRef.current
-        ? [...strokesRef.current, activeDrawingStrokeRef.current]
-        : strokesRef.current;
-
-      for (const stroke of allStrokes) {
-        if (!stroke.points || stroke.points.length === 0) continue;
         if (stroke.points.length === 1) {
           const p = stroke.points[0];
-          ctx.fillStyle = strokeColor;
           ctx.beginPath();
           ctx.arc(p.x, p.y, 1.8, 0, Math.PI * 2);
           ctx.fill();
-          continue;
+          return;
         }
         ctx.beginPath();
         ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
@@ -628,12 +588,98 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
           ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
         }
         ctx.stroke();
+      },
+      []
+    );
+
+    const getBoundedCanvasMetrics = useCallback(() => {
+      const contentEl = boardContentRef.current;
+      if (!contentEl) return null;
+
+      const dpr =
+        typeof window !== 'undefined'
+          ? Math.min(window.devicePixelRatio || 1, MAX_CANVAS_DPR)
+          : 1;
+      const width = Math.max(300, contentEl.clientWidth);
+      let activeStrokeMaxY = 0;
+      if (activeDrawingStrokeRef.current) {
+        for (const pt of activeDrawingStrokeRef.current.points) {
+          if (pt.y > activeStrokeMaxY) activeStrokeMaxY = pt.y;
+        }
+      }
+      const height = Math.min(
+        MAX_CANVAS_HEIGHT_PX,
+        Math.max(
+          420,
+          contentEl.scrollHeight,
+          getMaxUserAnnotationY() + 180,
+          activeStrokeMaxY + 180
+        )
+      );
+      return { width, height, dpr };
+    }, [getMaxUserAnnotationY]);
+
+    const syncCanvasElementSize = useCallback(
+      (canvas: HTMLCanvasElement, width: number, height: number, dpr: number) => {
+        const targetW = Math.floor(width * dpr);
+        const targetH = Math.floor(height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          canvas.style.width = `${width}px`;
+          canvas.style.height = `${height}px`;
+        }
+      },
+      []
+    );
+
+    // Layer 1: Static finalized strokes (redrawn only when finalized strokes or dimensions change)
+    const redrawStaticCanvas = useCallback(() => {
+      const canvas = staticCanvasRef.current;
+      const metrics = getBoundedCanvasMetrics();
+      if (!canvas || !metrics) return;
+
+      const { width, height, dpr } = metrics;
+      syncCanvasElementSize(canvas, width, height, dpr);
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+
+      const strokeColor = getAccentColor();
+      for (const stroke of strokesRef.current) {
+        drawSingleStroke(ctx, stroke, strokeColor);
       }
       ctx.restore();
-    }, [getAccentColor, getMaxUserAnnotationY]);
+    }, [drawSingleStroke, getAccentColor, getBoundedCanvasMetrics, syncCanvasElementSize]);
+
+    // Layer 2: Lightweight active stroke overlay (redrawn only during pointer drag)
+    const redrawActiveCanvas = useCallback(() => {
+      const canvas = activeCanvasRef.current;
+      const metrics = getBoundedCanvasMetrics();
+      if (!canvas || !metrics) return;
+
+      const { width, height, dpr } = metrics;
+      syncCanvasElementSize(canvas, width, height, dpr);
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+
+      const activeStroke = activeDrawingStrokeRef.current;
+      if (activeStroke) {
+        drawSingleStroke(ctx, activeStroke, getAccentColor());
+      }
+      ctx.restore();
+    }, [drawSingleStroke, getAccentColor, getBoundedCanvasMetrics, syncCanvasElementSize]);
 
     useEffect(() => {
-      redrawCanvas();
+      redrawStaticCanvas();
+      redrawActiveCanvas();
       if (stepsContainerRef.current) {
         lastKnownFlowHeightRef.current =
           stepsContainerRef.current.offsetTop + stepsContainerRef.current.offsetHeight;
@@ -646,7 +692,8 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       stepTopMargins,
       extraBottomSpacePx,
       boardViewportHeight,
-      redrawCanvas,
+      redrawStaticCanvas,
+      redrawActiveCanvas,
     ]);
 
     useEffect(() => {
@@ -655,12 +702,13 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         if (boardScrollRef.current && boardScrollRef.current.clientHeight > 0) {
           setBoardViewportHeight(boardScrollRef.current.clientHeight);
         }
-        redrawCanvas();
+        redrawStaticCanvas();
+        redrawActiveCanvas();
       };
       syncViewportAndCanvas();
       window.addEventListener('resize', syncViewportAndCanvas);
       return () => window.removeEventListener('resize', syncViewportAndCanvas);
-    }, [redrawCanvas]);
+    }, [redrawStaticCanvas, redrawActiveCanvas]);
 
     // Smoothly scroll to new content as the whiteboard grows
     useEffect(() => {
@@ -693,9 +741,9 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         }
 
         for (const note of nonEmptyNotes) {
-          const lines = note.text.split('\n').slice(0, 8);
-          const noteW = 210;
-          const noteH = 28 + lines.length * 18;
+          const noteW = Math.max(100, note.width || 220);
+          const lines = note.text.split('\n').slice(0, 12);
+          const noteH = 18 + lines.length * 18;
           if (note.x < minX) minX = note.x;
           if (note.y < minY) minY = note.y;
           if (note.x + noteW > maxX) maxX = note.x + noteW;
@@ -757,19 +805,28 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         }
 
         if (nonEmptyNotes.length > 0) {
-          ctx.font = 'bold 14px sans-serif';
+          ctx.font = '600 14px sans-serif';
+          ctx.fillStyle = '#0f172a';
           for (const note of nonEmptyNotes) {
-            const lines = note.text.split('\n').slice(0, 8);
-            const boxW = 200;
-            const boxH = 16 + lines.length * 18;
-            ctx.fillStyle = '#f8fafc';
-            ctx.fillRect(note.x, note.y, boxW, boxH);
-            ctx.strokeStyle = '#334155';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(note.x, note.y, boxW, boxH);
-            ctx.fillStyle = '#0f172a';
-            lines.forEach((line, idx) => {
-              ctx.fillText(line.slice(0, 36), note.x + 8, note.y + 18 + idx * 18);
+            const maxLineW = Math.max(80, (note.width || 220) - 8);
+            const paragraphs = note.text.split('\n');
+            const wrappedLines: string[] = [];
+            for (const para of paragraphs) {
+              const words = para.split(/\s+/);
+              let currentLine = '';
+              for (const word of words) {
+                const candidate = currentLine ? `${currentLine} ${word}` : word;
+                if (currentLine && ctx.measureText(candidate).width > maxLineW) {
+                  wrappedLines.push(currentLine);
+                  currentLine = word;
+                } else {
+                  currentLine = candidate;
+                }
+              }
+              wrappedLines.push(currentLine);
+            }
+            wrappedLines.slice(0, 14).forEach((line, idx) => {
+              ctx.fillText(line, note.x + 4, note.y + 16 + idx * 18);
             });
           }
         }
@@ -797,7 +854,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         el.scrollHeight > lastExpandedScrollHeightRef.current
       ) {
         lastExpandedScrollHeightRef.current = el.scrollHeight;
-        setExtraBottomSpacePx((prev) => prev + 400);
+        setExtraBottomSpacePx((prev) => Math.min(MAX_EXTRA_BOTTOM_SPACE_PX, prev + 400));
       }
     }, []);
 
@@ -823,37 +880,20 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       activeDrawingStrokeRef.current = null;
       setStrokes([]);
       setRedoStack([]);
-      redrawCanvas();
-    }, [redrawCanvas]);
+      redrawStaticCanvas();
+      redrawActiveCanvas();
+    }, [redrawStaticCanvas, redrawActiveCanvas]);
 
-    const handleAddTextNote = useCallback(() => {
-      const scrollEl = boardScrollRef.current;
-      const contentEl = boardContentRef.current;
-      const scrollTop = scrollEl?.scrollTop || 0;
-      const clientW = contentEl?.clientWidth || 480;
-      const maxAnnotationY = getMaxUserAnnotationY();
-      const flowBottom = stepsContainerRef.current
-        ? stepsContainerRef.current.offsetTop + stepsContainerRef.current.offsetHeight
-        : 0;
-      const baseTop = Math.max(scrollTop + 28, Math.min(scrollTop + 180, Math.max(flowBottom, maxAnnotationY) + 16));
-      const newNote: WhiteboardTextNote = {
-        id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        x: Math.max(16, Math.min(clientW - 220, 28 + (textNotesRef.current.length % 4) * 24)),
-        y: Math.max(16, Math.round(baseTop)),
-        text: '',
-      };
-      setTextNotes((prev) => [...prev, newNote]);
-      setActiveNoteId(newNote.id);
-      if (isMuted) {
-        onUserDrawWhileMuted();
-      }
-    }, [getMaxUserAnnotationY, isMuted, onUserDrawWhileMuted]);
-
-    // Support Ctrl+Z and Ctrl+Y on keyboard when not typing in an input/textarea
+    // Support Ctrl+Z, Ctrl+Y and Escape (exit text tool) when not typing in an input/textarea
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName?.toLowerCase();
         if (activeTag === 'input' || activeTag === 'textarea') return;
+        if (e.key === 'Escape' && textToolMode) {
+          setTextToolMode(false);
+          setDraftTextBox(null);
+          return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
           if (e.shiftKey) {
             e.preventDefault();
@@ -869,7 +909,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [handleUndoStroke, handleRedoStroke]);
+    }, [handleUndoStroke, handleRedoStroke, textToolMode]);
 
     useImperativeHandle(
       ref,
@@ -923,10 +963,23 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
 
       const pointerCount = activePointersRef.current.size;
 
+      // Illustrator-style Text Tool: click or drag a box directly on the board
+      if (textToolMode) {
+        const pt = getCanvasRelativePoint(e);
+        setDraftTextBox({
+          startX: pt.x,
+          startY: pt.y,
+          currentX: pt.x,
+          currentY: pt.y,
+          pointerId: e.pointerId,
+        });
+        return;
+      }
+
       // Multi-finger touch gesture (2 fingers scroll/undo, 3 fingers redo)
       if (pointerCount >= 2) {
         activeDrawingStrokeRef.current = null;
-        redrawCanvas();
+        redrawActiveCanvas();
 
         const ys = Array.from(activePointersRef.current.values()).map(
           (p: { lastY: number }) => p.lastY
@@ -965,10 +1018,20 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         points: [pt],
         pointerType: e.pointerType,
       };
-      redrawCanvas();
+      redrawActiveCanvas();
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (draftTextBoxRef.current && draftTextBoxRef.current.pointerId === e.pointerId) {
+        const pt = getCanvasRelativePoint(e);
+        setDraftTextBox((prev) =>
+          prev && prev.pointerId === e.pointerId
+            ? { ...prev, currentX: pt.x, currentY: pt.y }
+            : prev
+        );
+        return;
+      }
+
       const tracked = activePointersRef.current.get(e.pointerId);
       if (tracked) {
         const moveDist = Math.hypot(e.clientX - tracked.startX, e.clientY - tracked.startY);
@@ -1023,13 +1086,43 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         contentEl.scrollHeight > lastExpandedScrollHeightRef.current
       ) {
         lastExpandedScrollHeightRef.current = contentEl.scrollHeight;
-        setExtraBottomSpacePx((prev) => prev + 400);
+        setExtraBottomSpacePx((prev) => Math.min(MAX_EXTRA_BOTTOM_SPACE_PX, prev + 400));
       }
-      redrawCanvas();
+      redrawActiveCanvas();
     };
 
     const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
       activePointersRef.current.delete(e.pointerId);
+
+      if (draftTextBoxRef.current && draftTextBoxRef.current.pointerId === e.pointerId) {
+        const box = draftTextBoxRef.current;
+        setDraftTextBox(null);
+        const contentW = boardContentRef.current?.clientWidth || 520;
+        const dragW = Math.abs(box.currentX - box.startX);
+        const rawX = dragW >= 24 ? Math.min(box.startX, box.currentX) : box.startX;
+        const rawY = dragW >= 24 ? Math.min(box.startY, box.currentY) : box.startY;
+        const clampedX = Math.max(8, Math.min(contentW - 116, Math.round(rawX)));
+        const clampedY = Math.max(8, Math.round(rawY));
+        const maxAvailableW = Math.max(110, contentW - clampedX - 12);
+        const computedW =
+          dragW >= 24
+            ? Math.max(110, Math.min(maxAvailableW, Math.round(dragW)))
+            : Math.min(240, maxAvailableW);
+
+        const newNote: WhiteboardTextNote = {
+          id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          x: clampedX,
+          y: clampedY,
+          width: computedW,
+          text: '',
+        };
+        setTextNotes((prev) => [...prev, newNote]);
+        setActiveNoteId(newNote.id);
+        if (isMuted) {
+          onUserDrawWhileMuted();
+        }
+        return;
+      }
 
       if (activePointersRef.current.size === 0 && multiTouchGestureRef.current) {
         const gesture = multiTouchGestureRef.current;
@@ -1048,6 +1141,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       if (activeDrawingStrokeRef.current) {
         const finishedStroke = activeDrawingStrokeRef.current;
         activeDrawingStrokeRef.current = null;
+        redrawActiveCanvas();
         if (finishedStroke.points.length > 0) {
           setStrokes((prev) => [...prev, finishedStroke]);
           setRedoStack([]);
@@ -1096,11 +1190,14 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
     const hasBoardContent =
       strokes.length > 0 || textNotes.some((n) => n.text.trim().length > 0);
 
-    const dynamicMinHeightPx = Math.max(
-      480,
-      Math.ceil(
-        Math.max(boardViewportHeight, lastKnownFlowHeightRef.current, getMaxUserAnnotationY()) +
-          extraBottomSpacePx
+    const dynamicMinHeightPx = Math.min(
+      MAX_CANVAS_HEIGHT_PX,
+      Math.max(
+        480,
+        Math.ceil(
+          Math.max(boardViewportHeight, lastKnownFlowHeightRef.current, getMaxUserAnnotationY()) +
+            extraBottomSpacePx
+        )
       )
     );
 
@@ -1126,53 +1223,62 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 max-w-[65%] sm:max-w-none overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onAutoReadWhiteboard && (
               <button
                 type="button"
                 disabled={isLoadingAI || !hasBoardContent}
                 onClick={handleAnalyzeWhiteboard}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Enviar rabiscos e notas da lousa para o Otto analisar"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Analisar lousa: enviar rabiscos e textos para o Otto"
+                aria-label="Analisar lousa"
               >
-                <ScanSearch className="w-3 h-3 text-accent" />
-                <span>Analisar lousa</span>
+                <ScanSearch className="w-4 h-4 text-accent" />
               </button>
             )}
 
             <button
               type="button"
-              onClick={handleAddTextNote}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
-              title="Adicionar nota de texto posicionável na lousa"
+              onClick={() => setTextToolMode((prev) => !prev)}
+              aria-pressed={textToolMode}
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                textToolMode
+                  ? 'bg-accent-subtle text-accent border-accent-subtle-border'
+                  : 'bg-surface hover:bg-surface-hover text-secondary hover:text-primary border-border'
+              }`}
+              title="Ferramenta Texto: clique ou arraste na lousa para escrever no local"
+              aria-label="Ferramenta Texto"
             >
-              <StickyNote className="w-3 h-3 text-accent" />
-              <span>Nota</span>
+              <Type className="w-4 h-4" />
             </button>
 
             <button
               type="button"
-              onClick={() => setPenOnlyMode((prev) => !prev)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+              onClick={() => {
+                setPenOnlyMode((prev) => !prev);
+                setTextToolMode(false);
+              }}
+              aria-pressed={penOnlyMode}
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
                 penOnlyMode
-                  ? 'bg-accent-subtle text-accent border-accent-subtle-border font-semibold'
-                  : 'bg-surface hover:bg-surface-hover text-secondary border-border'
+                  ? 'bg-accent-subtle text-accent border-accent-subtle-border'
+                  : 'bg-surface hover:bg-surface-hover text-secondary hover:text-primary border-border'
               }`}
-              title="Quando ativo, apenas S Pen / Apple Pencil desenha e 1 dedo rola a lousa"
+              title="Só caneta: apenas S Pen / Apple Pencil desenha e 1 dedo rola a lousa"
+              aria-label="Modo só caneta"
             >
-              <PenTool className="w-3 h-3" />
-              <span>Só caneta</span>
+              <PenTool className="w-4 h-4" />
             </button>
 
             {strokes.length > 0 && (
               <button
                 type="button"
                 onClick={handleClearStrokes}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
-                title="Apagar apenas seus rabiscos feitos na lousa (2 dedos = desfazer)"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
+                title="Limpar rabiscos da lousa"
+                aria-label="Limpar rabiscos"
               >
-                <Eraser className="w-3 h-3" />
-                <span>Limpar rabiscos</span>
+                <Eraser className="w-4 h-4" />
               </button>
             )}
 
@@ -1181,27 +1287,29 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
               onClick={() => {
                 handleClearStrokes();
                 setTextNotes([]);
+                setDraftTextBox(null);
                 setStepTopMargins({});
-                setExtraBottomSpacePx(480);
+                setExtraBottomSpacePx(INITIAL_EXTRA_BOTTOM_SPACE_PX);
                 assignedStepIdsRef.current.clear();
                 lastKnownFlowHeightRef.current = 0;
                 lastExpandedScrollHeightRef.current = 0;
                 onClearBoardNotes();
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
-              title="Limpar anotações e rabiscos da lousa"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
+              title="Limpar lousa (anotações, textos e rabiscos)"
+              aria-label="Limpar lousa"
             >
-              <Trash2 className="w-3 h-3" />
-              <span>Limpar lousa</span>
+              <Trash2 className="w-4 h-4" />
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-border text-[11px] font-semibold transition-colors cursor-pointer"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
               title="Sair da Lousa ao Vivo"
+              aria-label="Sair da Lousa ao Vivo"
             >
-              <span>Sair</span>
+              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -1343,123 +1451,100 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                 onPointerUp={handlePointerUpOrCancel}
                 onPointerCancel={handlePointerUpOrCancel}
                 style={{ minHeight: `${dynamicMinHeightPx}px` }}
-                className="relative min-h-full px-5 pt-4 pb-16 space-y-5"
+                className={`relative min-h-full px-5 pt-4 pb-16 space-y-5 ${
+                  textToolMode ? 'cursor-crosshair' : ''
+                }`}
               >
-                {/* Transparent Drawing Canvas Overlay covering entire scrollable height */}
+                {/* Layered Transparent Drawing Canvases: Static finalized strokes + Lightweight active stroke */}
                 <canvas
-                  ref={canvasRef}
+                  ref={staticCanvasRef}
+                  className="absolute inset-0 pointer-events-none z-10"
+                />
+                <canvas
+                  ref={activeCanvasRef}
                   className="absolute inset-0 pointer-events-none z-10"
                 />
 
-                {/* Draggable / Positionable Student Text Notes on the Whiteboard */}
-                {textNotes.map((note) => (
+                {/* Live Illustrator-style drag preview box while placing inline text */}
+                {draftTextBox && (
                   <div
-                    key={note.id}
-                    data-whiteboard-note="true"
                     style={{
-                      left: `${note.x}px`,
-                      top: `${note.y}px`,
+                      left: `${Math.min(draftTextBox.startX, draftTextBox.currentX)}px`,
+                      top: `${Math.min(draftTextBox.startY, draftTextBox.currentY)}px`,
+                      width: `${Math.max(24, Math.abs(draftTextBox.currentX - draftTextBox.startX))}px`,
+                      height: `${Math.max(28, Math.abs(draftTextBox.currentY - draftTextBox.startY))}px`,
                     }}
-                    className="absolute z-20 w-52 rounded-xl border border-border bg-surface/95 shadow-md overflow-hidden"
-                  >
+                    className="absolute z-20 pointer-events-none rounded-md border border-dashed border-accent bg-accent-subtle/20"
+                  />
+                )}
+
+                {/* Direct Inline Transparent Text Boxes (Illustrator-style) */}
+                {textNotes.map((note) => {
+                  const isEditing = activeNoteId === note.id;
+                  return (
                     <div
-                      onPointerDown={(e) => {
-                        if ((e.target as HTMLElement).closest('button')) return;
-                        e.stopPropagation();
-                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                        draggingNoteRef.current = {
-                          noteId: note.id,
-                          pointerId: e.pointerId,
-                          startClientX: e.clientX,
-                          startClientY: e.clientY,
-                          initialX: note.x,
-                          initialY: note.y,
-                        };
+                      key={note.id}
+                      data-whiteboard-note="true"
+                      style={{
+                        left: `${note.x}px`,
+                        top: `${note.y}px`,
+                        width: `${note.width}px`,
                       }}
-                      onPointerMove={(e) => {
-                        const drag = draggingNoteRef.current;
-                        if (!drag || drag.noteId !== note.id || drag.pointerId !== e.pointerId) {
-                          return;
-                        }
-                        e.stopPropagation();
-                        const dx = e.clientX - drag.startClientX;
-                        const dy = e.clientY - drag.startClientY;
-                        const maxW = Math.max(240, (boardContentRef.current?.clientWidth || 520) - 180);
-                        const nextX = Math.max(8, Math.min(maxW, Math.round(drag.initialX + dx)));
-                        const nextY = Math.max(8, Math.round(drag.initialY + dy));
-                        setTextNotes((prev) =>
-                          prev.map((n) => (n.id === note.id ? { ...n, x: nextX, y: nextY } : n))
-                        );
-                      }}
-                      onPointerUp={(e) => {
-                        const drag = draggingNoteRef.current;
-                        if (drag && drag.noteId === note.id && drag.pointerId === e.pointerId) {
-                          e.stopPropagation();
-                          draggingNoteRef.current = null;
+                      className="absolute z-20"
+                    >
+                      <textarea
+                        rows={1}
+                        autoFocus={isEditing}
+                        value={note.text}
+                        ref={(el) => {
+                          if (!el) return;
+                          el.style.height = 'auto';
+                          el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+                        }}
+                        onFocus={() => setActiveNoteId(note.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        onBlur={() => {
+                          setActiveNoteId((prev) => (prev === note.id ? null : prev));
+                          setTextNotes((prev) => {
+                            const target = prev.find((n) => n.id === note.id);
+                            if (!target) return prev;
+                            const trimmed = target.text.trim();
+                            if (!trimmed) {
+                              return prev.filter((n) => n.id !== note.id);
+                            }
+                            return prev.map((n) =>
+                              n.id === note.id ? { ...n, text: trimmed } : n
+                            );
+                          });
+                        }}
+                        onChange={(e) => {
+                          const el = e.currentTarget;
+                          el.style.height = 'auto';
+                          el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+                          const val = e.target.value;
+                          setTextNotes((prev) =>
+                            prev.map((n) => (n.id === note.id ? { ...n, text: val } : n))
+                          );
                           if (isMuted) {
                             onUserDrawWhileMuted();
                           }
-                        }
-                      }}
-                      onPointerCancel={() => {
-                        draggingNoteRef.current = null;
-                      }}
-                      className="flex items-center justify-between px-2.5 py-1 bg-surface-subtle border-b border-border cursor-grab active:cursor-grabbing touch-none select-none"
-                    >
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-secondary">
-                        <GripHorizontal className="w-3 h-3 text-muted" />
-                        <span>Nota</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setTextNotes((prev) => prev.filter((n) => n.id !== note.id));
                         }}
-                        className="p-0.5 rounded text-muted hover:text-danger transition-colors cursor-pointer"
-                        title="Remover nota"
-                        aria-label="Remover nota"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                        placeholder="Texto..."
+                        aria-label="Caixa de texto na lousa"
+                        className={`w-full px-1.5 py-1 rounded-md text-xs sm:text-sm font-medium text-primary placeholder:text-muted/70 focus:outline-none resize-none overflow-hidden leading-snug select-text transition-colors ${
+                          isEditing
+                            ? 'bg-surface/45 border border-dashed border-accent/70'
+                            : 'bg-transparent border border-transparent hover:border-border/60'
+                        }`}
+                      />
                     </div>
-                    <textarea
-                      rows={2}
-                      autoFocus={activeNoteId === note.id}
-                      value={note.text}
-                      onFocus={() => setActiveNoteId(note.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          e.currentTarget.blur();
-                        }
-                      }}
-                      onBlur={() => {
-                        setActiveNoteId((prev) => (prev === note.id ? null : prev));
-                        setTextNotes((prev) => {
-                          const target = prev.find((n) => n.id === note.id);
-                          if (!target) return prev;
-                          const trimmed = target.text.trim();
-                          if (!trimmed) {
-                            return prev.filter((n) => n.id !== note.id);
-                          }
-                          return prev.map((n) => (n.id === note.id ? { ...n, text: trimmed } : n));
-                        });
-                      }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setTextNotes((prev) =>
-                          prev.map((n) => (n.id === note.id ? { ...n, text: val } : n))
-                        );
-                        if (isMuted) {
-                          onUserDrawWhileMuted();
-                        }
-                      }}
-                      placeholder="Escreva sua anotação..."
-                      className="w-full px-2.5 py-1.5 text-xs bg-transparent text-primary placeholder:text-muted focus:outline-none resize-y leading-snug select-text"
-                    />
-                  </div>
-                ))}
+                  );
+                })}
 
                 {errorBanner && (
                   <div className="relative z-20 px-2.5 py-1.5 rounded-xl bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
@@ -1576,7 +1661,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
             {/* BOTTOM DOCK INSIDE BOARD: OTTO CHARACTER + LIVE STATE + VOICE/TEXT CONTROLS */}
             <div className="px-3.5 py-2 border-t border-border bg-surface-subtle flex items-center justify-between gap-3 shrink-0 z-30">
               <div className="flex items-center gap-3 min-w-0 flex-1">
-                <OttoAvatar
+                <ProtagonistAvatar
                   size={42}
                   isSpeaking={isSpeaking}
                   isListening={isRecording}

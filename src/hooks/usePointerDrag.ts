@@ -152,12 +152,14 @@ export function useTrackSnapDrag({
     }
 
     let cancelled = false;
-    if (typeof document !== 'undefined' && (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready) {
-      (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts!.ready!.then(() => {
-        if (!cancelled && !isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
-          syncGeometry(activeIndex);
-        }
-      }).catch(() => {});
+    if (typeof document !== 'undefined' && 'fonts' in document && document.fonts) {
+      void document.fonts.ready
+        .then(() => {
+          if (!cancelled && !isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
+            syncGeometry(activeIndex);
+          }
+        })
+        .catch(() => {});
     }
 
     return () => {

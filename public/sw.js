@@ -1,9 +1,10 @@
-// Minimal Service Worker for PWA Share Target (.zip import), permanent Google Fonts cache & static asset/shell caching
+// Service Worker for PWA Share Target (.zip import), permanent Google Fonts cache & offline precaching of built JS/CSS chunks
 const SHARED_ZIP_CACHE = 'silenon-shared-zip-v1';
 const FONTS_CACHE = 'silenon-fonts-v1';
-const STATIC_CACHE = 'silenon-static-v1';
+const STATIC_CACHE = 'silenon-static-/*__SW_CACHE_VERSION__*/v1';
 const PRESERVED_CACHES = new Set([SHARED_ZIP_CACHE, FONTS_CACHE, STATIC_CACHE]);
 const SHARED_ZIP_KEY = '/shared-zip-payload';
+const PRECACHE_ASSETS = /*__PRECACHE_MANIFEST__*/[];
 
 const STATIC_ASSET_PATHS = new Set([
   '/apple-touch-icon.png',
@@ -12,6 +13,16 @@ const STATIC_ASSET_PATHS = new Set([
   '/manifest.json',
 ]);
 
+function isExcludedPath(pathname) {
+  return (
+    pathname.startsWith('/api/') ||
+    pathname === '/api' ||
+    pathname.startsWith('/banks/') ||
+    pathname === '/banks' ||
+    pathname === '/share-zip-target'
+  );
+}
+
 function isCacheFirstSameOriginAsset(pathname) {
   if (pathname.startsWith('/assets/') || pathname.startsWith('/icon-')) {
     return true;
@@ -19,8 +30,35 @@ function isCacheFirstSameOriginAsset(pathname) {
   return STATIC_ASSET_PATHS.has(pathname);
 }
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const assetsToCache = Array.isArray(PRECACHE_ASSETS)
+        ? PRECACHE_ASSETS.filter(
+            (assetPath) => typeof assetPath === 'string' && assetPath.startsWith('/') && !isExcludedPath(assetPath)
+          )
+        : [];
+
+      if (assetsToCache.length > 0) {
+        const cache = await caches.open(STATIC_CACHE);
+        await Promise.all(
+          assetsToCache.map(async (assetPath) => {
+            try {
+              const req = new Request(assetPath, { cache: 'reload' });
+              const res = await fetch(req);
+              if (res && res.ok) {
+                await cache.put(assetPath, res);
+              }
+            } catch {
+              // Ignore individual fetch failure so SW install remains resilient
+            }
+          })
+        );
+      }
+
+      await self.skipWaiting();
+    })()
+  );
 });
 
 self.addEventListener('activate', (event) => {

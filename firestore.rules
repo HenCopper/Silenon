@@ -131,7 +131,25 @@ service cloud.firestore {
     }
 
     function isValidUserSyncData(data) {
-      return data.userId is string && data.userId.size() <= 128
+      return data.keys().hasOnly([
+          'userId',
+          'lastSyncedAt',
+          'stats',
+          'srsItemsJson',
+          'answersJson',
+          'bookmarksJson',
+          'dbId',
+          'safeId',
+          'chunkIndex',
+          'totalChunks',
+          'payload',
+          'databaseIds',
+          'chunkCounts',
+          'saltB64',
+          'ivB64',
+          'cipherB64'
+        ])
+        && data.userId is string && data.userId.size() <= 128
         && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 50;
     }
 

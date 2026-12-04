@@ -4,29 +4,21 @@ import {
   X,
   KeyRound,
   MessageSquareText,
-  ScanSearch,
   Send,
   Mic,
   MicOff,
   Loader2,
   TrendingUp,
-  CheckCircle2,
   AlertCircle,
   Volume2,
-  Square,
   Activity,
-  ShieldCheck,
   ChevronsUp,
   Paperclip,
   Trash2,
-  Pencil,
-  Info,
 } from 'lucide-react';
 import { Question, UserAnswerRecord, UserStatistics } from '../types/question';
 import { GeminiIcon } from './icons/BrandIcons';
-import { MarkdownRenderer } from './MarkdownRenderer';
 import { DraggableModeSwitcher, SwitcherTabItem } from './DraggableModeSwitcher';
-import { LiveSwitch } from './ui/LiveSwitch';
 import {
   getAccumulatedTokens,
   syncQuatTokensFromThreads,
@@ -41,10 +33,10 @@ import {
   getHighModelsQuotaState,
   setHighModelsEnabled,
   HighModelsQuotaState,
-  HIGH_MODELS_DAILY_TOTAL_QUOTA,
   HIGH_GEMINI_MODEL_4_HYDROGEN,
   HIGH_GEMINI_MODEL_38,
   HIGH_GEMINI_MODEL_36,
+  HIGH_MODELS_DAILY_TOTAL_QUOTA,
   DEFAULT_GEMINI_MODEL,
   recordOrchestratorRuntimeError,
   generateDynamicStriveSuggestions,
@@ -57,6 +49,7 @@ import {
   AIAttachmentPayload,
   mapToStudentFriendlyError,
   formatQuestionTRILine,
+  joinCleanSpeech,
 } from '../lib/aiOrchestrator';
 import {
   getUnanalyzedQuestionThreads,
@@ -67,11 +60,27 @@ import {
 import { GeminiLiveTranscriber } from '../lib/geminiLiveTranscribe';
 import { CURATED_LOADING_TIPS } from '../data/loadingTips';
 import { trackTelemetryEvent } from '../lib/telemetry';
+import { LocalStorageManager } from '../lib/storage';
+import { deleteHeavyKv, getHeavyKv, setHeavyKv } from '../lib/heavyKvStorage';
+import {
+  ENEM_SECOND_DAY_START_MS,
+  formatDurationMinSec,
+  getScopedChatStorageKey,
+  GLOBAL_CHAT_STORAGE_KEY,
+  GlobalChatMessage,
+  PendingAttachmentItem,
+  readLegacyChatFromLocalStorage,
+  striveChatMemoryCache,
+} from './assistant/striveChatHelpers';
+import { StriveChatMessageItem } from './assistant/StriveChatMessageItem';
+import { StriveQuotaPopover } from './assistant/StriveQuotaPopover';
+import { StriveDiagnosisTab, StriveImproveTab } from './assistant/StriveDiagnosisTabs';
 
 interface GlobalAssistantPopoverProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenBYOKModal: () => void;
+  profileId?: string;
   stats: UserStatistics;
   answers: Record<number, UserAnswerRecord[]> | UserAnswerRecord[];
   questions: Question[];
@@ -82,38 +91,11 @@ interface GlobalAssistantPopoverProps {
   onConsumePendingQuote?: () => void;
 }
 
-function formatDurationMinSec(seconds?: number): string {
-  const sec = Math.max(0, Math.round(Number(seconds) || 0));
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return s > 0 ? `${m}m ${s}s` : `${m}m`;
-}
-
-interface PendingAttachmentItem {
-  id: string;
-  name: string;
-  mimeType: string;
-  data: string;
-  previewUrl?: string;
-}
-
-interface GlobalChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: number;
-  modelUsed?: string;
-  generatedGraphs?: Record<string, StriveGeneratedGraph>;
-}
-
-const GLOBAL_CHAT_STORAGE_KEY = 'memoriz_global_chat_history_v1';
-const ENEM_SECOND_DAY_START_MS = new Date('2026-11-15T13:00:00-03:00').getTime();
-
 export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   isOpen,
   onClose,
   onOpenBYOKModal,
+  profileId,
   stats,
   answers,
   questions,
@@ -123,12 +105,21 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   pendingQuote,
   onConsumePendingQuote,
 }) => {
+  const activeProfileId = useMemo(() => {
+    const trimmed = typeof profileId === 'string' ? profileId.trim() : '';
+    return trimmed || LocalStorageManager.getUserAccount().id;
+  }, [profileId]);
+  const chatStorageKey = useMemo(
+    () => getScopedChatStorageKey(activeProfileId),
+    [activeProfileId]
+  );
+
   const [activeTab, setActiveTab] = useState<'chat' | 'diagnosis' | 'improve'>('chat');
   const [accumulatedTokens, setAccumulatedTokens] = useState<number>(0);
   const [unanalyzedThreads, setUnanalyzedThreads] = useState<QuestionChatThreadRecord[]>([]);
   const [allThreads, setAllThreads] = useState<QuestionChatThreadRecord[]>([]);
   const [diagnosis, setDiagnosis] = useState<LearningDiagnosisResult | null>(() =>
-    getSavedLearningDiagnosis()
+    getSavedLearningDiagnosis(activeProfileId)
   );
   const [isGeneratingDiagnosis, setIsGeneratingDiagnosis] = useState<boolean>(false);
   const [loadingTipIdx, setLoadingTipIdx] = useState<number>(0);
@@ -139,20 +130,20 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   );
   const [isLiquidPopoverOpen, setIsLiquidPopoverOpen] = useState<boolean>(false);
 
-  // Chat states
+  // Chat states (synchronous memory cache + transparent IndexedDB hydration/migration)
   const [chatMessages, setChatMessages] = useState<GlobalChatMessage[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem(GLOBAL_CHAT_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // Ignore
+    const cached = striveChatMemoryCache.get(chatStorageKey);
+    if (cached) return cached;
+    const legacy = readLegacyChatFromLocalStorage(chatStorageKey);
+    if (legacy) {
+      striveChatMemoryCache.set(chatStorageKey, legacy);
+      return legacy;
     }
     return [];
   });
+  const hydratedChatKeyRef = useRef<string | null>(null);
+  const latestChatMessagesRef = useRef<GlobalChatMessage[]>(chatMessages);
+  latestChatMessagesRef.current = chatMessages;
   const [inputText, setInputText] = useState<string>('');
   const [quotedSelection, setQuotedSelection] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
@@ -168,7 +159,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [striveSuggestions, setStriveSuggestions] = useState<string[]>(() =>
-    getCachedStriveSuggestions(answers)
+    getCachedStriveSuggestions(answers, activeProfileId)
   );
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -273,7 +264,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
 
     curtainDismissedByDragRef.current = false;
-    setDiagnosis(getSavedLearningDiagnosis());
+    setDiagnosis(getSavedLearningDiagnosis(activeProfileId));
     setHighQuota(getHighModelsQuotaState());
 
     getUnanalyzedQuestionThreads().then((unanalyzed) => {
@@ -281,15 +272,79 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       setAccumulatedTokens(syncQuatTokensFromThreads(unanalyzed));
     });
     getAllQuestionThreads().then(setAllThreads);
-  }, [isOpen]);
+  }, [isOpen, activeProfileId]);
+
+  // Hydrate Strive chat history from IndexedDB per profile (migrating any legacy localStorage payload transparently)
+  useEffect(() => {
+    let cancelled = false;
+    hydratedChatKeyRef.current = null;
+
+    const cached = striveChatMemoryCache.get(chatStorageKey);
+    if (cached) {
+      setChatMessages(cached);
+    } else {
+      const legacyImmediate = readLegacyChatFromLocalStorage(chatStorageKey);
+      setChatMessages(legacyImmediate || []);
+    }
+
+    setDiagnosis(getSavedLearningDiagnosis(activeProfileId));
+
+    void (async () => {
+      const idbMessages = await getHeavyKv<GlobalChatMessage[]>(chatStorageKey);
+      if (cancelled) return;
+
+      if (Array.isArray(idbMessages)) {
+        striveChatMemoryCache.set(chatStorageKey, idbMessages);
+        hydratedChatKeyRef.current = chatStorageKey;
+        setChatMessages(idbMessages);
+        try {
+          if (localStorage.getItem(chatStorageKey) !== null) {
+            localStorage.removeItem(chatStorageKey);
+          }
+          if (localStorage.getItem(GLOBAL_CHAT_STORAGE_KEY) !== null) {
+            localStorage.removeItem(GLOBAL_CHAT_STORAGE_KEY);
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      const legacyMessages = readLegacyChatFromLocalStorage(chatStorageKey);
+      if (legacyMessages && legacyMessages.length > 0) {
+        const trimmed = legacyMessages.slice(-120);
+        striveChatMemoryCache.set(chatStorageKey, trimmed);
+        hydratedChatKeyRef.current = chatStorageKey;
+        setChatMessages(trimmed);
+        const migrated = await setHeavyKv<GlobalChatMessage[]>(chatStorageKey, trimmed);
+        if (migrated) {
+          try {
+            localStorage.removeItem(chatStorageKey);
+            localStorage.removeItem(GLOBAL_CHAT_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      striveChatMemoryCache.set(chatStorageKey, []);
+      hydratedChatKeyRef.current = chatStorageKey;
+      setChatMessages([]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [chatStorageKey, activeProfileId]);
 
   // Carrega sugestões do cache local imediatamente e atualiza em segundo plano via Groq quando houver novas respostas
   useEffect(() => {
-    setStriveSuggestions(getCachedStriveSuggestions(answers));
+    setStriveSuggestions(getCachedStriveSuggestions(answers, activeProfileId));
     if (!isOpen || chatMessages.length > 0) return;
 
     let cancelled = false;
-    generateDynamicStriveSuggestions(answers, questions, stats)
+    generateDynamicStriveSuggestions(answers, questions, stats, activeProfileId)
       .then((fresh) => {
         if (!cancelled && Array.isArray(fresh) && fresh.length === 3) {
           setStriveSuggestions(fresh);
@@ -302,7 +357,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, chatMessages.length, answers, questions, stats.total_answered]);
+  }, [isOpen, chatMessages.length, answers, questions, stats.total_answered, activeProfileId]);
 
   // Close liquid popover on click outside
   useEffect(() => {
@@ -365,7 +420,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
-  }, [isOpen, isLiquidPopoverOpen, editingMessageId, onClose]);
+  }, [isOpen, isLiquidPopoverOpen, openInfoMessageId, isConfirmingClearChat, editingMessageId, onClose]);
 
   const inFlightGraphKeysRef = useRef<Set<string>>(new Set());
 
@@ -418,15 +473,36 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
   }, [chatMessages, isSendingChat]);
 
-  // Persist global chat history (up to 120 messages so "Carregar anteriores" can page beyond the initial 30)
+  // Persist global chat history in IndexedDB with debounce ONLY when not actively streaming SSE chunks
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(GLOBAL_CHAT_STORAGE_KEY, JSON.stringify(chatMessages.slice(-120)));
-    } catch {
-      // Ignore
-    }
-  }, [chatMessages]);
+    if (isSendingChat) return;
+    if (hydratedChatKeyRef.current !== chatStorageKey) return;
+
+    const trimmed = chatMessages.slice(-120);
+    striveChatMemoryCache.set(chatStorageKey, trimmed);
+
+    const timerId = window.setTimeout(() => {
+      void setHeavyKv<GlobalChatMessage[]>(chatStorageKey, trimmed).then((saved) => {
+        if (saved) {
+          try {
+            if (localStorage.getItem(chatStorageKey) !== null) {
+              localStorage.removeItem(chatStorageKey);
+            }
+            if (localStorage.getItem(GLOBAL_CHAT_STORAGE_KEY) !== null) {
+              localStorage.removeItem(GLOBAL_CHAT_STORAGE_KEY);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      });
+    }, 400);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [chatMessages, isSendingChat, chatStorageKey]);
 
   const displayedChatMessages = useMemo(
     () => chatMessages.slice(-visibleChatCount),
@@ -467,26 +543,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [chatMessages.length, isSendingChat, isOpen, activeTab]);
 
-  const formatChatBubbleTimestamp = (timestampMs: number): string => {
-    const safeTs =
-      typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0
-        ? timestampMs
-        : Date.now();
-    const d = new Date(safeTs);
-    const now = new Date();
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    const isSameDay =
-      d.getDate() === now.getDate() &&
-      d.getMonth() === now.getMonth() &&
-      d.getFullYear() === now.getFullYear();
-    if (isSameDay) {
-      return `${formatRelativeTime(safeTs)} • ${hh}:${min}`;
-    }
-    const dd = String(d.getDate()).padStart(2, '0');
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    return `${dd}/${mm} • ${hh}:${min}`;
-  };
 
   const questionMap = useMemo(() => {
     const map = new Map<number, Question>();
@@ -902,6 +958,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       }));
 
       const result = await generateLearningImprovementDiagnosis({
+        profileId: activeProfileId,
         unanalyzedSummaries,
         recentAnswersSummary: `${statsSummary}\n${recentActivitySummary}`,
         onStatusChange: (status) => {
@@ -1075,9 +1132,12 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
       lastSentStatsSummary: '',
       lastSentDiagnosisTs: 0,
     };
+    striveChatMemoryCache.set(chatStorageKey, []);
     setChatMessages([]);
+    void deleteHeavyKv(chatStorageKey);
     if (typeof window !== 'undefined') {
       try {
+        localStorage.removeItem(chatStorageKey);
         localStorage.removeItem(GLOBAL_CHAT_STORAGE_KEY);
       } catch {
         // Ignore
@@ -1126,14 +1186,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     };
 
     const updatedHistory = [...chatMessages.slice(0, targetIdx), editedUserMsg];
+    const trimmedUpdated = updatedHistory.slice(-120);
+    striveChatMemoryCache.set(chatStorageKey, trimmedUpdated);
     setChatMessages(updatedHistory);
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(GLOBAL_CHAT_STORAGE_KEY, JSON.stringify(updatedHistory.slice(-120)));
-      } catch {
-        // Ignore
-      }
-    }
+    void setHeavyKv<GlobalChatMessage[]>(chatStorageKey, trimmedUpdated);
     setEditingMessageId(null);
     setEditingMessageText('');
     setIsSendingChat(true);
@@ -1433,34 +1489,6 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
     }
   };
 
-  const joinCleanSpeech = (baseText: string, newSegment: string): string => {
-    const cleanBase = baseText.replace(/\s+/g, ' ').trim();
-    const cleanNew = newSegment.replace(/\s+/g, ' ').trim();
-
-    if (!cleanNew) return cleanBase;
-    if (!cleanBase) return cleanNew;
-
-    const normBase = cleanBase.toLowerCase();
-    const normNew = cleanNew.toLowerCase();
-
-    if (normBase === normNew) return cleanBase;
-    if (normNew.startsWith(normBase)) return cleanNew;
-    if (normBase.endsWith(normNew)) return cleanBase;
-
-    const baseWords = cleanBase.split(' ');
-    const newWords = cleanNew.split(' ');
-    const maxOverlap = Math.min(baseWords.length, newWords.length);
-    for (let k = maxOverlap; k >= 1; k--) {
-      const baseSuffix = baseWords.slice(baseWords.length - k).join(' ').toLowerCase();
-      const newPrefix = newWords.slice(0, k).join(' ').toLowerCase();
-      if (baseSuffix === newPrefix && (k > 1 || baseSuffix.length >= 4)) {
-        const remainingNew = newWords.slice(k).join(' ');
-        return remainingNew ? `${cleanBase} ${remainingNew}` : cleanBase;
-      }
-    }
-
-    return `${cleanBase} ${cleanNew}`;
-  };
 
   // Voice Dictation 100% via Gemini Live API (models/gemini-3.8-live)
   const handleToggleVoiceInput = async () => {
@@ -1867,191 +1895,25 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         </div>
                       </div>
                     ) : (
-                      displayedChatMessages.map((msg) => {
-                        const isEditingThisMessage =
-                          msg.role === 'user' && editingMessageId === msg.id;
-
-                        return (
-                          <div
-                            key={msg.id}
-                            data-chat-msg-item="true"
-                            className={`group flex flex-col w-full ${
-                              msg.role === 'user' ? 'items-end' : 'items-start'
-                            }`}
-                          >
-                            <div
-                              className={`rounded-2xl text-xs sm:text-sm leading-relaxed shadow-xs ${
-                                msg.role === 'user'
-                                  ? `${
-                                      isEditingThisMessage
-                                        ? 'w-full p-4 sm:p-5 space-y-2'
-                                        : 'w-fit px-4 py-2.5 sm:px-4 sm:py-3'
-                                    } max-w-[calc(100%-6rem)] sm:max-w-[calc(100%-7rem)] bg-accent text-accent-contrast`
-                                  : 'w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] p-4 sm:p-5 space-y-2 bg-surface text-primary border border-border'
-                              }`}
-                            >
-                              {msg.role === 'user' ? (
-                                isEditingThisMessage ? (
-                                  <div className="space-y-2.5">
-                                    <textarea
-                                      value={editingMessageText}
-                                      onChange={(e) => setEditingMessageText(e.target.value)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Escape') {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          handleCancelEditMessage();
-                                        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          handleSaveEditedMessage(msg.id);
-                                        }
-                                      }}
-                                      rows={3}
-                                      autoFocus
-                                      aria-label="Editar mensagem"
-                                      className="w-full p-2.5 rounded-xl bg-surface text-primary border border-border text-xs sm:text-sm leading-relaxed focus:outline-none focus:border-accent resize-y"
-                                    />
-                                    <div className="flex items-center justify-end gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={handleCancelEditMessage}
-                                        className="px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer"
-                                      >
-                                        Cancelar
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSaveEditedMessage(msg.id)}
-                                        disabled={isSendingChat || !editingMessageText.trim()}
-                                        className="px-3 py-1 rounded-lg bg-surface-elevated hover:bg-surface-hover text-primary border border-border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40"
-                                      >
-                                        Salvar e reenviar
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="whitespace-pre-wrap select-text">
-                                    {msg.content}
-                                  </div>
-                                )
-                              ) : (
-                                <>
-                                  <MarkdownRenderer
-                                    content={msg.content}
-                                    graphsByKey={msg.generatedGraphs}
-                                  />
-                                  <div className="flex items-center justify-end gap-1.5 pt-1.5 text-[10px] text-muted">
-                                    <div
-                                      data-msg-info-area="true"
-                                      className="relative flex items-center gap-1.5 mr-auto"
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setOpenInfoMessageId((prev) =>
-                                            prev === msg.id ? null : msg.id
-                                          )
-                                        }
-                                        aria-label="Detalhes da mensagem"
-                                        aria-expanded={openInfoMessageId === msg.id}
-                                        className={`inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary group-hover:opacity-100 group-focus-within:opacity-100 opacity-70 sm:opacity-0 focus:opacity-100 transition-opacity cursor-pointer ${
-                                          openInfoMessageId === msg.id ? '!opacity-100' : ''
-                                        }`}
-                                      >
-                                        <Info className="w-3 h-3" />
-                                      </button>
-                                      {openInfoMessageId === msg.id && (
-                                        <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-border bg-surface-subtle text-secondary text-[10px] leading-tight whitespace-nowrap shadow-2xs">
-                                          <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
-                                          {msg.modelUsed && (
-                                            <>
-                                              <span>•</span>
-                                              <span className="font-mono text-[9px]">
-                                                {msg.modelUsed}
-                                              </span>
-                                            </>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSpeakMessage(msg)}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary border border-border cursor-pointer shrink-0"
-                                      >
-                                        {speakingMessageId === msg.id ? (
-                                          <>
-                                            <Square className="w-2.5 h-2.5 fill-current text-danger" />
-                                            <span>Parar</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Volume2 className="w-2.5 h-2.5 text-accent" />
-                                            <span>Ouvir</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </>
-                              )}
-                            </div>
-
-                            {msg.role === 'user' && !isEditingThisMessage && (
-                              <div
-                                className={`flex items-center justify-end gap-1.5 mt-1 pr-0.5 text-[10px] text-muted transition-opacity ${
-                                  openInfoMessageId === msg.id
-                                    ? 'opacity-100'
-                                    : 'opacity-70 sm:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                                }`}
-                              >
-                                <div
-                                  data-msg-info-area="true"
-                                  className="relative flex items-center gap-1.5"
-                                >
-                                  {openInfoMessageId === msg.id && (
-                                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-border bg-surface-subtle text-secondary text-[10px] leading-tight whitespace-nowrap shadow-2xs">
-                                      <span>{formatChatBubbleTimestamp(msg.timestamp)}</span>
-                                      {msg.modelUsed && (
-                                        <>
-                                          <span>•</span>
-                                          <span className="font-mono text-[9px]">
-                                            {msg.modelUsed}
-                                          </span>
-                                        </>
-                                      )}
-                                    </div>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setOpenInfoMessageId((prev) =>
-                                        prev === msg.id ? null : msg.id
-                                      )
-                                    }
-                                    aria-label="Detalhes da mensagem"
-                                    aria-expanded={openInfoMessageId === msg.id}
-                                    className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer"
-                                  >
-                                    <Info className="w-3 h-3" />
-                                  </button>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartEditMessage(msg)}
-                                  disabled={isSendingChat}
-                                  aria-label="Editar mensagem"
-                                  className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
+                      displayedChatMessages.map((msg) => (
+                        <StriveChatMessageItem
+                          key={msg.id}
+                          msg={msg}
+                          isEditing={editingMessageId === msg.id}
+                          editingMessageText={editingMessageText}
+                          isSendingChat={isSendingChat}
+                          isInfoOpen={openInfoMessageId === msg.id}
+                          isSpeaking={speakingMessageId === msg.id}
+                          onChangeEditingText={setEditingMessageText}
+                          onCancelEdit={handleCancelEditMessage}
+                          onSaveEdit={handleSaveEditedMessage}
+                          onStartEdit={handleStartEditMessage}
+                          onToggleInfo={(id) =>
+                            setOpenInfoMessageId((prev) => (prev === id ? null : id))
+                          }
+                          onSpeak={handleSpeakMessage}
+                        />
+                      ))
                     )}
 
                     {/* Live Loading Bubble with Mandatory Active Model Name (shown before first visible chunk creates the assistant bubble) */}
@@ -2075,113 +1937,16 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
                 {/* Barra de Envio Fixa no Rodapé Alinhada sob max-w-4xl mx-auto w-full px-4 */}
                 <div className="relative w-full shrink-0">
-                  <AnimatePresence>
-                    {isLiquidPopoverOpen && (
-                      <div
-                        className="absolute bottom-full inset-x-0 mb-2.5 z-30 pointer-events-none overflow-y-auto"
-                        style={{ scrollbarGutter: 'stable' }}
-                      >
-                        <div className="max-w-4xl mx-auto w-full px-4">
-                          <motion.div
-                            ref={liquidPopoverMenuRef}
-                            initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                            transition={{ duration: 0.16 }}
-                            className="ml-12 w-76 sm:w-84 p-4 rounded-2xl bg-surface border border-border shadow-md pointer-events-auto flex items-stretch gap-3.5"
-                          >
-                            {/* Left: Vertical Flask with Animated SVG Wave Liquid divided in 2 bands */}
-                            <div className="flex items-center gap-2 shrink-0">
-                              <div className="relative w-8 h-36 rounded-xl bg-surface-subtle border border-border overflow-hidden flex flex-col justify-end">
-                                {/* Animated Fluid Liquid Body */}
-                                <div
-                                  className={`relative w-full bg-accent transition-all duration-500 ease-out ${
-                                    isHighModelEffective ? 'opacity-90' : 'opacity-30'
-                                  }`}
-                                  style={{ height: `${liquidPercent}%` }}
-                                >
-                                  {/* Smooth Animated SVG Wave at Liquid Surface */}
-                                  {liquidPercent > 0 && liquidPercent < 100 && (
-                                    <motion.svg
-                                      viewBox="0 0 120 12"
-                                      preserveAspectRatio="none"
-                                      animate={{ x: ['0%', '-50%'] }}
-                                      transition={{
-                                        repeat: Infinity,
-                                        duration: 2.8,
-                                        ease: 'linear',
-                                      }}
-                                      className="absolute -top-2 left-0 w-[200%] h-2.5 pointer-events-none"
-                                      style={{ fill: 'var(--theme-accent)' }}
-                                    >
-                                      <path d="M0,6 Q15,0 30,6 T60,6 T90,6 T120,6 L120,12 L0,12 Z" />
-                                    </motion.svg>
-                                  )}
-                                </div>
-
-                                {/* Horizontal Divider Marks for 3.8 Flash (Top 20) and 3.6 Flash (Bottom 20) */}
-                                <div className="absolute inset-x-0 top-1/2 -translate-y-px border-t-2 border-dashed border-border z-10" />
-                                <div className="absolute left-0 top-1/4 w-2 border-t border-border/80 z-10" />
-                                <div className="absolute right-0 top-1/4 w-2 border-t border-border/80 z-10" />
-                                <div className="absolute left-0 top-3/4 w-2 border-t border-border/80 z-10" />
-                                <div className="absolute right-0 top-3/4 w-2 border-t border-border/80 z-10" />
-                              </div>
-
-                              {/* Band Labels (3.8 Flash & 3.6 Flash) */}
-                              <div className="h-36 flex flex-col justify-between py-1.5 text-[10px] font-mono text-secondary select-none">
-                                <div className="space-y-0.5">
-                                  <div className="font-bold text-primary">3.8 Flash</div>
-                                  <div className="text-muted">{highQuota.remaining38}/20</div>
-                                </div>
-                                <div className="w-full border-t border-border" />
-                                <div className="space-y-0.5">
-                                  <div className="font-bold text-primary">3.6 Flash</div>
-                                  <div className="text-muted">{highQuota.remaining36}/20</div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Right: Message, Balance (XX / 40) & Reused <LiveSwitch /> */}
-                            <div className="flex-1 flex flex-col justify-between min-w-0">
-                              <div className="space-y-1.5">
-                                <p className="text-xs font-bold text-primary leading-snug">
-                                  {isQuotaExhausted
-                                    ? 'Limite diário dos modelos avançados esgotado'
-                                    : 'Limite diário dos modelos avançados'}
-                                </p>
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="text-[11px] text-secondary">Saldo diário:</span>
-                                  <span className="text-xs font-mono font-bold text-accent px-1.5 py-0.5 rounded-lg bg-accent-subtle border border-accent-subtle-border">
-                                    {highQuota.remainingTotal} / {HIGH_MODELS_DAILY_TOTAL_QUOTA}
-                                  </span>
-                                </div>
-                                <p className="text-[10px] font-mono text-muted truncate">
-                                  Ativo: {expectedActiveModelName}
-                                </p>
-                              </div>
-
-                              <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-primary truncate">
-                                    Modo Boost
-                                  </div>
-                                  <div className="text-[10px] text-muted truncate">
-                                    {isQuotaExhausted ? 'Bloqueado hoje (0/40)' : 'Modelos avançados'}
-                                  </div>
-                                </div>
-                                <LiveSwitch
-                                  checked={isHighModelEffective}
-                                  onChange={handleToggleHighModels}
-                                  disabled={isQuotaExhausted}
-                                  ariaLabel="Alternar Modo Boost"
-                                />
-                              </div>
-                            </div>
-                          </motion.div>
-                        </div>
-                      </div>
-                    )}
-                  </AnimatePresence>
+                  <StriveQuotaPopover
+                    isOpen={isLiquidPopoverOpen}
+                    menuRef={liquidPopoverMenuRef}
+                    highQuota={highQuota}
+                    liquidPercent={liquidPercent}
+                    isHighModelEffective={isHighModelEffective}
+                    isQuotaExhausted={isQuotaExhausted}
+                    expectedActiveModelName={expectedActiveModelName}
+                    onToggleHighModels={handleToggleHighModels}
+                  />
 
                   <footer
                     className="w-full bg-surface border-t border-border shrink-0 shadow-xs overflow-y-auto"
@@ -2383,208 +2148,24 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
             {/* TAB 2: DIAGNÓSTICO (LISTA DE PRIORIDADES & LISTA DE REFORÇO) */}
             {activeTab === 'diagnosis' && (
-              <div
-                className="flex-1 overflow-y-auto"
-                style={{ scrollbarGutter: 'stable' }}
-              >
-                <div className="max-w-4xl mx-auto w-full px-4 py-4 sm:py-6 space-y-4">
-                  {isGeneratingDiagnosis ? (
-                    <div className="py-12 text-center space-y-4">
-                      <Loader2 className="w-8 h-8 animate-spin text-accent mx-auto" />
-                      <p className="text-sm font-semibold text-primary">
-                        Cruzando suas interações com a matriz do 2º Dia do ENEM...
-                      </p>
-                      {liveStatusWithModel && (
-                        <p className="text-xs font-mono text-accent">{liveStatusWithModel}</p>
-                      )}
-                      {CURATED_LOADING_TIPS[loadingTipIdx] && (
-                        <div className="max-w-md mx-auto p-3.5 rounded-2xl bg-surface border border-border text-xs text-secondary leading-relaxed shadow-2xs">
-                          <span className="font-semibold text-accent block mb-1">
-                            Dica rápida ENEM
-                          </span>
-                          {CURATED_LOADING_TIPS[loadingTipIdx].text}
-                        </div>
-                      )}
-                    </div>
-                  ) : diagnosis ? (
-                    <div className="space-y-4">
-                      <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-2 shadow-xs">
-                        <div className="flex items-center justify-between text-[11px] text-muted">
-                          <span className="font-semibold text-accent uppercase tracking-wider">
-                            Síntese do Desempenho
-                          </span>
-                          <span>Atualizado {formatRelativeTime(diagnosis.generatedAt)}</span>
-                        </div>
-                        <p className="text-xs sm:text-sm text-primary leading-relaxed font-medium">
-                          {diagnosis.summary}
-                        </p>
-                      </div>
-
-                      {/* Lista 1: Lista de Prioridades (Dia 2 ENEM) */}
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-primary">
-                          <Activity className="w-4 h-4 text-accent" />
-                          <h3>Lista de Prioridades (Dia 2 ENEM)</h3>
-                        </div>
-
-                        <div className="space-y-2.5">
-                          {diagnosis.priorityList.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="p-4 rounded-xl bg-surface border border-border space-y-2 shadow-2xs"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs sm:text-sm font-bold text-primary">
-                                  {idx + 1}. {item.topic}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent border border-border text-[10px] font-semibold">
-                                  {item.subject}
-                                </span>
-                              </div>
-                              <p className="text-xs text-secondary leading-relaxed">
-                                {item.reason}
-                              </p>
-                              <div className="pt-1 text-[11px] font-medium text-accent flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>Ação recomendada: {item.action}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Lista 2: Lista de Reforço */}
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-primary">
-                          <ShieldCheck className="w-4 h-4 text-success" />
-                          <h3>Lista de Reforço</h3>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          {diagnosis.reinforcementList.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="p-3.5 rounded-xl bg-surface border border-border space-y-1.5 shadow-2xs"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-bold text-primary">
-                                  {item.topic}
-                                </span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-surface-subtle border border-border text-muted">
-                                  {item.subject}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-secondary leading-relaxed">
-                                {item.tip}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="py-12 text-center space-y-3">
-                      <div className="w-12 h-12 rounded-2xl bg-accent-subtle border border-border text-accent flex items-center justify-center mx-auto">
-                        <TrendingUp className="w-6 h-6" />
-                      </div>
-                      <div className="space-y-2 max-w-md mx-auto">
-                        <h3 className="text-sm font-bold text-primary">
-                          Nenhum diagnóstico gerado ainda
-                        </h3>
-                        <p className="text-xs text-muted leading-relaxed">
-                          Acesse a aba <strong>“Melhore meu Aprendizado”</strong> para cruzar suas interações no Otto com os assuntos mais recorrentes de Matemática e Ciências da Natureza.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('improve')}
-                          className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-accent text-xs font-semibold cursor-pointer"
-                        >
-                          <TrendingUp className="w-3.5 h-3.5" />
-                          <span>Ir para Melhore meu Aprendizado</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
+              <StriveDiagnosisTab
+                isGeneratingDiagnosis={isGeneratingDiagnosis}
+                liveStatusWithModel={liveStatusWithModel}
+                loadingTipIdx={loadingTipIdx}
+                diagnosis={diagnosis}
+                onGoToImprove={() => setActiveTab('improve')}
+              />
             )}
 
             {/* TAB 3: MELHORE MEU APRENDIZADO (ABA DEDICADA COM PROGRESSO DE TOKENS DO OTTO) */}
             {activeTab === 'improve' && (
-              <div
-                className="flex-1 overflow-y-auto"
-                style={{ scrollbarGutter: 'stable' }}
-              >
-                <div className="max-w-4xl mx-auto w-full px-4 py-4 sm:py-6 space-y-4">
-                  <div className="p-5 sm:p-6 rounded-2xl bg-surface border border-border space-y-4 shadow-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-primary">
-                          <TrendingUp className="w-4 h-4 text-accent" />
-                          <span>Melhore meu Aprendizado</span>
-                          <span className="text-xs font-mono text-muted">
-                            ({tokenProgressPercent}% concluído)
-                          </span>
-                        </div>
-                        {canHighlightLearningImprovement ? (
-                          <p className="text-xs font-semibold text-accent">
-                            Você pode ajudar a melhorar o aplicativo por aqui. As respostas ficam melhores e você analisa o seu desempenho
-                          </p>
-                        ) : (
-                          <p className="text-xs text-secondary leading-relaxed">
-                            {unanalyzedThreads.length > 0
-                              ? `${unanalyzedThreads.length} ${
-                                  unanalyzedThreads.length === 1
-                                    ? 'questão com raciocínio pronto'
-                                    : 'questões com raciocínios prontos'
-                                } no Otto para cruzamento com o 2º Dia do ENEM.`
-                              : 'Pratique questões com o Otto para alimentar e desbloquear seu diagnóstico de prioridades.'}
-                          </p>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleImproveMyLearning}
-                        disabled={isGeneratingDiagnosis}
-                        className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer shrink-0 ${
-                          canHighlightLearningImprovement
-                            ? 'theme-btn-accent shadow-xs'
-                            : 'bg-accent-subtle text-accent border border-accent-subtle-border hover:opacity-90'
-                        } disabled:opacity-50`}
-                      >
-                        {isGeneratingDiagnosis ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>Analisando...</span>
-                          </>
-                        ) : (
-                          <>
-                            <ScanSearch className="w-4 h-4" />
-                            <span>Analisar Interações do Otto</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-
-                    {/* Progress Bar based on getAccumulatedTokens() (goal: 2000 tokens) */}
-                    <div className="space-y-1.5">
-                      <div className="w-full h-2.5 rounded-full bg-surface-subtle border border-border overflow-hidden">
-                        <div
-                          className="h-full bg-accent transition-all duration-300"
-                          style={{ width: `${tokenProgressPercent}%` }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-muted">
-                        <span>Progresso de raciocínios coletados pelo Otto</span>
-                        <span className="font-mono font-semibold text-primary">
-                          {tokenProgressPercent}%
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <StriveImproveTab
+                tokenProgressPercent={tokenProgressPercent}
+                canHighlightLearningImprovement={canHighlightLearningImprovement}
+                unanalyzedCount={unanalyzedThreads.length}
+                isGeneratingDiagnosis={isGeneratingDiagnosis}
+                onRunImproveAnalysis={handleImproveMyLearning}
+              />
             )}
           </motion.div>
         )}

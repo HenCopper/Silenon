@@ -36,9 +36,14 @@ export function parseIdbMediaUrl(url: string): { databaseId: string; path: strin
   return { databaseId, path };
 }
 
+let mediaDbPromise: Promise<IDBDatabase> | null = null;
+
 function openMediaDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (mediaDbPromise) return mediaDbPromise;
+
+  mediaDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      mediaDbPromise = null;
       reject(new Error('IndexedDB não suportado neste ambiente.'));
       return;
     }
@@ -50,9 +55,32 @@ function openMediaDB(): Promise<IDBDatabase> {
         store.createIndex('by_databaseId', 'databaseId', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Falha ao abrir IndexedDB de mídia.'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        mediaDbPromise = null;
+      };
+      db.onversionchange = () => {
+        mediaDbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      mediaDbPromise = null;
+      reject(request.error || new Error('Falha ao abrir IndexedDB de mídia.'));
+    };
+    request.onblocked = () => {
+      mediaDbPromise = null;
+      reject(new Error('Abertura do IndexedDB de mídia bloqueada.'));
+    };
   });
+
+  return mediaDbPromise;
 }
 
 export async function saveMediaBlobsBatch(
@@ -81,18 +109,9 @@ export async function saveMediaBlobsBatch(
         store.put(record);
       }
 
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error || new Error('Falha ao salvar lote de mídias no IndexedDB.'));
-      };
-      tx.onabort = () => {
-        db.close();
-        reject(tx.error || new Error('Transação de salvamento de mídia abortada.'));
-      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Falha ao salvar lote de mídias no IndexedDB.'));
+      tx.onabort = () => reject(tx.error || new Error('Transação de salvamento de mídia abortada.'));
     });
   } catch (err) {
     console.warn('[mediaBlobStorage] Erro ao salvar blobs de mídia:', err);
@@ -113,17 +132,14 @@ export async function getMediaBlob(databaseId: string, path: string): Promise<Bl
 
       req.onsuccess = () => {
         const result = req.result as StoredMediaBlobRecord | undefined;
-        db.close();
         if (result && result.blob instanceof Blob) {
           resolve(result.blob);
         } else {
           resolve(null);
         }
       };
-      req.onerror = () => {
-        db.close();
-        resolve(null);
-      };
+      req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     });
   } catch (err) {
     console.warn('[mediaBlobStorage] Erro ao ler blob de mídia:', err);
@@ -164,18 +180,9 @@ export async function deleteDatabaseMedia(databaseId: string): Promise<void> {
         };
       }
 
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
   } catch (err) {
     console.warn('[mediaBlobStorage] Erro ao excluir mídias do banco:', err);

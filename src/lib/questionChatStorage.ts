@@ -35,9 +35,14 @@ export interface QuestionChatThreadRecord {
   analyzed: boolean;
 }
 
+let questionChatsDbPromise: Promise<IDBDatabase> | null = null;
+
 function openQuestionChatsDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (questionChatsDbPromise) return questionChatsDbPromise;
+
+  questionChatsDbPromise = new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      questionChatsDbPromise = null;
       reject(new Error('IndexedDB não suportado neste ambiente.'));
       return;
     }
@@ -56,13 +61,33 @@ function openQuestionChatsDB(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
-      resolve(request.result);
+      const db = request.result;
+      db.onclose = () => {
+        questionChatsDbPromise = null;
+      };
+      db.onversionchange = () => {
+        questionChatsDbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      };
+      resolve(db);
     };
 
     request.onerror = () => {
+      questionChatsDbPromise = null;
       reject(request.error || new Error('Erro ao abrir IndexedDB de conversas da questão.'));
     };
+
+    request.onblocked = () => {
+      questionChatsDbPromise = null;
+      reject(new Error('Abertura do IndexedDB de conversas bloqueada.'));
+    };
   });
+
+  return questionChatsDbPromise;
 }
 
 export async function getQuestionThread(questionId: number): Promise<QuestionChatThreadRecord | null> {
@@ -126,33 +151,50 @@ export async function saveQuestionInteraction(params: {
     analyzed: false,
   };
 
-  const existing = await getQuestionThread(params.questionId);
-  const mergedBlockingTags = Array.from(
-    new Set([...(existing?.blockingTags || []), ...params.blockingTags])
-  );
-  const mergedTags = Array.from(
-    new Set([...(existing?.tags || []), ...params.questionTags])
-  );
-
-  const updatedThread: QuestionChatThreadRecord = {
+  let updatedThread: QuestionChatThreadRecord = {
     question_id: params.questionId,
     subject: params.subject,
-    tags: mergedTags,
-    blockingTags: mergedBlockingTags,
-    interactions: [...(existing?.interactions || []), newInteraction],
-    createdAt: existing?.createdAt || now,
+    tags: Array.from(new Set(params.questionTags)),
+    blockingTags: Array.from(new Set(params.blockingTags)),
+    interactions: [newInteraction],
+    createdAt: now,
     updatedAt: now,
     analyzed: false,
   };
 
   try {
     const db = await openQuestionChatsDB();
-    await new Promise<void>((resolve, reject) => {
+    updatedThread = await new Promise<QuestionChatThreadRecord>((resolve, reject) => {
       const tx = db.transaction(QUESTION_THREADS_STORE, 'readwrite');
       const store = tx.objectStore(QUESTION_THREADS_STORE);
-      const req = store.put(updatedThread);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      const getReq = store.get(params.questionId);
+      let resultThread = updatedThread;
+
+      getReq.onsuccess = () => {
+        const existing = (getReq.result as QuestionChatThreadRecord | undefined) || null;
+        const mergedBlockingTags = Array.from(
+          new Set([...(existing?.blockingTags || []), ...params.blockingTags])
+        );
+        const mergedTags = Array.from(
+          new Set([...(existing?.tags || []), ...params.questionTags])
+        );
+        resultThread = {
+          question_id: params.questionId,
+          subject: params.subject,
+          tags: mergedTags,
+          blockingTags: mergedBlockingTags,
+          interactions: [...(existing?.interactions || []), newInteraction],
+          createdAt: existing?.createdAt || now,
+          updatedAt: now,
+          analyzed: false,
+        };
+        store.put(resultThread);
+      };
+
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve(resultThread);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transação abortada.'));
     });
   } catch (err) {
     console.warn('[QuestionChatStorage] Failed to save interaction:', err);
@@ -171,37 +213,45 @@ export async function updateQuestionInteractionEnrichment(
   }
 ): Promise<QuestionChatThreadRecord | null> {
   try {
-    const existing = await getQuestionThread(questionId);
-    if (!existing) return null;
-
-    const now = Date.now();
-    const updatedInteractions = existing.interactions.map((item) => {
-      if (item.id !== interactionId) return item;
-      return {
-        ...item,
-        ...(patch.glossary ? { glossary: patch.glossary } : {}),
-        ...(patch.hiddenDoubts ? { hiddenDoubts: patch.hiddenDoubts } : {}),
-        ...(patch.whiteboardMarkdown ? { whiteboardMarkdown: patch.whiteboardMarkdown } : {}),
-        updatedAt: now,
-      };
-    });
-
-    const updatedThread: QuestionChatThreadRecord = {
-      ...existing,
-      interactions: updatedInteractions,
-      updatedAt: now,
-    };
-
     const db = await openQuestionChatsDB();
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<QuestionChatThreadRecord | null>((resolve, reject) => {
       const tx = db.transaction(QUESTION_THREADS_STORE, 'readwrite');
       const store = tx.objectStore(QUESTION_THREADS_STORE);
-      const req = store.put(updatedThread);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
+      const getReq = store.get(questionId);
+      let resultThread: QuestionChatThreadRecord | null = null;
 
-    return updatedThread;
+      getReq.onsuccess = () => {
+        const existing = (getReq.result as QuestionChatThreadRecord | undefined) || null;
+        if (!existing) {
+          resultThread = null;
+          return;
+        }
+
+        const now = Date.now();
+        const updatedInteractions = existing.interactions.map((item) => {
+          if (item.id !== interactionId) return item;
+          return {
+            ...item,
+            ...(patch.glossary ? { glossary: patch.glossary } : {}),
+            ...(patch.hiddenDoubts ? { hiddenDoubts: patch.hiddenDoubts } : {}),
+            ...(patch.whiteboardMarkdown ? { whiteboardMarkdown: patch.whiteboardMarkdown } : {}),
+            updatedAt: now,
+          };
+        });
+
+        resultThread = {
+          ...existing,
+          interactions: updatedInteractions,
+          updatedAt: now,
+        };
+        store.put(resultThread);
+      };
+
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve(resultThread);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transação abortada.'));
+    });
   } catch {
     return null;
   }
@@ -217,37 +267,45 @@ export async function truncateInteractionSpokenResponse(
   partialSpokenText: string
 ): Promise<QuestionChatThreadRecord | null> {
   try {
-    const existing = await getQuestionThread(questionId);
-    if (!existing) return null;
-
-    const now = Date.now();
-    const updatedInteractions = existing.interactions.map((item) => {
-      if (item.id !== interactionId) return item;
-      return {
-        ...item,
-        aiSpokenResponse: partialSpokenText,
-        wasInterrupted: true,
-        updatedAt: now,
-      };
-    });
-
-    const updatedThread: QuestionChatThreadRecord = {
-      ...existing,
-      interactions: updatedInteractions,
-      updatedAt: now,
-      analyzed: false,
-    };
-
     const db = await openQuestionChatsDB();
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<QuestionChatThreadRecord | null>((resolve, reject) => {
       const tx = db.transaction(QUESTION_THREADS_STORE, 'readwrite');
       const store = tx.objectStore(QUESTION_THREADS_STORE);
-      const req = store.put(updatedThread);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
+      const getReq = store.get(questionId);
+      let resultThread: QuestionChatThreadRecord | null = null;
 
-    return updatedThread;
+      getReq.onsuccess = () => {
+        const existing = (getReq.result as QuestionChatThreadRecord | undefined) || null;
+        if (!existing) {
+          resultThread = null;
+          return;
+        }
+
+        const now = Date.now();
+        const updatedInteractions = existing.interactions.map((item) => {
+          if (item.id !== interactionId) return item;
+          return {
+            ...item,
+            aiSpokenResponse: partialSpokenText,
+            wasInterrupted: true,
+            updatedAt: now,
+          };
+        });
+
+        resultThread = {
+          ...existing,
+          interactions: updatedInteractions,
+          updatedAt: now,
+          analyzed: false,
+        };
+        store.put(resultThread);
+      };
+
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve(resultThread);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transação abortada.'));
+    });
   } catch (err) {
     console.warn('[QuestionChatStorage] Failed to truncate spoken response:', err);
     return null;

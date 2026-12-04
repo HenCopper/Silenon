@@ -1,70 +1,14 @@
 import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
 import { recordUniversalLog } from './aiTelemetry';
 import { resolveGeminiLiveApiKeys } from './geminiLiveTranscribe';
+import {
+  base64ToUint8Array,
+  DEFAULT_LIVE_OUTPUT_SAMPLE_RATE,
+  parseSampleRateFromMimeType,
+  pcm16MonoBytesToWavBase64,
+} from './audioPcmUtils';
 
 export const GEMINI_LIVE_AUDIO_MODEL = 'gemini-3.8-live';
-
-function base64ToUint8Array(base64: string): Uint8Array {
-  const clean = base64.replace(/^data:[^;]+;base64,/i, '').trim();
-  const binary = window.atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return window.btoa(binary);
-}
-
-function pcm16MonoBytesToWavBase64(chunks: Uint8Array[], sampleRate: number = 24000): string {
-  const totalPcmBytes = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-  if (totalPcmBytes === 0) return '';
-
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-
-  const wavBuffer = new ArrayBuffer(44 + totalPcmBytes);
-  const view = new DataView(wavBuffer);
-
-  const writeAscii = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) {
-      view.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + totalPcmBytes, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  writeAscii(36, 'data');
-  view.setUint32(40, totalPcmBytes, true);
-
-  const outBytes = new Uint8Array(wavBuffer);
-  let cursor = 44;
-  for (const chunk of chunks) {
-    outBytes.set(chunk, cursor);
-    cursor += chunk.byteLength;
-  }
-
-  return uint8ArrayToBase64(outBytes);
-}
 
 export interface LiveAudioSynthesisResult {
   audioBase64: string;
@@ -85,7 +29,7 @@ async function runSpeechSynthesisAttempt(
   return await new Promise<LiveAudioSynthesisResult>((resolve, reject) => {
     let session: Session | null = null;
     const pcmChunks: Uint8Array[] = [];
-    let detectedSampleRate = 24000;
+    let detectedSampleRate = DEFAULT_LIVE_OUTPUT_SAMPLE_RATE;
     let finished = false;
 
     const closeSessionSafely = () => {
@@ -180,14 +124,10 @@ async function runSpeechSynthesisAttempt(
               for (const part of parts) {
                 const b64 = part?.inlineData?.data;
                 if (typeof b64 === 'string' && b64.trim().length > 0) {
-                  const mime = String(part?.inlineData?.mimeType || '');
-                  const rateMatch = mime.match(/rate=(\d+)/i);
-                  if (rateMatch) {
-                    const parsedRate = Number(rateMatch[1]);
-                    if (Number.isFinite(parsedRate) && parsedRate > 0) {
-                      detectedSampleRate = parsedRate;
-                    }
-                  }
+                  detectedSampleRate = parseSampleRateFromMimeType(
+                    part?.inlineData?.mimeType,
+                    detectedSampleRate
+                  );
                   pcmChunks.push(base64ToUint8Array(b64));
                 }
               }

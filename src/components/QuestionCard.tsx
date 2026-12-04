@@ -10,21 +10,15 @@ import {
   Bookmark, 
   Clock, 
   Check, 
-  X, 
   XCircle,
   ArrowLeft, 
   ArrowRight, 
   Scissors, 
   FileCheck2,
-  Tag,
-  Building,
-  Calendar,
-  Layers,
   ChevronRight,
   Eye,
   EyeOff
 } from 'lucide-react';
-import { getMasteryPercentage, getMasteryBadge } from '../lib/srsEngine';
 import { ResolutionSection } from './ResolutionSection';
 import { QuestionMediaRenderer } from './QuestionMediaRenderer';
 import { QuestionVoiceBar } from './QuestionVoiceBar';
@@ -42,26 +36,65 @@ const LazyBYOKModal = React.lazy(() =>
 export const DEFAULT_ELIMINATED_OPTIONS_EXPIRATION_MS = 4 * 60 * 60 * 1000; // 4 horas em milissegundos
 
 interface QuestionTimerBadgeProps {
+  questionId: number;
   isPaused: boolean;
   isSolved: boolean;
   initialSeconds: number;
-  onTick?: (seconds: number) => void;
+  onPersistSeconds?: (seconds: number) => void;
   timeRef: React.MutableRefObject<number>;
 }
 
 const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
+  questionId,
   isPaused,
   isSolved,
   initialSeconds,
-  onTick,
+  onPersistSeconds,
   timeRef,
 }) => {
   const [seconds, setSeconds] = useState<number>(initialSeconds);
+  const onPersistRef = useRef(onPersistSeconds);
+  const isSolvedRef = useRef(isSolved);
+  const lastPersistedRef = useRef<number>(initialSeconds);
+  const wasPausedRef = useRef<boolean>(isPaused);
 
+  useEffect(() => {
+    onPersistRef.current = onPersistSeconds;
+  }, [onPersistSeconds]);
+
+  useEffect(() => {
+    isSolvedRef.current = isSolved;
+  }, [isSolved]);
+
+  // Reset local timer state when switching questions or receiving a new initial value
   useEffect(() => {
     setSeconds(initialSeconds);
     timeRef.current = initialSeconds;
-  }, [initialSeconds, timeRef]);
+    lastPersistedRef.current = initialSeconds;
+  }, [questionId, initialSeconds, timeRef]);
+
+  // Persist elapsed seconds on question change or unmount using the closure bound to this questionId
+  useEffect(() => {
+    const persistForCurrentQuestion = onPersistSeconds;
+    return () => {
+      if (!isSolvedRef.current && timeRef.current > lastPersistedRef.current) {
+        lastPersistedRef.current = timeRef.current;
+        persistForCurrentQuestion?.(timeRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [questionId]);
+
+  // Persist elapsed seconds when pausing the timer
+  useEffect(() => {
+    if (isPaused && !wasPausedRef.current) {
+      if (!isSolvedRef.current && timeRef.current > lastPersistedRef.current) {
+        lastPersistedRef.current = timeRef.current;
+        onPersistRef.current?.(timeRef.current);
+      }
+    }
+    wasPausedRef.current = isPaused;
+  }, [isPaused, timeRef]);
 
   useEffect(() => {
     if (isSolved || isPaused) return;
@@ -75,9 +108,6 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
         setSeconds(prev => {
           const next = prev + 1;
           timeRef.current = next;
-          if (onTick) {
-            Promise.resolve().then(() => onTick(next));
-          }
           return next;
         });
       }, 1000);
@@ -93,6 +123,10 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
     const handleVisibilityChange = () => {
       if (document.hidden) {
         stopTimer();
+        if (!isSolvedRef.current && timeRef.current > lastPersistedRef.current) {
+          lastPersistedRef.current = timeRef.current;
+          onPersistRef.current?.(timeRef.current);
+        }
       } else {
         startTimer();
       }
@@ -108,7 +142,7 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
       stopTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isSolved, isPaused, onTick, timeRef]);
+  }, [isSolved, isPaused, timeRef]);
 
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
@@ -269,6 +303,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   const [selectedLetter, setSelectedLetter] = useState<string>('');
   const [showResolution, setShowResolution] = useState<boolean>(false);
   const [showExtraMetadata, setShowExtraMetadata] = useState<boolean>(false);
+  const [justSolvedCorrectKey, setJustSolvedCorrectKey] = useState<string | null>(null);
   const [isLocalBYOKOpen, setIsLocalBYOKOpen] = useState<boolean>(false);
   const [isDisableTipsModalOpen, setIsDisableTipsModalOpen] = useState<boolean>(false);
   const { showTips } = useTipsPreference();
@@ -396,9 +431,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     }
 
     let cancelled = false;
+    const controller = new AbortController();
     setIsGeneratingResolution(true);
 
-    autoGenerateAndPersistQuestionResolution(question)
+    autoGenerateAndPersistQuestionResolution(question, controller.signal)
       .then((result) => {
         if (cancelled) return;
         if (result) {
@@ -418,12 +454,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
     activeQuestionKey,
     question,
-    showResolution,
-    isLocalBYOKOpen,
   ]);
 
   const effectiveResolution = useMemo(() => {
@@ -457,7 +492,6 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     const isNewAnswerSubmission = Boolean(
       lastAnswer && (
         !prevAns ||
-        prevAns.timestamp_ms !== (lastAnswer as any).timestamp_ms ||
         prevAns.timestamp !== lastAnswer.timestamp ||
         prevAns.selected_letter !== lastAnswer.selected_letter ||
         prevAns.is_correct !== lastAnswer.is_correct
@@ -501,14 +535,18 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         activeTimeElapsedRef.current = initialElapsedSeconds ?? 0;
       }
       setDragOffset(null);
+      setJustSolvedCorrectKey(null);
     } else if (isNewAnswerSubmission && lastAnswer) {
       if (lastAnswer.is_correct || !allowRetryWrong) {
         setSelectedLetter(lastAnswer.selected_letter);
         setShowResolution(true);
       }
+      if (lastAnswer.is_correct) {
+        setJustSolvedCorrectKey(activeQuestionKey);
+      }
       activeTimeElapsedRef.current = lastAnswer.time_spent_seconds || 0;
     }
-  }, [question.sequence_id, lastAnswer, eliminatedOptionsExpirationMs, initialElapsedSeconds, allowRetryWrong, blindMode, blindSelectedLetter]);
+  }, [question.sequence_id, activeQuestionKey, lastAnswer, eliminatedOptionsExpirationMs, initialElapsedSeconds, allowRetryWrong, blindMode, blindSelectedLetter]);
 
   // Sync local selection when blindSelectedLetter updates for the active question
   useEffect(() => {
@@ -562,6 +600,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   const recordBlindChoice = (letter: string) => {
     if (!onBlindSelect) return;
     const finalTime = Math.max(1, activeTimeElapsedRef.current);
+    onUpdateElapsedSecondsRef.current?.(finalTime);
     const strikeMoment = lastStrikeActionTimestampRef.current || Date.now();
     onBlindSelect(letter, finalTime, currentDisplayedStrikes, strikeMoment);
   };
@@ -587,7 +626,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     }
     if (!selectedLetter) return;
     const finalTime = Math.max(1, activeTimeElapsedRef.current);
+    onUpdateElapsedSecondsRef.current?.(finalTime);
     const isAnswerCorrect = selectedLetter === question.resolution.deduced_answer;
+    if (isAnswerCorrect) {
+      setJustSolvedCorrectKey(activeQuestionKey);
+    }
     if (isAnswerCorrect || !allowRetryWrong) {
       setShowResolution(true);
     } else {
@@ -755,11 +798,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   return (
     <div className="theme-card border border-border rounded-xl p-6 sm:p-8 space-y-6 shadow-xs">
       
-      {/* Harmonized Top Metadata Header & Action Bar (Single Clean Compact Line) */}
+      {/* Harmonized Top Metadata Header & Action Bar */}
       <div className="space-y-2.5 pb-4 border-b border-border">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Left: Single Clean Compact Metadata Line */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs min-w-0 flex-1">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          {/* Left: Exclusively Question # badge + details toggle chevron */}
+          <div className="flex items-center gap-1.5 text-xs min-w-0">
             {showQuestionNumber && (
               <span className="font-semibold text-primary theme-text-primary bg-surface-subtle border border-border px-2.5 py-1 rounded-lg whitespace-nowrap">
                 {sequenceLabel || `Questão #${question.sequence_id}`}
@@ -771,38 +814,23 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               </span>
             )}
 
-            {question.metadata.subject && (
-              <>
-                <span className="text-muted">•</span>
-                <span className="font-medium text-secondary theme-text-secondary truncate">
-                  {question.metadata.subject}
-                </span>
-              </>
-            )}
-
-            {(question.database_name || question.metadata.exam_board || question.metadata.year) && (
-              <>
-                <span className="text-muted">•</span>
-                <span className="text-muted theme-text-muted truncate">
-                  {question.database_name ||
-                    [question.metadata.exam_board, question.metadata.year].filter(Boolean).join(' ')}
-                </span>
-              </>
-            )}
-
             <button
               type="button"
               onClick={() => setShowExtraMetadata((prev) => !prev)}
               aria-expanded={showExtraMetadata}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none"
-              title={showExtraMetadata ? 'Ocultar detalhes da questão' : 'Ver detalhes (Banco, Cód, Origem, Área, Tópico)'}
+              className="inline-flex items-center justify-center p-1 rounded-md text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none shrink-0"
+              title={
+                showExtraMetadata
+                  ? 'Ocultar detalhes da questão'
+                  : 'Ver detalhes (Matéria, Banco, Banca, Cód, Origem, Área, Tópico)'
+              }
             >
               <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-150 ${showExtraMetadata ? 'rotate-90' : ''}`} />
             </button>
           </div>
 
           {/* Right: Standardized Timer, Ocultar Gabarito & Bookmark */}
-          <div className="flex flex-wrap items-center justify-end gap-2 text-xs max-w-full ml-auto">
+          <div className="flex flex-wrap items-center justify-end gap-2 text-xs max-w-full ml-auto shrink-0">
             {onToggleBlindMode && (
               <button
                 type="button"
@@ -834,10 +862,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
             {/* Subcomponente isolado e memoizado: zero re-renderizações da questão a cada segundo */}
             <QuestionTimerBadge
+              questionId={question.sequence_id}
               isPaused={isPaused}
               isSolved={isLockedByAnswer || showResolution}
               initialSeconds={isLockedByAnswer ? (lastAnswer?.time_spent_seconds || 0) : (initialElapsedSeconds || 0)}
-              onTick={onUpdateElapsedSeconds}
+              onPersistSeconds={onUpdateElapsedSeconds}
               timeRef={activeTimeElapsedRef}
             />
 
@@ -861,56 +890,56 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           </div>
         </div>
 
-        {/* Collapsible Extra Details (Banco, Cód, Origem, Área, Tópico) */}
-        {showExtraMetadata && (
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] text-muted theme-text-muted animate-in fade-in duration-150">
-            {question.database_name && (
-              <span>
-                Banco: <span className="font-medium text-secondary theme-text-secondary">{question.database_name}</span>
-              </span>
-            )}
-            {question.metadata.exam_board && (
-              <>
-                <span>•</span>
-                <span>
-                  Banca: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.exam_board} ({question.metadata.year})</span>
-                </span>
-              </>
-            )}
-            {question.metadata.reference_code && (
-              <>
-                <span>•</span>
-                <span>
-                  Cód: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.reference_code}</span>
-                </span>
-              </>
-            )}
-            {question.metadata.institution && (
-              <>
-                <span>•</span>
-                <span>
-                  Origem: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.institution}</span>
-                </span>
-              </>
-            )}
-            {question.metadata.role && (
-              <>
-                <span>•</span>
-                <span>
-                  Área: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.role}</span>
-                </span>
-              </>
-            )}
-            {question.metadata.topics?.length > 0 && (
-              <>
-                <span>•</span>
-                <span>
-                  Tópico: <span className="font-medium text-secondary theme-text-secondary">{question.metadata.topics.join(' • ')}</span>
-                </span>
-              </>
-            )}
-          </div>
-        )}
+        {/* Collapsible Extra Details (Matéria, Banco, Banca, Cód, Origem, Área, Tópico) */}
+        {showExtraMetadata && (() => {
+          const extraMetadataItems = [
+            question.metadata.subject
+              ? { key: 'subject', label: 'Matéria', value: question.metadata.subject }
+              : null,
+            question.database_name
+              ? { key: 'database', label: 'Banco', value: question.database_name }
+              : null,
+            question.metadata.exam_board
+              ? {
+                  key: 'board',
+                  label: 'Banca',
+                  value: question.metadata.year
+                    ? `${question.metadata.exam_board} (${question.metadata.year})`
+                    : question.metadata.exam_board,
+                }
+              : null,
+            question.metadata.reference_code
+              ? { key: 'code', label: 'Cód', value: question.metadata.reference_code }
+              : null,
+            question.metadata.institution
+              ? { key: 'institution', label: 'Origem', value: question.metadata.institution }
+              : null,
+            question.metadata.role
+              ? { key: 'role', label: 'Área', value: question.metadata.role }
+              : null,
+            question.metadata.topics?.length > 0
+              ? { key: 'topics', label: 'Tópico', value: question.metadata.topics.join(' • ') }
+              : null,
+          ].filter((item): item is { key: string; label: string; value: string } => item !== null);
+
+          if (extraMetadataItems.length === 0) return null;
+
+          return (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] text-muted theme-text-muted animate-in fade-in duration-150">
+              {extraMetadataItems.map((item, idx) => (
+                <React.Fragment key={item.key}>
+                  {idx > 0 && <span aria-hidden="true">•</span>}
+                  <span>
+                    {item.label}:{' '}
+                    <span className="font-medium text-secondary theme-text-secondary">
+                      {item.value}
+                    </span>
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Question Stem (Enunciado / Assertivas) - Clean, document-like typography */}
@@ -989,7 +1018,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           
           if (isShowingOfficialResolution) {
             if (isCorrectOption) {
-              cardStyle = 'theme-option-correct font-medium';
+              cardStyle =
+                justSolvedCorrectKey === activeQuestionKey
+                  ? 'theme-option-correct theme-option-correct-sweep font-medium'
+                  : 'theme-option-correct font-medium';
             } else {
               cardStyle = 'opacity-40 theme-card-subtle text-muted';
             }

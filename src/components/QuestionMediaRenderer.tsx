@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { acquireMediaUrl, getCachedMediaUrlSync } from '../lib/mediaWindowCache';
+import { sanitizeSvgMarkup } from '../lib/striveSvgPipeline';
 import { SmartQuestionImage } from './SmartQuestionImage';
 
 export interface QuestionMediaRendererProps {
@@ -28,89 +29,6 @@ export function detectMediaRenderKind(
   if (/\.(mp4|webm)$/i.test(cleanUrl)) return 'video';
   if (/\.svg$/i.test(cleanUrl)) return 'svg';
   return 'image';
-}
-
-const FORBIDDEN_SVG_TAGS = new Set([
-  'script',
-  'foreignobject',
-  'iframe',
-  'object',
-  'embed',
-  'base',
-  'meta',
-]);
-
-function isUnsafeSvgUri(rawValue: string): boolean {
-  const normalized = rawValue.replace(/[\u0000-\u0020\u007f-\u009f\s]+/g, '').toLowerCase();
-  return (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html')
-  );
-}
-
-function sanitizeSvgMarkup(rawSvg: string): string {
-  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
-    return '';
-  }
-
-  const svgStart = rawSvg.search(/<svg[\s>]/i);
-  if (svgStart < 0) return '';
-  const extracted = rawSvg.slice(svgStart);
-
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(extracted, 'image/svg+xml');
-  if (doc.getElementsByTagName('parsererror').length > 0) {
-    return '';
-  }
-
-  const svgRoot = doc.documentElement;
-  if (!svgRoot || svgRoot.localName.toLowerCase() !== 'svg') {
-    return '';
-  }
-
-  const descendants = Array.from(svgRoot.getElementsByTagName('*'));
-  for (const el of descendants) {
-    if (FORBIDDEN_SVG_TAGS.has(el.localName.toLowerCase())) {
-      el.parentNode?.removeChild(el);
-    }
-  }
-
-  const cleanElements: Element[] = [svgRoot, ...Array.from(svgRoot.getElementsByTagName('*'))];
-  for (const el of cleanElements) {
-    const attrs = Array.from(el.attributes);
-    for (const attr of attrs) {
-      const attrNameLower = attr.name.toLowerCase();
-      const attrLocalLower = (attr.localName || attr.name).toLowerCase();
-
-      if (attrNameLower.startsWith('on') || attrLocalLower.startsWith('on')) {
-        if (attr.namespaceURI) {
-          el.removeAttributeNS(attr.namespaceURI, attr.localName);
-        } else {
-          el.removeAttribute(attr.name);
-        }
-        continue;
-      }
-
-      if (
-        attrNameLower === 'href' ||
-        attrNameLower === 'xlink:href' ||
-        attrLocalLower === 'href' ||
-        attrNameLower === 'src' ||
-        attrLocalLower === 'src'
-      ) {
-        if (isUnsafeSvgUri(attr.value)) {
-          if (attr.namespaceURI) {
-            el.removeAttributeNS(attr.namespaceURI, attr.localName);
-          } else {
-            el.removeAttribute(attr.name);
-          }
-        }
-      }
-    }
-  }
-
-  return new XMLSerializer().serializeToString(svgRoot);
 }
 
 function normalizeInlineSvg(rawSvg: string): string {

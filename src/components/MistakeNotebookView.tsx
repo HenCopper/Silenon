@@ -1,35 +1,33 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Question, 
-  UserAnswerRecord, 
-  SRSItem, 
-  SRSRating, 
-  UserBookmark 
+import {
+  Question,
+  UserAnswerRecord,
+  SRSItem,
+  SRSRating,
+  UserBookmark,
 } from '../types/question';
 import { getQuestionContentHash } from '../lib/duplicateEngine';
 import { QuestionCard } from './QuestionCard';
-import confetti from 'canvas-confetti';
-import { 
-  AlertTriangle, 
-  CheckCircle2, 
-  Play, 
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Play,
   ArrowRight,
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  RotateCcw
 } from 'lucide-react';
 import { PendantLightFixture, VerifiedSpinningBadge } from './ErrorAnimations';
 
-interface ErrorNotebookViewProps {
+interface MistakeNotebookViewProps {
   questions: Question[];
   lastAnswers: Record<number, UserAnswerRecord>;
   onStartPracticeQuestion: (question: Question) => void;
   onExit: () => void;
   onAnswerQuestion?: (
-    letter: string, 
-    timeSpentSeconds: number, 
-    answeredStrikes?: string[], 
+    letter: string,
+    timeSpentSeconds: number,
+    answeredStrikes?: string[],
     targetQuestionOverride?: Question,
     eliminatedOptionsTimestamp?: number
   ) => void;
@@ -45,7 +43,7 @@ interface ErrorNotebookViewProps {
   isPageSettled?: boolean;
 }
 
-export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
+export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
   questions,
   lastAnswers,
   onStartPracticeQuestion,
@@ -87,7 +85,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
   }, [questions, lastAnswers]);
 
   const subjects = useMemo(() => {
-    return (Array.from(new Set(errorQuestions.map(q => q.metadata.subject))) as string[]).sort((a, b) =>
+    return (Array.from(new Set(errorQuestions.map((q) => q.metadata.subject))) as string[]).sort((a, b) =>
       a.localeCompare(b, 'pt-BR', { sensitivity: 'base' })
     );
   }, [errorQuestions]);
@@ -95,18 +93,15 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
   const filteredErrors = useMemo(() => {
     return selectedSubject === 'all'
       ? errorQuestions
-      : errorQuestions.filter(q => q.metadata.subject === selectedSubject);
+      : errorQuestions.filter((q) => q.metadata.subject === selectedSubject);
   }, [selectedSubject, errorQuestions]);
 
   const handleStartSession = (startIndex = 0) => {
     if (onAnswerQuestion) {
       setSessionQuestions(filteredErrors);
       setActiveSessionIndex(startIndex);
-    } else {
-      // Fallback
-      if (filteredErrors[startIndex]) {
-        onStartPracticeQuestion(filteredErrors[startIndex]);
-      }
+    } else if (filteredErrors[startIndex]) {
+      onStartPracticeQuestion(filteredErrors[startIndex]);
     }
   };
 
@@ -118,7 +113,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
   // Active question set for the interactive session
   const activeSessionList = sessionQuestions.length > 0 ? sessionQuestions : filteredErrors;
 
-  // If currently in active interactive session inside the Error Notebook
+  // If currently in active interactive session inside the Mistake Notebook
   if (activeSessionIndex !== null && activeSessionList.length > 0) {
     const safeIndex = Math.min(Math.max(0, activeSessionIndex), activeSessionList.length - 1);
     const activeQ = activeSessionList[safeIndex];
@@ -163,7 +158,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               disabled={safeIndex <= 0}
-              onClick={() => setActiveSessionIndex(prev => (prev !== null && prev > 0 ? prev - 1 : prev))}
+              onClick={() => setActiveSessionIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : prev))}
               className="p-2 rounded-lg border border-border bg-surface text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
               title="Questão com erro anterior"
             >
@@ -172,7 +167,11 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
 
             <button
               disabled={safeIndex >= activeSessionList.length - 1}
-              onClick={() => setActiveSessionIndex(prev => (prev !== null && prev < activeSessionList.length - 1 ? prev + 1 : prev))}
+              onClick={() =>
+                setActiveSessionIndex((prev) =>
+                  prev !== null && prev < activeSessionList.length - 1 ? prev + 1 : prev
+                )
+              }
               className="p-2 rounded-lg border border-border bg-surface text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
               title="Próxima questão com erro"
             >
@@ -194,20 +193,15 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
           currentIndex={safeIndex}
           totalFiltered={activeSessionList.length}
           allowRetryWrong={true}
-          onPrev={() => setActiveSessionIndex(prev => (prev !== null && prev > 0 ? prev - 1 : prev))}
+          onPrev={() => setActiveSessionIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : prev))}
           onNext={() => {
             if (safeIndex < activeSessionList.length - 1) {
               setActiveSessionIndex(safeIndex + 1);
-            } else {
-              confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
             }
           }}
           onAnswer={(letter, time, strks, _targetQ, strikeTimestamp) => {
             if (onAnswerQuestion) {
               onAnswerQuestion(letter, time, strks, activeQ, strikeTimestamp);
-              if (letter === activeQ.resolution.deduced_answer) {
-                confetti({ particleCount: 40, spread: 60, origin: { y: 0.7 } });
-              }
             }
           }}
           lastAnswer={lastAnswers[activeQ.sequence_id]}
@@ -233,7 +227,7 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
           isPaused={isPaused}
           initialElapsedSeconds={unansweredTimes[activeQ.sequence_id] || 0}
           onUpdateElapsedSeconds={(secs) => {
-            setUnansweredTimes(prev => {
+            setUnansweredTimes((prev) => {
               if (prev[activeQ.sequence_id] === secs) return prev;
               return { ...prev, [activeQ.sequence_id]: secs };
             });
@@ -318,8 +312,8 @@ export const ErrorNotebookView: React.FC<ErrorNotebookViewProps> = ({
           >
             Todos ({errorQuestions.length})
           </button>
-          {subjects.map(s => {
-            const count = errorQuestions.filter(q => q.metadata.subject === s).length;
+          {subjects.map((s) => {
+            const count = errorQuestions.filter((q) => q.metadata.subject === s).length;
             return (
               <button
                 key={s}

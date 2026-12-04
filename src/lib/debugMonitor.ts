@@ -288,8 +288,20 @@ function sanitizeJsonTextPayload(raw: string, maxChars: number = 12000): string 
         const clone: Record<string, any> = {};
         for (const [k, v] of Object.entries(obj)) {
           const lk = k.toLowerCase();
-          if ((lk === 'apikey' || lk === 'api_key' || lk === 'token') && typeof v === 'string') {
+          if (
+            (lk === 'apikey' ||
+              lk === 'api_key' ||
+              lk === 'token' ||
+              lk === 'geminiapikey' ||
+              lk === 'groqapikey') &&
+            typeof v === 'string'
+          ) {
             clone[k] = maskSecretValue(v);
+          } else if (
+            (lk === 'saltb64' || lk === 'cipherb64' || lk === 'ivb64' || lk === 'email') &&
+            typeof v === 'string'
+          ) {
+            clone[k] = '[REDACTED]';
           } else if (
             (lk === 'data' || lk === 'audiobase64') &&
             typeof v === 'string' &&
@@ -563,6 +575,17 @@ export function initDebugMonitor(): void {
     }
   };
 
+  if (import.meta.env.DEV) {
+    enableNetworkDebugInterception();
+  }
+}
+
+let networkInterceptionEnabled = false;
+
+function enableNetworkDebugInterception(): void {
+  if (typeof window === 'undefined' || networkInterceptionEnabled) return;
+  networkInterceptionEnabled = true;
+
   // 5. Full Fetch Interceptor (All URLs, Masked Headers, Payload & Raw Response)
   if (typeof window.fetch === 'function') {
     const originalFetch = window.fetch.bind(window);
@@ -762,6 +785,11 @@ export function initDebugMonitor(): void {
     (WrappedWebSocket as any).CLOSED = NativeWebSocket.CLOSED;
     safeOverrideWindowProperty('WebSocket', WrappedWebSocket);
   }
+}
+
+export function enableAdminDebugCapture(): void {
+  initDebugMonitor();
+  enableNetworkDebugInterception();
 }
 
 export function getDebugMonitorSnapshot(): DebugMonitorSnapshot {

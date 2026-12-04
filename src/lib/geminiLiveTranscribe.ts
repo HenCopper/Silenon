@@ -1,5 +1,6 @@
 import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
 import { getAIKeys, recordUniversalLog } from './aiTelemetry';
+import { downsampleTo16kHzPcm16, int16ToBase64 } from './audioPcmUtils';
 
 export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'gemini-3.8-live';
 
@@ -100,50 +101,7 @@ function connectWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: 
   });
 }
 
-function downsampleTo16kHzPcm16(input: Float32Array, sourceRate: number): Int16Array {
-  if (sourceRate === 16000) {
-    const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const clamped = Math.max(-1, Math.min(1, input[i]));
-      out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    }
-    return out;
-  }
 
-  const ratio = sourceRate / 16000;
-  const newLength = Math.max(1, Math.round(input.length / ratio));
-  const result = new Int16Array(newLength);
-  let offsetResult = 0;
-  let offsetBuffer = 0;
-
-  while (offsetResult < result.length) {
-    const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
-      accum += input[i];
-      count++;
-    }
-    const avg = count > 0 ? accum / count : 0;
-    const clamped = Math.max(-1, Math.min(1, avg));
-    result[offsetResult] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    offsetResult++;
-    offsetBuffer = nextOffsetBuffer;
-  }
-
-  return result;
-}
-
-function int16ToBase64(samples: Int16Array): string {
-  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return window.btoa(binary);
-}
 
 const AUDIO_WORKLET_PROCESSOR_CODE = `
 class SilenonPcmCaptureProcessor extends AudioWorkletProcessor {
