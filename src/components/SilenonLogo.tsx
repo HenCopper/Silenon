@@ -59,3 +59,28 @@ export const SilenonLogo: React.FC<SilenonLogoProps> = ({
     </svg>
   );
 };
+
+interface SilenonOutlineIconProps {
+  className?: string;
+}
+
+export const SilenonOutlineIcon: React.FC<SilenonOutlineIconProps> = ({
+  className = 'w-4 h-4',
+}) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={`shrink-0 ${className}`}
+    aria-hidden="true"
+  >
+    <rect x="2.5" y="2.5" width="19" height="19" rx="5" />
+    <path d="M 13.1 7.5 H 7.4 V 12.5 L 13.1 11.1 V 16.5 H 7.4" />
+    <path d="M 16.7 11.5 V 16.5" />
+    <path d="M 16.9 7.4 L 16.5 8.5" />
+  </svg>
+);

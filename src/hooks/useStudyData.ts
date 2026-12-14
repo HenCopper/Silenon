@@ -26,7 +26,8 @@ import { calculateNextSRS, isItemDueForReview } from '../lib/srsEngine';
 import { buildTwinMap, getQuestionContentHash, countUniqueQuestions } from '../lib/duplicateEngine';
 import { resolveQuestionLanguageOption } from '../lib/questionLanguage';
 import { deleteDatabaseMedia } from '../lib/mediaBlobStorage';
-import { acquireMediaUrl, getCachedMediaUrlSync } from '../lib/mediaWindowCache';
+import { hydrateQuestionThreads } from '../lib/questionChatStorage';
+import { acquireMediaUrl, clearDatabaseWindowCache, getCachedMediaUrlSync } from '../lib/mediaWindowCache';
 import { preloadAndAnalyzeImage } from '../components/SmartQuestionImage';
 import { detectMediaRenderKind, preloadSvgMarkup } from '../components/QuestionMediaRenderer';
 
@@ -89,8 +90,16 @@ export function useStudyData({
   }, [filters.database_id, databases.length]);
 
   const bootstrapDefaultBanks = useCallback(async () => {
-    await LocalStorageManager.hydrateDatabasesFromIndexedDB();
-    const existing = LocalStorageManager.getDatabases(initialQuestionBank.question_bank);
+    const [hydratedDatabases, hydratedHistory] = await Promise.all([
+      LocalStorageManager.hydrateDatabasesFromIndexedDB(false, initialQuestionBank.question_bank),
+      LocalStorageManager.hydrateStudyHistoryFromIndexedDB(),
+    ]);
+    void hydrateQuestionThreads();
+    setAnswers(hydratedHistory.answers);
+
+    const existing = hydratedDatabases.length > 0
+      ? hydratedDatabases
+      : LocalStorageManager.getDatabases(initialQuestionBank.question_bank);
     const missingSpecs = getMissingDefaultZipBanks(existing);
     const outdatedSpecs = getOutdatedDefaultZipBanks(existing);
 
@@ -696,6 +705,7 @@ export function useStudyData({
   }, [databases]);
 
   const handleDeleteDatabase = useCallback((id: string) => {
+    clearDatabaseWindowCache(id);
     deleteDatabaseMedia(id).catch(() => {});
     const updated = LocalStorageManager.deleteDatabase(id, databases);
     setDatabases(updated);
@@ -713,7 +723,10 @@ export function useStudyData({
       const importedBanks = await loadDefaultZipQuestionBanks();
 
       await Promise.all(
-        databases.map((db) => deleteDatabaseMedia(db.id).catch(() => {}))
+        databases.map((db) => {
+          clearDatabaseWindowCache(db.id);
+          return deleteDatabaseMedia(db.id).catch(() => {});
+        })
       );
 
       let nextDatabases: QuestionDatabase[] = [];
@@ -819,6 +832,10 @@ export function useStudyData({
     setRawStats(LocalStorageManager.getStatistics());
     setUnansweredTimes(LocalStorageManager.getUnansweredTimes());
     setCurrentIndex(LocalStorageManager.getLastQuestionIndex(filters.database_id));
+
+    void LocalStorageManager.hydrateStudyHistoryFromIndexedDB(true).then((hydrated) => {
+      setAnswers(hydrated.answers);
+    });
   }, [filters.database_id]);
 
   // Multi-tab synchronization: react to external changes on Silenon keys in other open tabs

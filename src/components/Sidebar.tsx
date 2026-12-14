@@ -165,7 +165,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sidebar Drawer */}
       <aside
-        className={`fixed top-0 left-0 bottom-0 z-50 w-80 sm:w-88 bg-surface border-border rounded-none border-r flex flex-col transition-transform duration-300 ease-in-out shadow-2xl ${
+        aria-hidden={!isOpen}
+        inert={!isOpen}
+        className={`fixed top-0 left-0 bottom-0 z-50 w-[min(20rem,88vw)] sm:w-88 bg-surface border-border rounded-none border-r flex flex-col transition-transform duration-300 ease-in-out shadow-2xl ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -179,15 +181,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 if (onOpenAccountModal) onOpenAccountModal();
                 if (window.innerWidth < 1024) handleClose();
               }}
-              className="flex-1 min-w-0 flex items-center gap-2.5 p-1 rounded-xl hover:bg-surface-subtle transition-all text-left cursor-pointer group"
+              className="flex-1 min-w-0 flex items-center gap-2.5 p-1 rounded-control hover:bg-surface-subtle transition-all text-left cursor-pointer group"
               title="Gerenciar perfil e metas de estudo"
             >
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center text-lg bg-surface border border-border shrink-0 shadow-2xs group-hover:scale-105 transition-transform overflow-hidden">
+              <div className="w-9 h-9 rounded-pill flex items-center justify-center text-lg bg-surface border border-border shrink-0 shadow-2xs group-hover:scale-105 transition-transform overflow-hidden">
                 {userAccount.avatar?.startsWith('http') ? (
                   <img 
                     src={userAccount.avatar} 
                     alt={userAccount.name} 
-                    className="w-full h-full object-cover rounded-xl avatar-icon" 
+                    className="w-full h-full object-cover rounded-pill avatar-icon" 
                     referrerPolicy="no-referrer"
                   />
                 ) : (
@@ -200,7 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {userAccount.name}
                   </span>
                   {userAccount.provider === 'google' && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" title="Conta Google conectada" />
+                    <span className="w-1.5 h-1.5 rounded-pill bg-success shrink-0" title="Conta Google conectada" />
                   )}
                 </div>
                 <div className="text-[10px] text-muted truncate">
@@ -218,7 +220,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             id="collapse-sidebar-btn"
             onClick={handleClose}
-            className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-lg transition-colors cursor-pointer shrink-0"
+            className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer shrink-0"
             title="Recolher menu lateral"
             aria-label="Recolher menu lateral"
           >
@@ -266,7 +268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : "Buscar termo ou código..."
                       : ""
                   }
-                  className={`w-full pl-9 pr-16 py-2 theme-input rounded-lg text-xs ${
+                  className={`w-full pl-9 pr-16 py-2 theme-input rounded-control text-xs ${
                     filters.isRegexSearch
                       ? 'border-accent font-mono text-[11px]'
                       : ''
@@ -278,7 +280,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeFilters({ ...filters, isRegexSearch: !filters.isRegexSearch })}
-                    className={`px-1.5 py-0.5 rounded-lg text-[11px] font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded-control text-[11px] font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
                       filters.isRegexSearch
                         ? 'bg-accent text-accent-contrast shadow-xs'
                         : 'text-muted hover:text-primary hover:bg-surface-subtle'
@@ -293,7 +295,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeFilters({ ...filters, searchQuery: '' })}
-                      className="p-1 text-muted hover:text-primary rounded-lg cursor-pointer"
+                      className="p-1 text-muted hover:text-primary rounded-control cursor-pointer"
                       title="Limpar busca"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -315,7 +317,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={() => setIsStatusTreeOpen((prev) => !prev)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-control border transition-colors cursor-pointer ${
                   isStatusTreeOpen || filters.status !== 'all'
                     ? 'bg-surface-subtle border-accent/40 text-primary'
                     : 'bg-surface-subtle border-border text-secondary hover:text-primary hover:bg-surface-hover'
@@ -333,7 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 <div className="flex items-center gap-1.5 shrink-0 pl-2">
                   <span
-                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium ${
+                    className={`px-2 py-0.5 rounded-pill text-[11px] font-medium ${
                       filters.status !== 'all'
                         ? 'bg-accent text-accent-contrast font-semibold'
                         : 'bg-surface text-secondary border border-border'
@@ -341,13 +343,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     {activeStatusInfo.label}
                   </span>
-                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg bg-surface border border-border text-primary">
+                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill bg-surface border border-border text-primary min-w-[26px] text-center">
                     {activeStatusInfo.count}
                   </span>
                 </div>
               </button>
 
               <div
+                aria-hidden={!isStatusTreeOpen}
+                inert={!isStatusTreeOpen}
                 className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
                   isStatusTreeOpen
                     ? 'grid-rows-[1fr] opacity-100'
@@ -359,35 +363,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'all' })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'all'
                             ? 'theme-chip-active font-semibold'
                             : 'theme-chip-inactive'
                         }`}
                       >
                         <span>Todas</span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
+                        <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center ${
                           filters.status === 'all' ? 'bg-accent-contrast/20 text-accent-contrast' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.all}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'unanswered' })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'unanswered'
                             ? 'theme-chip-active font-semibold'
                             : 'theme-chip-inactive'
                         }`}
                       >
                         <span>Novas</span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
+                        <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center ${
                           filters.status === 'unanswered' ? 'bg-accent-contrast/20 text-accent-contrast' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.unanswered}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'correct' })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'correct'
                             ? 'bg-success-bg text-success border border-success-border font-semibold'
                             : 'theme-chip-inactive'
@@ -397,14 +401,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <CheckCircle2 className="w-3 h-3 text-success" />
                           <span>Acertos</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
+                        <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center ${
                           filters.status === 'correct' ? 'bg-success/20 text-success' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.correct}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'wrong' })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           filters.status === 'wrong'
                             ? 'bg-danger-bg text-danger border border-danger-border font-semibold'
                             : 'theme-chip-inactive'
@@ -414,14 +418,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <XCircle className="w-3 h-3 text-danger" />
                           <span>Erros</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
+                        <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center ${
                           filters.status === 'wrong' ? 'bg-danger/20 text-danger' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.wrong}</span>
                       </button>
 
                       <button
                         onClick={() => onChangeFilters({ ...filters, status: 'bookmarked' })}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors col-span-2 cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control text-xs font-medium flex items-center justify-between transition-colors col-span-2 cursor-pointer ${
                           filters.status === 'bookmarked'
                             ? 'theme-badge-accent shadow-xs font-semibold'
                             : 'theme-chip-inactive'
@@ -431,7 +435,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <Bookmark className={`w-3 h-3 ${filters.status === 'bookmarked' ? 'fill-current text-accent' : 'text-muted'}`} />
                           <span>Marcadas / Salvas</span>
                         </span>
-                        <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg ${
+                        <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center ${
                           filters.status === 'bookmarked' ? 'theme-badge-accent font-bold' : 'text-primary bg-surface border border-border'
                         }`}>{statusCounts.bookmarked}</span>
                       </button>
@@ -446,7 +450,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={() => setIsSubjectsTreeOpen((prev) => !prev)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-control border transition-colors cursor-pointer ${
                   isSubjectsTreeOpen || filters.subject !== 'all'
                     ? 'bg-surface-subtle border-accent/40 text-primary'
                     : 'bg-surface-subtle border-border text-secondary hover:text-primary hover:bg-surface-hover'
@@ -464,7 +468,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 <div className="flex items-center gap-1.5 min-w-0 max-w-[50%] pl-2">
                   <span
-                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium truncate ${
+                    className={`px-2 py-0.5 rounded-pill text-[11px] font-medium truncate ${
                       filters.subject !== 'all'
                         ? 'bg-accent text-accent-contrast font-semibold'
                         : 'bg-surface text-secondary border border-border'
@@ -472,13 +476,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     {activeSubjectLabel}
                   </span>
-                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-lg bg-surface border border-border text-primary shrink-0">
+                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-pill bg-surface border border-border text-primary min-w-[26px] text-center shrink-0">
                     {activeSubjectCount}
                   </span>
                 </div>
               </button>
 
               <div
+                aria-hidden={!isSubjectsTreeOpen}
+                inert={!isSubjectsTreeOpen}
                 className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
                   isSubjectsTreeOpen
                     ? 'grid-rows-[1fr] opacity-100'
@@ -489,14 +495,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="pl-3 ml-2 border-l-2 border-border space-y-1 pt-2.5">
                     <button
                       onClick={() => onChangeFilters({ ...filters, subject: 'all' })}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-control text-left transition-colors cursor-pointer ${
                         filters.subject === 'all'
                           ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
                           : 'text-secondary hover:bg-surface-subtle'
                       }`}
                     >
                       <span>Todas as Disciplinas</span>
-                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-lg min-w-[26px] text-center shrink-0 ${
+                      <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center shrink-0 ${
                         filters.subject === 'all' ? 'bg-accent-contrast/20 text-accent-contrast border border-transparent' : 'text-primary bg-surface-subtle border border-border'
                       }`}>{totalAll}</span>
                     </button>
@@ -508,14 +514,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <button
                           key={s}
                           onClick={() => onChangeFilters({ ...filters, subject: isSelected ? 'all' : s })}
-                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-control text-left transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
                               : 'text-secondary hover:bg-surface-subtle'
                           }`}
                         >
                           <span className="truncate pr-2">{s}</span>
-                          <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-lg min-w-[26px] text-center shrink-0 ${
+                          <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-pill min-w-[26px] text-center shrink-0 ${
                             isSelected ? 'bg-accent-contrast/20 text-accent-contrast border border-transparent' : 'text-primary bg-surface-subtle border border-border'
                           }`}>{count}</span>
                         </button>
@@ -535,7 +541,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <select
                   value={filters.exam_board}
                   onChange={(e) => onChangeFilters({ ...filters, exam_board: e.target.value })}
-                  className="w-full px-2.5 py-1.5 theme-input rounded-lg text-xs"
+                  className="w-full px-2.5 py-1.5 theme-input rounded-control text-xs"
                 >
                   <option value="all">Todas as Origens / Bancas</option>
                   {examBoards.map(b => (
@@ -551,7 +557,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <select
                   value={filters.year.toString()}
                   onChange={(e) => onChangeFilters({ ...filters, year: e.target.value === 'all' ? 'all' : Number(e.target.value) })}
-                  className="w-full px-2.5 py-1.5 theme-input rounded-lg text-xs"
+                  className="w-full px-2.5 py-1.5 theme-input rounded-control text-xs"
                 >
                   <option value="all">Todos os Anos</option>
                   {years.map(y => (
@@ -568,7 +574,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <select
                     value={filters.topic}
                     onChange={(e) => onChangeFilters({ ...filters, topic: e.target.value })}
-                    className="w-full px-2.5 py-1.5 theme-input rounded-lg text-xs"
+                    className="w-full px-2.5 py-1.5 theme-input rounded-control text-xs"
                   >
                     <option value="all">Todos os Tópicos</option>
                     {sortedTopics.map(t => (
@@ -589,7 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 if (onOpenAppInfo) onOpenAppInfo();
                 if (window.innerWidth < 1024) handleClose();
               }}
-              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer group"
+              className="w-full flex items-center justify-between px-3 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer group"
             >
               <div className="flex items-center gap-2.5">
                 <Settings className="w-4 h-4 text-accent group-hover:rotate-45 transition-transform" />
@@ -605,7 +611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button 
             type="button"
             onClick={onOpenXPPerformance}
-            className="relative w-full h-9 rounded-xl overflow-hidden border border-border/80 flex items-center px-3 justify-between text-xs select-none shadow-xs xp-track cursor-pointer hover:opacity-95 active:scale-[0.99] transition-all"
+            className="relative w-full h-9 rounded-control overflow-hidden border border-border/80 flex items-center px-3 justify-between text-xs select-none shadow-xs xp-track cursor-pointer hover:opacity-95 active:scale-[0.99] transition-all"
             title={`Clique para abrir seu Painel de Desempenho e Metas | Ofensiva: ${stats.streak_days} dias | Meta: ${currentTodayXP}/${effectiveGoal} XP (${xpProgress}%)`}
           >
             {/* Progress Fill Underlay - Proportional with clean edge fill */}

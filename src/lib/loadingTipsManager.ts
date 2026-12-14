@@ -1,16 +1,20 @@
 import { Question, UserAnswerRecord } from '../types/question';
 import { CURATED_LOADING_TIPS, DEFAULT_FALLBACK_LOADING_TIP } from '../data/loadingTips';
 import { generateMicroTipsBatch, getAIKeys } from './aiOrchestrator';
+import { getTodayDateString } from './srsEngine';
 
 export const NEXT_LOADING_TIP_KEY = 'silenon_next_loading_tip';
 const STOCK_KEY_PREFIX = 'silenon_loading_tips_stock_v1_';
 const META_KEY_PREFIX = 'silenon_loading_tips_meta_v1_';
+const LOCK_KEY_PREFIX = 'silenon_loading_tips_lock_v1_';
 
 const MAX_VIEWS_PER_TIP = 3;
 const REPLENISH_UNSEEN_THRESHOLD = 8;
 const MAX_DAILY_REPLENISH_COUNT = 4;
 const MAX_AI_STOCK_SIZE = 72;
 const REPLENISH_COOLDOWN_MS = 45_000;
+const REPLENISH_LOCK_TTL_MS = 60_000;
+const TAB_LOCK_OWNER_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 export type LoadingTipSource = 'curated' | 'ai';
 
@@ -67,16 +71,58 @@ function getMetaStorageKey(profileId: string): string {
   return `${META_KEY_PREFIX}${profileId || 'user_main'}`;
 }
 
-function getTodayLocalDateKey(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function getLockStorageKey(profileId: string): string {
+  return `${LOCK_KEY_PREFIX}${profileId || 'user_main'}`;
+}
+
+function tryAcquireCrossTabReplenishLock(profileId: string): boolean {
+  const lockKey = getLockStorageKey(profileId);
+  const now = Date.now();
+  try {
+    const raw = localStorage.getItem(lockKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { owner?: string; expiresAt?: number };
+      if (
+        parsed &&
+        typeof parsed.expiresAt === 'number' &&
+        parsed.expiresAt > now &&
+        parsed.owner !== TAB_LOCK_OWNER_ID
+      ) {
+        return false;
+      }
+    }
+    const payload = JSON.stringify({
+      owner: TAB_LOCK_OWNER_ID,
+      acquiredAt: now,
+      expiresAt: now + REPLENISH_LOCK_TTL_MS,
+    });
+    localStorage.setItem(lockKey, payload);
+    const verifyRaw = localStorage.getItem(lockKey);
+    if (!verifyRaw) return false;
+    const verify = JSON.parse(verifyRaw) as { owner?: string };
+    return verify?.owner === TAB_LOCK_OWNER_ID;
+  } catch {
+    // If localStorage is unavailable, allow in-tab set guard to govern execution
+    return true;
+  }
+}
+
+function releaseCrossTabReplenishLock(profileId: string): void {
+  const lockKey = getLockStorageKey(profileId);
+  try {
+    const raw = localStorage.getItem(lockKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { owner?: string };
+    if (parsed?.owner === TAB_LOCK_OWNER_ID) {
+      localStorage.removeItem(lockKey);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 function readMeta(profileId: string): ReplenishMeta {
-  const todayKey = getTodayLocalDateKey();
+  const todayKey = getTodayDateString();
   try {
     const raw = localStorage.getItem(getMetaStorageKey(profileId));
     if (raw) {
@@ -192,6 +238,7 @@ export function clearProfileLoadingTips(profileId: string): void {
   try {
     localStorage.removeItem(getStockStorageKey(profileId));
     localStorage.removeItem(getMetaStorageKey(profileId));
+    localStorage.removeItem(getLockStorageKey(profileId));
     const rawNext = localStorage.getItem(NEXT_LOADING_TIP_KEY);
     if (rawNext) {
       const parsed = JSON.parse(rawNext);
@@ -545,7 +592,7 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
   if (inFlightReplenishByProfile.has(profileId)) return;
 
   const meta = readMeta(profileId);
-  const todayKey = getTodayLocalDateKey();
+  const todayKey = getTodayDateString();
   const currentDailyCount = meta.dailyDateKey === todayKey ? meta.dailyCount : 0;
 
   if (currentDailyCount >= MAX_DAILY_REPLENISH_COUNT) {
@@ -668,17 +715,32 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
         .slice(0, 280)
     : undefined;
 
+  if (!tryAcquireCrossTabReplenishLock(profileId)) {
+    return;
+  }
+
+  // Re-read metadata under the cross-tab lock to prevent duplicate daily/cooldown runs
+  const lockedMeta = readMeta(profileId);
+  const lockedDailyCount = lockedMeta.dailyDateKey === todayKey ? lockedMeta.dailyCount : 0;
+  if (
+    lockedDailyCount >= MAX_DAILY_REPLENISH_COUNT ||
+    Date.now() - lockedMeta.lastAttemptAt < REPLENISH_COOLDOWN_MS
+  ) {
+    releaseCrossTabReplenishLock(profileId);
+    return;
+  }
+
   inFlightReplenishByProfile.add(profileId);
   const nextRecentIds = [
     targetQ.sequence_id,
-    ...(meta.recentErrorQuestionIds || []).filter((id) => id !== targetQ.sequence_id),
+    ...(lockedMeta.recentErrorQuestionIds || []).filter((id) => id !== targetQ.sequence_id),
   ].slice(0, 40);
 
   writeMeta(profileId, {
     lastAttemptAt: Date.now(),
-    lastErrorSignature: errorSignature || meta.lastErrorSignature,
+    lastErrorSignature: errorSignature || lockedMeta.lastErrorSignature,
     dailyDateKey: todayKey,
-    dailyCount: currentDailyCount + 1,
+    dailyCount: lockedDailyCount + 1,
     recentErrorQuestionIds: nextRecentIds,
   });
 
@@ -761,5 +823,6 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
     console.warn('[LoadingTips] Silent background replenishment failed:', err);
   } finally {
     inFlightReplenishByProfile.delete(profileId);
+    releaseCrossTabReplenishLock(profileId);
   }
 }

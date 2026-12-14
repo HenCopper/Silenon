@@ -122,7 +122,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
       style={{
         height: `${popupHeightPx}px`,
       }}
-      className="fixed z-40 flex flex-col rounded-2xl border border-border bg-surface shadow-2xl overflow-hidden select-none bottom-20 lg:bottom-5 right-3 sm:right-5 w-[340px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-32px)]"
+      className="fixed z-40 flex flex-col rounded-card border border-border bg-surface shadow-2xl overflow-hidden select-none bottom-20 lg:bottom-5 right-3 sm:right-5 w-[340px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-32px)]"
     >
       {/* Header Bar */}
       <div
@@ -135,7 +135,8 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
       >
         <div className="flex items-center gap-2 min-w-0">
           <ProtagonistAvatar
-            size={26}
+            size={28}
+            variant="head"
             isSpeaking={isSpeaking && !isSpeechPaused}
             isListening={isRecording}
             isLoading={isLoadingAI}
@@ -143,11 +144,11 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
             onClick={onToggleMute}
           />
           <span className="text-xs font-bold text-primary theme-text-primary truncate">Otto</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-lg bg-surface border border-border text-secondary font-semibold shrink-0">
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-pill bg-surface border border-border text-secondary font-semibold shrink-0">
             #{questionSequenceId}
           </span>
           {isMuted && (
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-surface border border-border text-muted">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-pill bg-surface border border-border text-muted">
               Mudo
             </span>
           )}
@@ -157,7 +158,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
           <button
             type="button"
             onClick={onOpenWhiteboard}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-[11px] font-medium transition-colors cursor-pointer"
             title="Abrir Lousa ao Vivo"
             aria-label="Abrir Lousa ao Vivo"
           >
@@ -170,7 +171,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
               <button
                 type="button"
                 onClick={onTogglePauseSpeech}
-                className="p-1.5 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
+                className="p-1.5 rounded-control bg-surface hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
                 title={isSpeechPaused ? 'Retomar fala do Otto' : 'Pausar fala do Otto'}
                 aria-label={isSpeechPaused ? 'Retomar fala' : 'Pausar fala'}
               >
@@ -183,7 +184,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
               <button
                 type="button"
                 onClick={onStopSpeech}
-                className="p-1.5 rounded-lg bg-danger-bg hover:opacity-90 text-danger border border-danger-border transition-colors cursor-pointer"
+                className="p-1.5 rounded-control bg-danger-bg hover:opacity-90 text-danger border border-danger-border transition-colors cursor-pointer"
                 title="Parar fala do Otto"
                 aria-label="Parar fala"
               >
@@ -196,7 +197,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+            className="p-1 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
             title="Minimizar janela do Otto"
             aria-label="Fechar janela do Otto"
           >
@@ -208,7 +209,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
       {/* Single Scrollable Conversation History Area */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-4">
         {errorBanner && (
-          <div className="px-2.5 py-1.5 rounded-xl bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
+          <div className="px-2.5 py-1.5 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{errorBanner}</span>
           </div>
@@ -234,7 +235,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
             <div key={item.id} className="space-y-2 text-xs">
               {/* Student message aligned right */}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
+                <div className="max-w-[85%] rounded-card bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
                   {item.studentTranscript}
                 </div>
               </div>
@@ -275,7 +276,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
                         type="button"
                         disabled={isLoadingAI}
                         onClick={() => onSubmitReasoning(doubt)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-subtle hover:bg-surface-hover border border-border text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-pill bg-surface-subtle hover:bg-surface-hover border border-border text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <HelpCircle className="w-3 h-3 text-accent shrink-0" />
                         <span>{doubt}</span>
@@ -367,7 +368,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
         })}
 
         {activePortraitGlossary && (
-          <div className="p-2.5 rounded-xl bg-surface-subtle border border-accent-subtle-border text-xs space-y-1">
+          <div className="p-2.5 rounded-card bg-surface-subtle border border-accent-subtle-border text-xs space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-accent">{activePortraitGlossary.term}</span>
               <button
@@ -385,7 +386,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
         {pendingStudentText && (
           <div className="space-y-2 text-xs">
             <div className="flex justify-end">
-              <div className="max-w-[85%] rounded-2xl bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
+              <div className="max-w-[85%] rounded-card bg-surface-subtle px-3 py-2 text-primary theme-text-primary leading-relaxed select-text">
                 {pendingStudentText}
               </div>
             </div>
@@ -407,8 +408,8 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
           <div className="flex items-center justify-between gap-2 text-[11px] text-secondary px-0.5">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <span className="relative flex h-2 w-2 items-center justify-center shrink-0">
-                <span className="absolute inline-flex h-full w-full rounded-full bg-danger opacity-75 animate-ping" />
-                <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-danger" />
+                <span className="absolute inline-flex h-full w-full rounded-pill bg-danger opacity-75 animate-ping" />
+                <span className="relative inline-flex rounded-pill h-1.5 w-1.5 bg-danger" />
               </span>
               <span>Ouvindo...</span>
             </span>
@@ -438,14 +439,14 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
               }
             }}
             placeholder="Digite ou fale seu raciocínio... (Enter para enviar)"
-            className="flex-1 min-w-0 rounded-xl px-2.5 text-xs bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed overflow-y-auto min-h-[52px] max-h-[52px] py-2"
+            className="flex-1 min-w-0 rounded-control px-2.5 text-xs bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed overflow-y-auto min-h-[52px] max-h-[52px] py-2"
           />
 
           <button
             type="button"
             onClick={onMicButtonClick}
             disabled={isLoadingAI}
-            className={`w-[52px] h-[52px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+            className={`w-[52px] h-[52px] flex items-center justify-center rounded-control border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
               isRecording
                 ? 'bg-danger text-danger-contrast border-danger-border'
                 : isSpeaking
@@ -474,7 +475,7 @@ export const OttoPortraitDialog: React.FC<OttoPortraitDialogProps> = ({
             type="button"
             onClick={() => onSubmitReasoning()}
             disabled={isLoadingAI || !combinedLiveTranscript.trim()}
-            className="w-[52px] h-[52px] flex items-center justify-center rounded-xl theme-btn-accent transition-all cursor-pointer shrink-0 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
+            className="w-[52px] h-[52px] flex items-center justify-center rounded-control theme-btn-accent transition-all cursor-pointer shrink-0 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
             title="Enviar raciocínio (Enter)"
             aria-label="Enviar mensagem para o Otto"
           >

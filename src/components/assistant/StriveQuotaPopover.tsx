@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { LiveSwitch } from '../ui/LiveSwitch';
 import {
   HIGH_MODELS_DAILY_TOTAL_QUOTA,
@@ -27,6 +27,8 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
   expectedActiveModelName,
   onToggleHighModels,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -34,14 +36,16 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
           className="absolute bottom-full inset-x-0 mb-2.5 z-30 pointer-events-none overflow-y-auto"
           style={{ scrollbarGutter: 'stable' }}
         >
-          <div className="max-w-4xl mx-auto w-full px-4">
+          <div className="max-w-4xl mx-auto w-full px-3 sm:px-4">
             <motion.div
               ref={menuRef}
-              initial={{ opacity: 0, y: 8, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16 }}
-              className="ml-12 w-76 sm:w-84 p-4 rounded-2xl bg-surface border border-border shadow-md pointer-events-auto flex items-stretch gap-3.5"
+              role="dialog"
+              aria-label="Limite diário dos modelos avançados"
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+              animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.16 }}
+              className="ml-0 sm:ml-12 w-full max-w-[min(100%,19rem)] sm:w-84 sm:max-w-none p-3 sm:p-4 rounded-2xl bg-surface border border-border shadow-md pointer-events-auto flex items-stretch gap-3 sm:gap-3.5"
             >
               {/* Left: Vertical Flask with Animated SVG Wave Liquid divided in 2 bands */}
               <div className="flex items-center gap-2 shrink-0">
@@ -56,12 +60,16 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
                       <motion.svg
                         viewBox="0 0 120 12"
                         preserveAspectRatio="none"
-                        animate={{ x: ['0%', '-50%'] }}
-                        transition={{
-                          repeat: Infinity,
-                          duration: 2.8,
-                          ease: 'linear',
-                        }}
+                        animate={prefersReducedMotion ? undefined : { x: ['0%', '-50%'] }}
+                        transition={
+                          prefersReducedMotion
+                            ? undefined
+                            : {
+                                repeat: Infinity,
+                                duration: 2.8,
+                                ease: 'linear',
+                              }
+                        }
                         className="absolute -top-2 left-0 w-[200%] h-2.5 pointer-events-none"
                         style={{ fill: 'var(--theme-accent)' }}
                       >

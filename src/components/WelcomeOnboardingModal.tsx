@@ -183,7 +183,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
         aria-modal="true"
         aria-labelledby="welcome-onboarding-title"
         onClick={(e) => e.stopPropagation()}
-        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90dvh] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90dvh] rounded-card shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-3 shrink-0">
@@ -198,14 +198,14 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             <button
               type="button"
               onClick={handleSkipOrDismiss}
-              className="px-2.5 py-1 rounded-lg text-xs font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-control text-xs font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
             >
               Pular
             </button>
             <button
               type="button"
               onClick={handleSkipOrDismiss}
-              className="p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="p-1.5 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label="Fechar guia de boas-vindas"
             >
               <X className="w-4 h-4" />
@@ -234,8 +234,8 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-surface-subtle border border-border">
-                  <div className="w-9 h-9 rounded-lg bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
+                <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
+                  <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
                     <Layers className="w-[18px] h-[18px]" strokeWidth={1.9} />
                   </div>
                   <div className="min-w-0 space-y-0.5">
@@ -243,13 +243,13 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                       Estudo ativo completo
                     </div>
                     <p className="text-[11px] text-secondary leading-relaxed">
-                      Prática com risca de alternativas, Revisão Espaçada, Caderno de Erros automático e Simulados cronometrados.
+                      Prática com risca de alternativas, Caderno de Erros automático e Simulados cronometrados.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-surface-subtle border border-border">
-                  <div className="w-9 h-9 rounded-lg bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
+                <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
+                  <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
                     <HardDrive className="w-[18px] h-[18px]" strokeWidth={1.9} />
                   </div>
                   <div className="min-w-0 space-y-0.5">
@@ -262,8 +262,8 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-surface-subtle border border-border">
-                  <div className="w-9 h-9 rounded-lg bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
+                <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
+                  <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
                     <AudioLines className="w-[18px] h-[18px]" strokeWidth={1.9} />
                   </div>
                   <div className="min-w-0 space-y-0.5">
@@ -306,7 +306,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => onSelectTheme(opt.id)}
-                      className={`text-left p-3 rounded-xl border transition-all cursor-pointer flex flex-col gap-2.5 ${
+                      className={`text-left p-3 rounded-card border transition-all cursor-pointer flex flex-col gap-2.5 ${
                         isActive
                           ? 'border-accent bg-accent-subtle/40 ring-1 ring-accent'
                           : 'border-border bg-surface-subtle hover:border-[var(--theme-border-hover)]'
@@ -314,7 +314,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                     >
                       {/* Miniature live theme preview consuming exact THEME_DESIGN_TOKENS */}
                       <div
-                        className="w-full h-16 rounded-lg p-2 flex flex-col justify-between overflow-hidden"
+                        className="w-full h-16 rounded-control p-2 flex flex-col justify-between overflow-hidden"
                         style={{
                           backgroundColor: tokens.appBg,
                           border: `1px solid ${tokens.border}`,
@@ -322,27 +322,27 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                       >
                         <div className="flex items-center justify-between gap-1.5">
                           <div
-                            className="h-2 w-12 rounded-sm"
+                            className="h-2 w-12 rounded-pill"
                             style={{ backgroundColor: tokens.textPrimary, opacity: 0.85 }}
                           />
                           <div
-                            className="h-2.5 w-6 rounded-sm"
+                            className="h-2.5 w-6 rounded-pill"
                             style={{ backgroundColor: tokens.accent }}
                           />
                         </div>
                         <div
-                          className="rounded-md p-1.5 flex items-center justify-between gap-1.5"
+                          className="rounded-control p-1.5 flex items-center justify-between gap-1.5"
                           style={{
                             backgroundColor: tokens.surface,
                             border: `1px solid ${tokens.border}`,
                           }}
                         >
                           <div
-                            className="h-1.5 w-16 rounded-sm"
+                            className="h-1.5 w-16 rounded-pill"
                             style={{ backgroundColor: tokens.textSecondary, opacity: 0.7 }}
                           />
                           <div
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            className="w-2.5 h-2.5 rounded-pill shrink-0"
                             style={{ backgroundColor: tokens.successText }}
                           />
                         </div>
@@ -382,10 +382,10 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               {/* Daily XP Goal Picker */}
-              <div className="p-3.5 rounded-xl bg-surface-subtle border border-border space-y-2.5">
+              <div className="p-3.5 rounded-card bg-surface-subtle border border-border space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-primary">Meta diária de XP</span>
-                  <span className="text-xs font-mono font-bold text-accent px-2 py-0.5 rounded-lg bg-accent-subtle border border-accent-subtle-border">
+                  <span className="text-xs font-mono font-bold text-accent px-2 py-0.5 rounded-pill bg-accent-subtle border border-accent-subtle-border">
                     {dailyGoalXP} XP/dia
                   </span>
                 </div>
@@ -398,7 +398,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                         key={preset.xp}
                         type="button"
                         onClick={() => onUpdateDailyGoalXP(preset.xp)}
-                        className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer ${
+                        className={`px-2 py-2 rounded-control border text-center transition-colors cursor-pointer ${
                           selected
                             ? 'bg-accent text-accent-contrast border-transparent font-bold shadow-xs'
                             : 'bg-surface hover:bg-surface-hover text-primary border-border font-medium'
@@ -419,7 +419,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               {/* Foreign Language Picker */}
-              <div className="p-3.5 rounded-xl bg-surface-subtle border border-border flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-card bg-surface-subtle border border-border flex items-center justify-between gap-3">
                 <span className="text-xs font-semibold text-primary shrink-0">
                   Língua Estrangeira
                 </span>
@@ -431,7 +431,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                         key={lang}
                         type="button"
                         onClick={() => onSelectForeignLanguage(lang)}
-                        className={`px-2.5 py-1.5 rounded-lg border text-xs text-center transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-control border text-xs text-center transition-colors cursor-pointer ${
                           selected
                             ? 'bg-accent text-accent-contrast border-transparent font-bold shadow-xs'
                             : 'bg-surface hover:bg-surface-hover text-primary border-border font-medium'
@@ -445,9 +445,9 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               {/* Library Shortcut */}
-              <div className="p-3.5 rounded-xl bg-surface-subtle border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-3.5 rounded-card bg-surface-subtle border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-surface border border-border text-accent flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-control bg-surface border border-border text-accent flex items-center justify-center shrink-0">
                     <Database className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
@@ -465,7 +465,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDatabaseManager}
-                  className="px-3.5 py-2 rounded-lg theme-btn-secondary text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  className="px-3.5 py-2 rounded-control theme-btn-secondary text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
                 >
                   Abrir Biblioteca
                 </button>
@@ -488,9 +488,9 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               {/* Optional Google Sync Card */}
-              <div className="p-4 rounded-xl bg-surface-subtle border border-border space-y-3">
+              <div className="p-4 rounded-card bg-surface-subtle border border-border space-y-3">
                 <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-surface border border-border text-accent flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-control bg-surface border border-border text-accent flex items-center justify-center shrink-0">
                     {isGoogleConnected ? (
                       <CheckCircle2 className="w-4 h-4 text-success" />
                     ) : (
@@ -520,7 +520,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                       onClose();
                       onOpenAccountModal();
                     }}
-                    className="w-full py-2 px-3.5 rounded-lg theme-btn-secondary text-xs font-semibold cursor-pointer transition-colors"
+                    className="w-full py-2 px-3.5 rounded-control theme-btn-secondary text-xs font-semibold cursor-pointer transition-colors"
                   >
                     Conectar conta Google
                   </button>
@@ -537,7 +537,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             {Array.from({ length: TOTAL_STEPS }).map((_, idx) => (
               <span
                 key={idx}
-                className={`h-1.5 rounded-full transition-all ${
+                className={`h-1.5 rounded-pill transition-all ${
                   idx === step
                     ? 'w-5 bg-accent'
                     : idx < step
@@ -553,7 +553,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-surface hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-control bg-surface hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Voltar</span>
@@ -564,7 +564,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
               >
                 <span>Avançar</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -573,7 +573,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={handleComplete}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>Começar a estudar</span>

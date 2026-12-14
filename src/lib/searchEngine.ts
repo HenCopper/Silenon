@@ -14,13 +14,110 @@ export function normalizeText(text: string): string {
     .trim();
 }
 
+export const MAX_SEARCH_QUERY_LENGTH = 200;
+export const MAX_REGEX_PATTERN_LENGTH = 120;
+const MAX_TEXT_QUERY_TOKENS = 16;
+
 /**
- * Ultra-fast Inverted Index and Filter Engine using Uint32Array buffers
+ * Detects potentially abusive or catastrophic-backtracking (ReDoS) regex patterns
+ * such as nested quantifiers, backreferences, excessive quantifier counts, or oversized bounds.
+ */
+export function isUnsafeRegexPattern(pattern: string): boolean {
+  if (!pattern || pattern.length > MAX_REGEX_PATTERN_LENGTH) {
+    return true;
+  }
+
+  // Reject backreferences (\1 .. \9)
+  if (/(?:^|[^\\])(?:\\\\)*\\[1-9]/.test(pattern)) {
+    return true;
+  }
+
+  // Reject overly large numeric quantifiers like {100,} or {50,200}
+  const rangeQuantifierRegex = /\{(\d+)(?:,(\d*))?\}/g;
+  let rangeMatch: RegExpExecArray | null;
+  while ((rangeMatch = rangeQuantifierRegex.exec(pattern)) !== null) {
+    const min = Number(rangeMatch[1]);
+    const max = rangeMatch[2] ? Number(rangeMatch[2]) : min;
+    if (min > 25 || max > 50) {
+      return true;
+    }
+  }
+
+  // Track group nesting depth, total quantifiers, and nested quantifiers inside quantified groups
+  let inCharClass = false;
+  let escaped = false;
+  let totalQuantifiers = 0;
+  const groupHasInnerQuantifier: boolean[] = [];
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      if (groupHasInnerQuantifier.length >= 4) {
+        return true;
+      }
+      groupHasInnerQuantifier.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadInner = groupHasInnerQuantifier.pop() ?? false;
+      const next = pattern[i + 1];
+      const isQuantifiedGroup = next === '+' || next === '*' || next === '{';
+      if (isQuantifiedGroup) {
+        if (hadInner) {
+          return true;
+        }
+        // Mark parent group as containing a quantified construct
+        for (let g = 0; g < groupHasInnerQuantifier.length; g++) {
+          groupHasInnerQuantifier[g] = true;
+        }
+      } else if (hadInner) {
+        for (let g = 0; g < groupHasInnerQuantifier.length; g++) {
+          groupHasInnerQuantifier[g] = true;
+        }
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{') {
+      totalQuantifiers += 1;
+      if (totalQuantifiers > 10) {
+        return true;
+      }
+      // Reject consecutive quantifiers like a++ or a**
+      const prev = pattern[i - 1];
+      if (prev === '+' || prev === '*') {
+        return true;
+      }
+      for (let g = 0; g < groupHasInnerQuantifier.length; g++) {
+        groupHasInnerQuantifier[g] = true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Ultra-fast Facet Index and Filter Engine using Uint32Array buffers
  * Designed to handle 10,000+ questions with sub-millisecond filtering and minimal GC churn.
  */
 export class FastSearchEngine {
   private questions: Question[] = [];
-  private tokenIndex = new Map<string, Uint32Array>();
   private databaseIndex = new Map<string, Uint32Array>();
   private subjectIndex = new Map<string, Uint32Array>();
   private examBoardIndex = new Map<string, Uint32Array>();
@@ -48,7 +145,6 @@ export class FastSearchEngine {
 
   public rebuildIndex(questions: Question[]) {
     this.questions = questions;
-    this.tokenIndex.clear();
     this.databaseIndex.clear();
     this.subjectIndex.clear();
     this.examBoardIndex.clear();
@@ -58,7 +154,6 @@ export class FastSearchEngine {
     this.rawTexts = new Array(questions.length);
     this.contentHashes = new Array(questions.length);
 
-    const tempTokenMap = new Map<string, number[]>();
     const tempDbMap = new Map<string, number[]>();
     const tempSubjectMap = new Map<string, number[]>();
     const tempBoardMap = new Map<string, number[]>();
@@ -128,22 +223,7 @@ export class FastSearchEngine {
       ].join('\n');
 
       this.rawTexts[i] = searchableContent;
-      const norm = normalizeText(searchableContent);
-      this.normalizedTexts[i] = norm;
-
-      // Extract unique words (length >= 2)
-      const words = norm.split(/[\s,.;:!?()[\]{}'"`/\\-]+/);
-      const uniqueWords = new Set<string>();
-      for (const w of words) {
-        if (w.length >= 2) {
-          uniqueWords.add(w);
-        }
-      }
-
-      for (const w of uniqueWords) {
-        if (!tempTokenMap.has(w)) tempTokenMap.set(w, []);
-        tempTokenMap.get(w)!.push(i);
-      }
+      this.normalizedTexts[i] = normalizeText(searchableContent);
     }
 
     // Convert temporary number[] to static typed buffers Uint32Array for memory efficiency
@@ -161,9 +241,6 @@ export class FastSearchEngine {
     }
     for (const [key, list] of tempTopicMap.entries()) {
       this.topicIndex.set(key, new Uint32Array(list));
-    }
-    for (const [key, list] of tempTokenMap.entries()) {
-      this.tokenIndex.set(key, new Uint32Array(list));
     }
 
     this.subjects = Array.from(subjectSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
@@ -269,7 +346,7 @@ export class FastSearchEngine {
 
     // 6. Text / Regex Query Filter
     if (filters.searchQuery && filters.searchQuery.trim().length > 0) {
-      const rawQuery = filters.searchQuery.trim();
+      const rawQuery = filters.searchQuery.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
       let isRegex = !!filters.isRegexSearch;
       let regexPattern = rawQuery;
       let regexFlags = 'i';
@@ -287,8 +364,12 @@ export class FastSearchEngine {
       }
 
       if (isRegex) {
+        if (isUnsafeRegexPattern(regexPattern)) {
+          return [];
+        }
         try {
-          const finalFlags = regexFlags.includes('i') ? regexFlags : regexFlags + 'i';
+          const sanitizedFlags = regexFlags.replace(/[^imsu]/g, '');
+          const finalFlags = sanitizedFlags.includes('i') ? sanitizedFlags : sanitizedFlags + 'i';
           const rx = new RegExp(regexPattern, finalFlags);
           for (let i = 0; i < total; i++) {
             if (!matched[i]) continue;
@@ -301,13 +382,14 @@ export class FastSearchEngine {
           }
         } catch {
           // Incomplete / invalid regex syntax during user typing: match nothing
-          for (let i = 0; i < total; i++) {
-            matched[i] = 0;
-          }
+          return [];
         }
       } else {
         const queryNorm = normalizeText(rawQuery);
-        const queryTokens = queryNorm.split(/[\s,.;:!?()[\]{}'"`/\\-]+/).filter(t => t.length > 0);
+        const queryTokens = queryNorm
+          .split(/[\s,.;:!?()[\]{}'"`/\\-]+/)
+          .filter((t) => t.length > 0)
+          .slice(0, MAX_TEXT_QUERY_TOKENS);
 
         for (let i = 0; i < total; i++) {
           if (!matched[i]) continue;

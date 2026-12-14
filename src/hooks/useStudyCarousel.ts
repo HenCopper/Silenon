@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { StudyMode } from '../types/question';
 import { useHorizontalCarousel } from './useHorizontalCarousel';
 
-export const MODE_KEYS: StudyMode[] = ['practice', 'srs', 'error_notebook', 'simulado', 'metrics'];
+export const MODE_KEYS: StudyMode[] = ['practice', 'error_notebook', 'map', 'simulado', 'metrics'];
 export const LAST_ACTIVE_MODE_STORAGE_KEY = 'silenon_last_active_mode_v1';
 
 export function parseSavedStudyMode(raw: string | null | undefined): StudyMode | null {
@@ -12,14 +12,16 @@ export function parseSavedStudyMode(raw: string | null | undefined): StudyMode |
     case 'practice':
     case 'pratica':
     case 'prática':
-      return 'practice';
     case 'srs':
     case 'fixacao':
     case 'fixação':
-      return 'srs';
+      return 'practice';
     case 'error_notebook':
     case 'erros':
       return 'error_notebook';
+    case 'map':
+    case 'mapa':
+      return 'map';
     case 'simulado':
       return 'simulado';
     case 'metrics':
@@ -104,13 +106,14 @@ export function useStudyCarousel({
   const activeModeIndex = Math.max(0, MODE_KEYS.indexOf(currentMode));
 
   const {
-    dragProgress: modeDragProgress,
-    setDragProgress: setModeDragProgress,
+    dragChannel: modeDragChannel,
     handleDragProgress: handleModeDragProgress,
+    resetDragProgress: resetModeDragProgress,
     isTransitioning: isModeTransitioning,
     setIsTransitioning: setIsModeTransitioning,
     isDragging,
     carouselContainerRef,
+    carouselTrackRef,
     containerWidth,
     continuousPos,
     pixelOffset,
@@ -122,6 +125,12 @@ export function useStudyCarousel({
     enableContentSwipe: false,
     transitionDurationMs: 320,
     measureDeps: [currentMode],
+    onTrackDragUpdate: (_pos, dragging) => {
+      for (const slide of slideRefs.current) {
+        if (!slide) continue;
+        slide.style.contentVisibility = dragging ? 'visible' : '';
+      }
+    },
     onBeforeIndexChange: () => {
       if (onBeforeModeChangeRef.current) {
         onBeforeModeChangeRef.current(currentModeRef.current);
@@ -137,7 +146,7 @@ export function useStudyCarousel({
 
   const handleSelectMode = useCallback(
     (newMode: StudyMode) => {
-      setModeDragProgress(null);
+      resetModeDragProgress();
       if (newMode === currentModeRef.current) return;
       if (onBeforeModeChangeRef.current) {
         onBeforeModeChangeRef.current(currentModeRef.current);
@@ -145,7 +154,7 @@ export function useStudyCarousel({
       setIsModeTransitioning(true);
       setCurrentMode(newMode);
     },
-    [setIsModeTransitioning, setModeDragProgress]
+    [setIsModeTransitioning, resetModeDragProgress]
   );
 
   // Sync mode with URL query parameter and persist active study mode
@@ -169,12 +178,13 @@ export function useStudyCarousel({
     currentMode,
     setCurrentMode,
     handleSelectMode,
-    modeDragProgress,
+    modeDragChannel,
     handleModeDragProgress,
     isModeTransitioning,
     setIsModeTransitioning,
     isDragging,
     carouselContainerRef,
+    carouselTrackRef,
     rightVeilRef,
     slideRefs,
     containerWidth,

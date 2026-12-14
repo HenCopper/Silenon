@@ -134,7 +134,7 @@ function summarizeDomElementTarget(target: EventTarget | null): string {
     interactiveEl.getAttribute?.('title') ||
     interactiveEl.getAttribute?.('placeholder') ||
     '';
-  const rawText = (aria || interactiveEl.innerText || interactiveEl.textContent || '')
+  const rawText = (aria || interactiveEl.textContent || '')
     .replace(/\s+/g, ' ')
     .trim();
   const shortLabel = rawText ? ` "${rawText.slice(0, 60)}"` : '';

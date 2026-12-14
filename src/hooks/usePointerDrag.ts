@@ -7,6 +7,46 @@ export interface PillGeometry {
   height: number;
 }
 
+export interface ExternalDragProgress {
+  activeIndex: number;
+  offsetFraction: number;
+  isDragging: boolean;
+}
+
+export type DragProgressListener = (progress: ExternalDragProgress | null) => void;
+
+export interface DragProgressChannel {
+  getCurrent: () => ExternalDragProgress | null;
+  publish: (progress: ExternalDragProgress | null) => void;
+  subscribe: (listener: DragProgressListener) => () => void;
+}
+
+export function createDragProgressChannel(): DragProgressChannel {
+  let current: ExternalDragProgress | null = null;
+  const listeners = new Set<DragProgressListener>();
+  return {
+    getCurrent: () => current,
+    publish: (next) => {
+      current = next;
+      listeners.forEach((listener) => listener(next));
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+interface CachedItemRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  center: number;
+}
+
 export interface TrackSnapDragProgressInfo {
   progress: number;
   closestIndex: number;
@@ -15,15 +55,19 @@ export interface TrackSnapDragProgressInfo {
   segmentProgress: number;
   clampedLeft: number;
   clampedCenter: number;
+  itemWidth: number;
 }
 
 export interface UseTrackSnapDragOptions {
   itemCount: number;
   activeIndex: number;
   containerRef?: React.RefObject<HTMLElement | null>;
+  indicatorRef?: React.RefObject<HTMLElement | null>;
+  indicatorAxis?: 'both' | 'x';
   getItemElement: (index: number) => HTMLElement | null;
   dragThreshold?: number;
-  externalProgress?: { activeIndex: number; offsetFraction: number; isDragging: boolean } | null;
+  externalProgress?: ExternalDragProgress | null;
+  externalProgressChannel?: DragProgressChannel | null;
   onDragMove?: (info: TrackSnapDragProgressInfo) => void;
   onSnap?: (finalIndex: number) => void;
   onDragEnd?: (hasDragged: boolean, closestIndex: number) => void;
@@ -42,17 +86,50 @@ export interface UseTrackSnapDragReturn {
   handlePointerCancel: (e: React.PointerEvent) => void;
 }
 
+function interpolateRects(
+  items: CachedItemRect[],
+  progress: number
+): PillGeometry | null {
+  if (items.length === 0) return null;
+  const maxIdx = items.length - 1;
+  const p = Math.max(0, Math.min(maxIdx, progress));
+  const fromIdx = Math.floor(p);
+  const toIdx = Math.min(maxIdx, fromIdx + 1);
+  const t = p - fromIdx;
+
+  const from = items[fromIdx];
+  const to = items[toIdx];
+  if (!from || !to) return null;
+
+  const fromRight = from.left + from.width;
+  const toRight = to.left + to.width;
+  const interpLeft = from.left * (1 - t) + to.left * t;
+  const interpRight = fromRight * (1 - t) + toRight * t;
+  const interpTop = from.top * (1 - t) + to.top * t;
+  const interpHeight = from.height * (1 - t) + to.height * t;
+
+  return {
+    left: Math.round(interpLeft),
+    top: Math.round(interpTop),
+    width: Math.round(interpRight - interpLeft),
+    height: Math.round(interpHeight),
+  };
+}
+
 /**
  * Hook para trilhos com elementos segmentados e indicador deslizante com snap (snapping pointer drag).
- * Usado por DraggableModeSwitcher, DraggableThemeSwitcher e SliderSelector.
+ * Atualiza o indicador diretamente no DOM via requestAnimationFrame durante o arraste (60 FPS, zero setState por pixel).
  */
 export function useTrackSnapDrag({
   itemCount,
   activeIndex,
   containerRef,
+  indicatorRef,
+  indicatorAxis = 'both',
   getItemElement,
   dragThreshold = 4,
   externalProgress,
+  externalProgressChannel,
   onDragMove,
   onSnap,
   onDragEnd,
@@ -60,17 +137,28 @@ export function useTrackSnapDrag({
 }: UseTrackSnapDragOptions): UseTrackSnapDragReturn {
   const [pillGeometry, setPillGeometry] = useState<PillGeometry | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [dragProgress, setDragProgress] = useState<number | null>(null);
   const [closestIndex, setClosestIndex] = useState<number>(activeIndex);
 
   const isDraggingRef = useRef(false);
   const isPointerDownRef = useRef(false);
   const hasDraggedRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const startXRef = useRef(0);
   const startLeftRef = useRef(0);
   const startIndexRef = useRef(activeIndex);
   const startCenterRef = useRef(0);
   const closestIndexRef = useRef(activeIndex);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+
+  const cachedItemsRef = useRef<CachedItemRect[]>([]);
+  const pendingGeomRef = useRef<PillGeometry | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const externalDraggingRef = useRef(false);
+  const windowListenersCleanupRef = useRef<(() => void) | null>(null);
+
+  const externalProgressRef = useRef(externalProgress);
+  externalProgressRef.current = externalProgress;
 
   const getItemElementRef = useRef(getItemElement);
   getItemElementRef.current = getItemElement;
@@ -81,63 +169,192 @@ export function useTrackSnapDrag({
   const onDragEndRef = useRef(onDragEnd);
   onDragEndRef.current = onDragEnd;
 
-  // Sincroniza a geometria física do pill com base no elemento DOM do botão ativo
-  const syncGeometry = useCallback((idx: number = activeIndex) => {
-    const el = getItemElementRef.current(idx);
-    if (!el) return;
-    setPillGeometry({
-      left: Math.round(el.offsetLeft),
-      top: Math.round(el.offsetTop),
-      width: Math.round(el.offsetWidth),
-      height: Math.round(el.offsetHeight),
-    });
-  }, [activeIndex]);
+  const isExternalDragActive = useCallback(() => {
+    if (externalDraggingRef.current) return true;
+    if (externalProgressRef.current?.isDragging) return true;
+    if (externalProgressChannel?.getCurrent()?.isDragging) return true;
+    return false;
+  }, [externalProgressChannel]);
 
-  // Sincronização externa (ex: carrossel em transição ou arrasto de páginas)
-  useLayoutEffect(() => {
-    if (isDraggingRef.current) return;
+  const measureAllItems = useCallback((): CachedItemRect[] => {
+    const rects: CachedItemRect[] = [];
+    for (let i = 0; i < itemCount; i++) {
+      const el = getItemElementRef.current(i);
+      if (el) {
+        const left = el.offsetLeft;
+        const top = el.offsetTop;
+        const width = el.offsetWidth;
+        const height = el.offsetHeight;
+        rects.push({
+          left,
+          top,
+          width,
+          height,
+          center: left + width / 2,
+        });
+      } else {
+        rects.push({ left: 0, top: 0, width: 0, height: 0, center: 0 });
+      }
+    }
+    cachedItemsRef.current = rects;
+    return rects;
+  }, [itemCount]);
 
-    if (externalProgress && externalProgress.isDragging && itemCount > 0) {
-      const p = Math.max(0, Math.min(itemCount - 1, externalProgress.activeIndex + externalProgress.offsetFraction));
-      const fromIdx = Math.floor(p);
-      const toIdx = Math.min(itemCount - 1, fromIdx + 1);
-      const t = p - fromIdx;
+  const applyIndicatorToDOM = useCallback(
+    (geom: PillGeometry, disableTransition: boolean) => {
+      const el = indicatorRef?.current;
+      if (!el) return;
+      if (disableTransition) {
+        el.style.transition = 'none';
+      }
+      if (indicatorAxis === 'x') {
+        el.style.transform = `translate3d(${geom.left}px, 0, 0)`;
+        el.style.width = `${geom.width}px`;
+      } else {
+        el.style.transform = `translate3d(${geom.left}px, ${geom.top}px, 0)`;
+        el.style.width = `${geom.width}px`;
+        el.style.height = `${geom.height}px`;
+      }
+    },
+    [indicatorRef, indicatorAxis]
+  );
 
-      const bFrom = getItemElementRef.current(fromIdx);
-      const bTo = getItemElementRef.current(toIdx);
+  const cancelPendingRaf = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pendingGeomRef.current = null;
+  }, []);
 
-      if (bFrom && bTo) {
-        const fromLeft = bFrom.offsetLeft;
-        const fromRight = bFrom.offsetLeft + bFrom.offsetWidth;
-        const toLeft = bTo.offsetLeft;
-        const toRight = bTo.offsetLeft + bTo.offsetWidth;
-
-        const interpLeft = fromLeft * (1 - t) + toLeft * t;
-        const interpRight = fromRight * (1 - t) + toRight * t;
-        const interpWidth = interpRight - interpLeft;
-        const interpTop = bFrom.offsetTop * (1 - t) + bTo.offsetTop * t;
-        const interpHeight = bFrom.offsetHeight * (1 - t) + bTo.offsetHeight * t;
-
-        setPillGeometry({
-          left: Math.round(interpLeft),
-          top: Math.round(interpTop),
-          width: Math.round(interpWidth),
-          height: Math.round(interpHeight),
+  const scheduleIndicatorUpdate = useCallback(
+    (geom: PillGeometry) => {
+      pendingGeomRef.current = geom;
+      if (indicatorRef?.current) {
+        if (rafIdRef.current === null) {
+          rafIdRef.current = requestAnimationFrame(() => {
+            rafIdRef.current = null;
+            const next = pendingGeomRef.current;
+            if (next) {
+              applyIndicatorToDOM(next, true);
+            }
+          });
+        }
+      } else if (rafIdRef.current === null) {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          const next = pendingGeomRef.current;
+          if (next) {
+            setPillGeometry(next);
+          }
         });
       }
-    } else {
-      syncGeometry(activeIndex);
-    }
-  }, [externalProgress, activeIndex, itemCount, syncGeometry]);
+    },
+    [indicatorRef, applyIndicatorToDOM]
+  );
 
-  // ResizeObserver no container e nos botões filhos para manter ancoragem exata mesmo quando classes internas mudam
+  // Sincroniza a geometria física do pill com base no elemento DOM do botão ativo
+  const syncGeometry = useCallback(
+    (idx: number = activeIndexRef.current) => {
+      const el = getItemElementRef.current(idx);
+      if (!el) return;
+      const next: PillGeometry = {
+        left: Math.round(el.offsetLeft),
+        top: Math.round(el.offsetTop),
+        width: Math.round(el.offsetWidth),
+        height: Math.round(el.offsetHeight),
+      };
+      if (indicatorRef?.current) {
+        indicatorRef.current.style.transition = '';
+        applyIndicatorToDOM(next, false);
+      }
+      setPillGeometry((prev) =>
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.width === next.width &&
+        prev.height === next.height
+          ? prev
+          : next
+      );
+    },
+    [indicatorRef, applyIndicatorToDOM]
+  );
+
+  // Sincroniza quando activeIndex ou itemCount mudam (fora de arraste)
+  useLayoutEffect(() => {
+    if (isDraggingRef.current || isExternalDragActive()) return;
+    setClosestIndex(activeIndex);
+    closestIndexRef.current = activeIndex;
+    syncGeometry(activeIndex);
+  }, [activeIndex, itemCount, syncGeometry, isExternalDragActive]);
+
+  // Suporte legado a externalProgress por prop (sem recriar ResizeObserver)
+  useLayoutEffect(() => {
+    if (isDraggingRef.current) return;
+    if (externalProgress && externalProgress.isDragging && itemCount > 0) {
+      if (!externalDraggingRef.current) {
+        externalDraggingRef.current = true;
+        measureAllItems();
+      }
+      const p = externalProgress.activeIndex + externalProgress.offsetFraction;
+      const geom = interpolateRects(cachedItemsRef.current, p);
+      if (geom) {
+        scheduleIndicatorUpdate(geom);
+      }
+    } else if (externalDraggingRef.current && !externalProgressChannel?.getCurrent()?.isDragging) {
+      externalDraggingRef.current = false;
+      cancelPendingRaf();
+      syncGeometry(activeIndexRef.current);
+    }
+  }, [
+    externalProgress,
+    externalProgressChannel,
+    itemCount,
+    measureAllItems,
+    scheduleIndicatorUpdate,
+    cancelPendingRaf,
+    syncGeometry,
+  ]);
+
+  // Canal de sincronizacao externa 60 FPS (zero setState por pixel)
+  useEffect(() => {
+    if (!externalProgressChannel) return;
+    return externalProgressChannel.subscribe((progress) => {
+      if (isDraggingRef.current) return;
+      if (progress && progress.isDragging && itemCount > 0) {
+        if (!externalDraggingRef.current) {
+          externalDraggingRef.current = true;
+          measureAllItems();
+        }
+        const p = progress.activeIndex + progress.offsetFraction;
+        const geom = interpolateRects(cachedItemsRef.current, p);
+        if (geom) {
+          scheduleIndicatorUpdate(geom);
+        }
+      } else if (externalDraggingRef.current) {
+        externalDraggingRef.current = false;
+        cancelPendingRaf();
+        syncGeometry(activeIndexRef.current);
+      }
+    });
+  }, [
+    externalProgressChannel,
+    itemCount,
+    measureAllItems,
+    scheduleIndicatorUpdate,
+    cancelPendingRaf,
+    syncGeometry,
+  ]);
+
+  // ResizeObserver estável (sem externalProgress nas dependências)
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
     const container = containerRef?.current;
 
     const observer = new ResizeObserver(() => {
-      if (!isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
-        syncGeometry(activeIndex);
+      if (!isDraggingRef.current && !isExternalDragActive()) {
+        syncGeometry(activeIndexRef.current);
       }
     });
 
@@ -155,8 +372,8 @@ export function useTrackSnapDrag({
     if (typeof document !== 'undefined' && 'fonts' in document && document.fonts) {
       void document.fonts.ready
         .then(() => {
-          if (!cancelled && !isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
-            syncGeometry(activeIndex);
+          if (!cancelled && !isDraggingRef.current && !isExternalDragActive()) {
+            syncGeometry(activeIndexRef.current);
           }
         })
         .catch(() => {});
@@ -166,72 +383,67 @@ export function useTrackSnapDrag({
       cancelled = true;
       observer.disconnect();
     };
-  }, [containerRef, activeIndex, itemCount, syncGeometry, externalProgress]);
+  }, [containerRef, itemCount, syncGeometry, isExternalDragActive]);
 
-  // Window resize fallback
+  // Window resize fallback estável (sem externalProgress nas dependências)
   useEffect(() => {
     const handleResize = () => {
-      if (!isDraggingRef.current && (!externalProgress || !externalProgress.isDragging)) {
-        syncGeometry(activeIndex);
+      if (!isDraggingRef.current && !isExternalDragActive()) {
+        syncGeometry(activeIndexRef.current);
       }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [activeIndex, syncGeometry, externalProgress]);
+  }, [syncGeometry, isExternalDragActive]);
 
-  const handlePointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0 || itemCount === 0) return;
-    const currentBtn = getItemElementRef.current(activeIndex);
-    if (!currentBtn) return;
-
-    isPointerDownRef.current = true;
-    hasDraggedRef.current = false;
-    startXRef.current = e.clientX;
-    startLeftRef.current = currentBtn.offsetLeft;
-    startIndexRef.current = activeIndex;
-    startCenterRef.current = currentBtn.offsetLeft + currentBtn.offsetWidth / 2;
-    closestIndexRef.current = activeIndex;
-    setClosestIndex(activeIndex);
-  };
-
-  const processDragMove = useCallback((clientX: number) => {
-    if (!isPointerDownRef.current) return;
-    const delta = clientX - startXRef.current;
-
-    if (!hasDraggedRef.current && Math.abs(delta) > dragThreshold) {
-      hasDraggedRef.current = true;
-      isDraggingRef.current = true;
-      setIsDragging(true);
+  const detachWindowListeners = useCallback(() => {
+    if (windowListenersCleanupRef.current) {
+      windowListenersCleanupRef.current();
+      windowListenersCleanupRef.current = null;
     }
+  }, []);
 
-    if (hasDraggedRef.current && itemCount > 0) {
-      const firstBtn = getItemElementRef.current(0);
-      const lastBtn = getItemElementRef.current(itemCount - 1);
-      const currentBtn = getItemElementRef.current(startIndexRef.current) || firstBtn;
-      if (!firstBtn || !lastBtn || !currentBtn) return;
+  const processDragMove = useCallback(
+    (clientX: number) => {
+      if (!isPointerDownRef.current) return;
+      const items = cachedItemsRef.current;
+      if (items.length === 0) return;
 
-      const centers: number[] = [];
-      for (let i = 0; i < itemCount; i++) {
-        const b = getItemElementRef.current(i);
-        centers.push(b ? b.offsetLeft + b.offsetWidth / 2 : 0);
+      const delta = clientX - startXRef.current;
+
+      if (!hasDraggedRef.current && Math.abs(delta) > dragThreshold) {
+        hasDraggedRef.current = true;
+        isDraggingRef.current = true;
+        if (indicatorRef?.current) {
+          indicatorRef.current.style.transition = 'none';
+        }
+        setIsDragging(true);
       }
 
-      const startCenter = startCenterRef.current || (currentBtn.offsetLeft + currentBtn.offsetWidth / 2);
-      const targetCenter = startCenter + delta;
-      const minCenter = centers[0];
-      const maxCenter = centers[itemCount - 1];
+      if (!hasDraggedRef.current) return;
+
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      const startItem = items[startIndexRef.current] ?? firstItem;
+      const count = items.length;
+
+      const targetCenter = startCenterRef.current + delta;
+      const minCenter = firstItem.center;
+      const maxCenter = lastItem.center;
       const clampedCenter = Math.max(minCenter, Math.min(maxCenter, targetCenter));
 
       let p = 0;
       if (clampedCenter <= minCenter) {
         p = 0;
       } else if (clampedCenter >= maxCenter) {
-        p = itemCount - 1;
+        p = count - 1;
       } else {
-        for (let i = 0; i < itemCount - 1; i++) {
-          if (clampedCenter >= centers[i] && clampedCenter <= centers[i + 1]) {
-            const segDist = centers[i + 1] - centers[i];
-            const t = segDist > 0 ? (clampedCenter - centers[i]) / segDist : 0;
+        for (let i = 0; i < count - 1; i++) {
+          const c0 = items[i].center;
+          const c1 = items[i + 1].center;
+          if (clampedCenter >= c0 && clampedCenter <= c1) {
+            const segDist = c1 - c0;
+            const t = segDist > 0 ? (clampedCenter - c0) / segDist : 0;
             p = i + t;
             break;
           }
@@ -239,68 +451,49 @@ export function useTrackSnapDrag({
       }
 
       const fromIdx = Math.floor(p);
-      const toIdx = Math.min(itemCount - 1, fromIdx + 1);
+      const toIdx = Math.min(count - 1, fromIdx + 1);
       const segmentProgress = p - fromIdx;
 
-      const bFrom = getItemElementRef.current(fromIdx) || currentBtn;
-      const bTo = getItemElementRef.current(toIdx) || currentBtn;
-
-      const minLeft = firstBtn.offsetLeft;
-      const maxLeft = lastBtn.offsetLeft;
-      const rawLeft = startLeftRef.current + delta;
-      const clampedLeft = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+      const minLeft = firstItem.left;
+      const maxLeft = lastItem.left;
+      const clampedLeft = Math.max(minLeft, Math.min(maxLeft, startLeftRef.current + delta));
 
       let calculatedClosest = 0;
       if (useContinuousInterpolation) {
-        calculatedClosest = Math.max(0, Math.min(itemCount - 1, Math.round(p)));
+        calculatedClosest = Math.max(0, Math.min(count - 1, Math.round(p)));
       } else {
-        // Encontra o botão com centro mais próximo do centro atual do pill
         let minDistance = Infinity;
-        const currentPillCenter = clampedLeft + currentBtn.offsetWidth / 2;
-        for (let i = 0; i < itemCount; i++) {
-          const btn = getItemElementRef.current(i);
-          if (btn) {
-            const btnCenter = btn.offsetLeft + btn.offsetWidth / 2;
-            const dist = Math.abs(currentPillCenter - btnCenter);
-            if (dist < minDistance) {
-              minDistance = dist;
-              calculatedClosest = i;
-            }
+        const currentPillCenter = clampedLeft + startItem.width / 2;
+        for (let i = 0; i < count; i++) {
+          const dist = Math.abs(currentPillCenter - items[i].center);
+          if (dist < minDistance) {
+            minDistance = dist;
+            calculatedClosest = i;
           }
         }
       }
 
       closestIndexRef.current = calculatedClosest;
-      setClosestIndex(calculatedClosest);
-      setDragProgress(p);
 
+      let nextGeom: PillGeometry;
       if (useContinuousInterpolation) {
-        const fromLeft = bFrom.offsetLeft;
-        const fromRight = bFrom.offsetLeft + bFrom.offsetWidth;
-        const toLeft = bTo.offsetLeft;
-        const toRight = bTo.offsetLeft + bTo.offsetWidth;
-
-        const interpLeft = fromLeft * (1 - segmentProgress) + toLeft * segmentProgress;
-        const interpRight = fromRight * (1 - segmentProgress) + toRight * segmentProgress;
-        const interpWidth = interpRight - interpLeft;
-        const interpTop = bFrom.offsetTop * (1 - segmentProgress) + bTo.offsetTop * segmentProgress;
-        const interpHeight = bFrom.offsetHeight * (1 - segmentProgress) + bTo.offsetHeight * segmentProgress;
-
-        setPillGeometry({
-          left: Math.round(interpLeft),
-          top: Math.round(interpTop),
-          width: Math.round(interpWidth),
-          height: Math.round(interpHeight),
-        });
+        nextGeom = interpolateRects(items, p) ?? {
+          left: Math.round(startItem.left),
+          top: Math.round(startItem.top),
+          width: Math.round(startItem.width),
+          height: Math.round(startItem.height),
+        };
       } else {
-        const targetBtn = getItemElementRef.current(calculatedClosest) || firstBtn;
-        setPillGeometry({
+        const target = items[calculatedClosest] ?? firstItem;
+        nextGeom = {
           left: Math.round(clampedLeft),
-          top: Math.round(targetBtn.offsetTop),
-          width: Math.round(targetBtn.offsetWidth),
-          height: Math.round(targetBtn.offsetHeight),
-        });
+          top: Math.round(target.top),
+          width: Math.round(target.width),
+          height: Math.round(target.height),
+        };
       }
+
+      scheduleIndicatorUpdate(nextGeom);
 
       if (onDragMoveRef.current) {
         onDragMoveRef.current({
@@ -311,91 +504,144 @@ export function useTrackSnapDrag({
           segmentProgress,
           clampedLeft,
           clampedCenter,
+          itemWidth: items[calculatedClosest]?.width ?? startItem.width,
         });
       }
-    }
-  }, [dragThreshold, itemCount, useContinuousInterpolation]);
+    },
+    [dragThreshold, indicatorRef, scheduleIndicatorUpdate, useContinuousInterpolation]
+  );
 
   const endDragGesture = useCallback(() => {
     if (!isPointerDownRef.current && !isDraggingRef.current) return;
+    detachWindowListeners();
+    cancelPendingRaf();
+
     isPointerDownRef.current = false;
-    setDragProgress(null);
+    activePointerIdRef.current = null;
 
     const hadDragged = hasDraggedRef.current;
     const finalClosest = closestIndexRef.current;
 
     hasDraggedRef.current = false;
+    const wasDragging = isDraggingRef.current;
     isDraggingRef.current = false;
-    setIsDragging(false);
+
+    if (indicatorRef?.current) {
+      indicatorRef.current.style.transition = '';
+    }
+
+    if (wasDragging) {
+      setIsDragging(false);
+    }
+    setClosestIndex(finalClosest);
 
     if (onDragEndRef.current) {
       onDragEndRef.current(hadDragged, finalClosest);
     }
 
     if (hadDragged) {
+      syncGeometry(finalClosest);
       if (onSnapRef.current) {
         onSnapRef.current(finalClosest);
       }
     } else {
-      syncGeometry(activeIndex);
+      syncGeometry(activeIndexRef.current);
     }
-  }, [activeIndex, syncGeometry]);
+  }, [detachWindowListeners, cancelPendingRaf, indicatorRef, syncGeometry]);
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    processDragMove(e.clientX);
-  };
-
-  const handlePointerUp = (e: React.PointerEvent) => {
-    try {
-      const target = e.currentTarget as HTMLElement;
-      if (target.hasPointerCapture(e.pointerId)) {
-        target.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore
-    }
-    endDragGesture();
-  };
-
-  const handlePointerCancel = (e: React.PointerEvent) => {
-    try {
-      const target = e.currentTarget as HTMLElement;
-      if (target.hasPointerCapture(e.pointerId)) {
-        target.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore
-    }
-    endDragGesture();
-  };
-
-  // Listeners globais no window como rede de segurança para garantir término do arraste
+  // Limpeza ao desmontar
   useEffect(() => {
-    const handleGlobalPointerMove = (e: PointerEvent) => {
-      if (isPointerDownRef.current) {
-        processDragMove(e.clientX);
-      }
-    };
-    const handleGlobalPointerUp = () => {
-      if (isPointerDownRef.current || isDraggingRef.current) {
-        endDragGesture();
-      }
-    };
-
-    window.addEventListener('pointermove', handleGlobalPointerMove);
-    window.addEventListener('pointerup', handleGlobalPointerUp);
-    window.addEventListener('pointercancel', handleGlobalPointerUp);
-
     return () => {
-      window.removeEventListener('pointermove', handleGlobalPointerMove);
-      window.removeEventListener('pointerup', handleGlobalPointerUp);
-      window.removeEventListener('pointercancel', handleGlobalPointerUp);
+      detachWindowListeners();
+      cancelPendingRaf();
     };
-  }, [processDragMove, endDragGesture]);
+  }, [detachWindowListeners, cancelPendingRaf]);
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0 || itemCount === 0) return;
+
+      // Medir e cachear geometria de todos os itens uma única vez no pointerdown
+      const rects = measureAllItems();
+      const currentRect = rects[activeIndexRef.current];
+      if (!currentRect) return;
+
+      detachWindowListeners();
+
+      isPointerDownRef.current = true;
+      hasDraggedRef.current = false;
+      activePointerIdRef.current = e.pointerId;
+      startXRef.current = e.clientX;
+      startLeftRef.current = currentRect.left;
+      startIndexRef.current = activeIndexRef.current;
+      startCenterRef.current = currentRect.center;
+      closestIndexRef.current = activeIndexRef.current;
+
+      const handleWindowMove = (ev: PointerEvent) => {
+        if (activePointerIdRef.current !== null && ev.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        processDragMove(ev.clientX);
+      };
+
+      const handleWindowUp = (ev: PointerEvent) => {
+        if (activePointerIdRef.current !== null && ev.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        endDragGesture();
+      };
+
+      window.addEventListener('pointermove', handleWindowMove, { passive: true });
+      window.addEventListener('pointerup', handleWindowUp);
+      window.addEventListener('pointercancel', handleWindowUp);
+
+      windowListenersCleanupRef.current = () => {
+        window.removeEventListener('pointermove', handleWindowMove);
+        window.removeEventListener('pointerup', handleWindowUp);
+        window.removeEventListener('pointercancel', handleWindowUp);
+      };
+    },
+    [itemCount, measureAllItems, detachWindowListeners, processDragMove, endDragGesture]
+  );
+
+  // Fonte única de pointermove: listener global anexado no pointerdown (evita disparo duplicado)
+  const handlePointerMove = useCallback((_e: React.PointerEvent) => {
+    // Intencionalmente vazio para evitar duplicidade com o listener único de window anexado no pointerdown
+  }, []);
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      try {
+        const target = e.currentTarget as HTMLElement;
+        if (target.hasPointerCapture(e.pointerId)) {
+          target.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      endDragGesture();
+    },
+    [endDragGesture]
+  );
+
+  const handlePointerCancel = useCallback(
+    (e: React.PointerEvent) => {
+      try {
+        const target = e.currentTarget as HTMLElement;
+        if (target.hasPointerCapture(e.pointerId)) {
+          target.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      endDragGesture();
+    },
+    [endDragGesture]
+  );
 
   return {
     isDragging,
-    dragProgress,
+    dragProgress: null,
     closestIndex,
     pillGeometry,
     syncGeometry,

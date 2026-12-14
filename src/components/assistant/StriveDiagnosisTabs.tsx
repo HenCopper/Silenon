@@ -47,11 +47,11 @@ export const StriveDiagnosisTab: React.FC<StriveDiagnosisTabProps> = ({
         ) : diagnosis ? (
           <div className="space-y-4">
             <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-border space-y-2 shadow-xs">
-              <div className="flex items-center justify-between text-[11px] text-muted">
-                <span className="font-semibold text-accent uppercase tracking-wider">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0 text-[11px] text-muted">
+                <span className="font-semibold text-accent uppercase tracking-wider min-w-0">
                   Síntese do Desempenho
                 </span>
-                <span>Atualizado {formatRelativeTime(diagnosis.generatedAt)}</span>
+                <span className="shrink-0">Atualizado {formatRelativeTime(diagnosis.generatedAt)}</span>
               </div>
               <p className="text-xs sm:text-sm text-primary leading-relaxed font-medium">
                 {diagnosis.summary}
@@ -102,9 +102,9 @@ export const StriveDiagnosisTab: React.FC<StriveDiagnosisTabProps> = ({
                     key={idx}
                     className="p-3.5 rounded-xl bg-surface border border-border space-y-1.5 shadow-2xs"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-primary">{item.topic}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-surface-subtle border border-border text-muted">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className="text-xs font-bold text-primary min-w-0 break-words">{item.topic}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-surface-subtle border border-border text-muted shrink-0">
                         {item.subject}
                       </span>
                     </div>

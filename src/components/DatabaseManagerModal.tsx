@@ -112,9 +112,45 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
   const [installingCatalogId, setInstallingCatalogId] = useState<string | null>(null);
   const [isOfflineTipOpen, setIsOfflineTipOpen] = useState<boolean>(false);
   const offlineTipRef = useRef<HTMLDivElement>(null);
+  const catalogAbortControllerRef = useRef<AbortController | null>(null);
+  const installAbortControllerRef = useRef<AbortController | null>(null);
+  const reloadTimeoutRef = useRef<number | null>(null);
 
-  // Reset internal state to original RAM state whenever modal opens or closes
+  const abortPendingRequests = () => {
+    if (catalogAbortControllerRef.current) {
+      catalogAbortControllerRef.current.abort();
+      catalogAbortControllerRef.current = null;
+    }
+    if (installAbortControllerRef.current) {
+      installAbortControllerRef.current.abort();
+      installAbortControllerRef.current = null;
+    }
+  };
+
+  const scheduleAppReload = () => {
+    if (reloadTimeoutRef.current !== null) {
+      window.clearTimeout(reloadTimeoutRef.current);
+    }
+    reloadTimeoutRef.current = window.setTimeout(() => {
+      reloadTimeoutRef.current = null;
+      window.location.reload();
+    }, 800);
+  };
+
+  // Abort pending requests and clear reload timer on unmount
   useEffect(() => {
+    return () => {
+      abortPendingRequests();
+      if (reloadTimeoutRef.current !== null) {
+        window.clearTimeout(reloadTimeoutRef.current);
+        reloadTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset internal state and abort in-flight requests whenever modal opens or closes
+  useEffect(() => {
+    abortPendingRequests();
     setFeedback(null);
     setShowConfirmRestore(false);
     setConfirmDeleteDb(null);
@@ -126,6 +162,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
     setActiveTab('library');
     setCatalogSearch('');
     setSelectedCatalogTag('Todos');
+    setIsLoadingCatalog(false);
     setInstallingCatalogId(null);
     setIsOfflineTipOpen(false);
   }, [isOpen]);
@@ -153,19 +190,45 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
 
   // Load Hub catalog when Explorar tab is opened
   const loadCatalog = async () => {
+    if (catalogAbortControllerRef.current) {
+      catalogAbortControllerRef.current.abort();
+      catalogAbortControllerRef.current = null;
+    }
+    const controller = new AbortController();
+    catalogAbortControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15_000);
+
     setIsLoadingCatalog(true);
     setCatalogError(null);
     try {
-      const items = await fetchHubCatalog();
+      const items = await fetchHubCatalog(controller.signal);
+      if (controller.signal.aborted || catalogAbortControllerRef.current !== controller) {
+        return;
+      }
       setCatalogItems(items);
       setSelectedCatalogId((prev) =>
         prev && items.some((item) => item.id === prev) ? prev : items[0]?.id ?? null
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Não foi possível carregar o catálogo.';
+      if (controller.signal.aborted && !timedOut) {
+        return;
+      }
+      const msg = timedOut
+        ? 'Tempo limite esgotado ao carregar o catálogo.'
+        : err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar o catálogo.';
       setCatalogError(msg);
     } finally {
-      setIsLoadingCatalog(false);
+      window.clearTimeout(timeoutId);
+      if (catalogAbortControllerRef.current === controller) {
+        catalogAbortControllerRef.current = null;
+        setIsLoadingCatalog(false);
+      }
     }
   };
 
@@ -220,10 +283,25 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
     );
   }, [filteredCatalogItems, selectedCatalogId]);
 
+  const totalAllQuestions = useMemo(
+    () => countUniqueQuestions(databases.flatMap((d) => d.questions)),
+    [databases]
+  );
+
+  const installedDbByCatalogId = useMemo(() => {
+    const map = new Map<string, QuestionDatabase>();
+    for (const item of catalogItems) {
+      const matched = findInstalledDatabaseForCatalogItem(item, databases);
+      if (matched) {
+        map.set(item.id, matched);
+      }
+    }
+    return map;
+  }, [catalogItems, databases]);
+
   if (!isOpen) return null;
 
   const existingNames = databases.map(d => d.name);
-  const totalAllQuestions = countUniqueQuestions(databases.flatMap(d => d.questions));
 
   // Unified JSON / ZIP file processor for both manual selection and drag-and-drop
   const processJsonFile = async (file: File) => {
@@ -295,9 +373,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
               message: res.message + ' Recarregando a aplicação...',
             });
             onRestoreBackupSuccess();
-            setTimeout(() => {
-              window.location.reload();
-            }, 800);
+            scheduleAppReload();
           } else {
             setFeedback({
               type: 'error',
@@ -420,18 +496,32 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
   };
 
   const handleInstallCatalogItem = async (item: HubCatalogItem) => {
-    if (installingCatalogId) return;
+    if (installingCatalogId || installAbortControllerRef.current) return;
+    const controller = new AbortController();
+    installAbortControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 45_000);
+
     setInstallingCatalogId(item.id);
     setFeedback(null);
     try {
-      const response = await fetch(item.zipUrl);
+      const response = await fetch(item.zipUrl, { signal: controller.signal });
       if (!response.ok) {
         throw new Error(`Falha ao baixar o caderno (HTTP ${response.status}).`);
       }
       const blob = await response.blob();
+      if (controller.signal.aborted || installAbortControllerRef.current !== controller) {
+        return;
+      }
       const filename = extractFilenameFromUrl(item.zipUrl);
       const file = new File([blob], filename, { type: 'application/zip' });
       const imported = await importQuestionBankFromZip(file);
+      if (controller.signal.aborted || installAbortControllerRef.current !== controller) {
+        return;
+      }
 
       onAddDatabase(
         {
@@ -451,13 +541,24 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         message: `"${item.title}" adicionado à sua Biblioteca (${imported.questions.length} questões).`,
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Não foi possível adicionar este caderno.';
+      if (controller.signal.aborted && !timedOut) {
+        return;
+      }
+      const msg = timedOut
+        ? 'Tempo limite esgotado ao baixar o caderno.'
+        : err instanceof Error
+          ? err.message
+          : 'Não foi possível adicionar este caderno.';
       setFeedback({
         type: 'error',
         message: msg,
       });
     } finally {
-      setInstallingCatalogId(null);
+      window.clearTimeout(timeoutId);
+      if (installAbortControllerRef.current === controller) {
+        installAbortControllerRef.current = null;
+        setInstallingCatalogId(null);
+      }
     }
   };
 
@@ -543,9 +644,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             message: res.message + ' Recarregando...',
           });
           onRestoreBackupSuccess();
-          setTimeout(() => {
-            window.location.reload();
-          }, 800);
+          scheduleAppReload();
         } else {
           setFeedback({
             type: 'error',
@@ -578,15 +677,15 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
-        className="theme-modal theme-modal-enter rounded-2xl max-w-3xl w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
+        className="theme-modal theme-modal-enter rounded-modal max-w-3xl w-full shadow-2xl relative my-auto max-h-[90vh] max-h-[90dvh] overflow-hidden flex flex-col"
       >
         {/* Drag & Drop Visual Overlay */}
         {isDraggingOver && (
           <div 
             id="drag-drop-modal-overlay"
-            className="absolute inset-0 z-50 bg-surface/95 flex flex-col items-center justify-center p-6 border-2 border-dashed border-accent rounded-2xl text-center pointer-events-none"
+            className="absolute inset-0 z-50 bg-surface/95 flex flex-col items-center justify-center p-6 border-2 border-dashed border-accent rounded-modal text-center pointer-events-none"
           >
-            <div className="p-4 bg-accent text-accent-contrast rounded-full mb-3 shadow-lg animate-bounce">
+            <div className="p-4 bg-accent text-accent-contrast rounded-pill mb-3 shadow-lg animate-bounce">
               <Upload className="w-8 h-8" />
             </div>
             <p className="text-base font-bold text-primary mb-1">
@@ -601,7 +700,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         {/* Modal Header (Fixed) */}
         <div className="p-4 sm:p-5 border-b border-border shrink-0 flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 theme-badge-accent rounded-lg shrink-0">
+            <div className="p-2 theme-badge-accent rounded-control shrink-0">
               <Library className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -622,7 +721,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           <button 
             id="close-db-manager-btn"
             onClick={onClose}
-            className="p-1.5 text-muted hover:text-primary rounded-lg hover:bg-surface-subtle transition-colors cursor-pointer shrink-0"
+            className="p-1.5 text-muted hover:text-primary rounded-control hover:bg-surface-subtle transition-colors cursor-pointer shrink-0"
             aria-label="Fechar Biblioteca"
           >
             <X className="w-5 h-5" />
@@ -633,7 +732,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         <div
           role="tablist"
           aria-label="Seções da Biblioteca"
-          className="px-4 sm:px-5 border-b border-border bg-surface-subtle flex items-center gap-5 shrink-0"
+          className="relative z-10 px-4 sm:px-5 bg-surface flex items-center gap-5 shrink-0"
         >
           <button
             type="button"
@@ -649,11 +748,11 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           >
             <Library className="w-3.5 h-3.5 shrink-0" />
             <span>Biblioteca</span>
-            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-md bg-surface border border-border text-secondary">
+            <span className="font-mono text-[10px] px-2 py-0.5 rounded-pill bg-surface border border-border text-secondary min-w-[24px] text-center">
               {databases.length}
             </span>
             {activeTab === 'library' && (
-              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full" />
+              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-pill" />
             )}
           </button>
 
@@ -672,20 +771,29 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             <Compass className="w-3.5 h-3.5 shrink-0" />
             <span>Explorar</span>
             {activeTab === 'explore' && (
-              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full" />
+              <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-pill" />
             )}
           </button>
+
+          <div
+            aria-hidden="true"
+            className="absolute top-full inset-x-0 h-6 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(to bottom, var(--theme-surface) 0%, transparent 100%)',
+            }}
+          />
         </div>
 
         {/* Modal Body (Scrollable with containment) */}
         <div
           style={{ scrollbarGutter: 'auto' }}
-          className="p-4 sm:p-6 overflow-y-auto overflow-x-hidden space-y-6 text-xs flex-1"
+          className="px-4 sm:px-6 pt-5 pb-8 overflow-y-auto overflow-x-hidden space-y-6 text-xs flex-1"
         >
           {/* Inline Feedback Alert (Errors only; Success renders as floating toast) */}
           {feedback && feedback.type === 'error' && (
             <div 
-              className="p-3 rounded-lg flex items-start gap-2.5 text-xs shrink-0 bg-danger-bg border border-danger-border text-danger"
+              className="p-3 rounded-control flex items-start gap-2.5 text-xs shrink-0 bg-danger-bg border border-danger-border text-danger"
             >
               <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <div className="flex-1">{feedback.message}</div>
@@ -694,7 +802,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
           
           {/* Processing File State */}
           {isProcessingFile && (
-            <div className="p-4 rounded-xl bg-surface-subtle border border-border flex items-center gap-3 text-xs text-primary animate-in fade-in duration-150">
+            <div className="p-4 rounded-card bg-surface-subtle border border-border flex items-center gap-3 text-xs text-primary animate-in fade-in duration-150">
               <RefreshCw className="w-4 h-4 text-accent animate-spin shrink-0" />
               <div className="min-w-0">
                 <p className="font-semibold text-primary">
@@ -722,7 +830,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                           type="button"
                           onClick={() => setIsOfflineTipOpen((prev) => !prev)}
                           aria-expanded={isOfflineTipOpen}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle hover:bg-surface-hover border border-border text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-pill bg-surface-subtle hover:bg-surface-hover border border-border text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer"
                         >
                           <Info className="w-3 h-3 text-accent shrink-0" />
                           <span>Estudo offline</span>
@@ -731,7 +839,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                           <div
                             role="dialog"
                             aria-label="Como funciona o estudo offline"
-                            className="absolute left-0 top-full mt-1.5 z-40 w-64 sm:w-72 p-3 rounded-xl bg-surface border border-border shadow-xl text-[11px] text-secondary leading-relaxed space-y-1.5 animate-in fade-in duration-150"
+                            className="absolute left-0 top-full mt-1.5 z-40 w-64 sm:w-72 p-3 rounded-card bg-surface border border-border shadow-xl text-[11px] text-secondary leading-relaxed space-y-1.5 animate-in fade-in duration-150"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-primary">
@@ -764,8 +872,8 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     value={catalogSearch}
                     onChange={(e) => setCatalogSearch(e.target.value)}
                     aria-label="Buscar cadernos para explorar"
-                    placeholder={showTips ? 'Buscar por nome, banca ou ano...' : ''}
-                    className="w-full pl-8 pr-7 py-1.5 theme-input placeholder:text-secondary/60 rounded-lg text-xs"
+                    placeholder="Buscar por nome, banca ou ano..."
+                    className="w-full pl-8 pr-7 py-1.5 theme-input placeholder:text-secondary/60 rounded-control text-xs"
                   />
                   {catalogSearch && (
                     <button
@@ -795,7 +903,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                         type="button"
                         aria-pressed={isTagActive}
                         onClick={() => setSelectedCatalogTag(tag)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer select-none ${
+                        className={`px-3 py-1 rounded-pill text-[11px] font-medium transition-colors cursor-pointer select-none ${
                           isTagActive
                             ? 'bg-accent text-accent-contrast font-semibold shadow-2xs'
                             : 'bg-surface-subtle text-secondary border border-border hover:text-primary hover:bg-surface-hover'
@@ -809,23 +917,23 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
               )}
 
               {isLoadingCatalog ? (
-                <div className="p-10 rounded-xl border border-border bg-surface-subtle flex flex-col items-center justify-center gap-2.5 text-center">
+                <div className="p-10 rounded-card border border-border bg-surface-subtle flex flex-col items-center justify-center gap-2.5 text-center">
                   <Loader2 className="w-5 h-5 text-accent animate-spin" />
                   <p className="text-xs text-secondary">Carregando catálogo de cadernos...</p>
                 </div>
               ) : catalogError ? (
-                <div className="p-6 rounded-xl border border-danger-border bg-danger-bg text-center space-y-2.5">
+                <div className="p-6 rounded-card border border-danger-border bg-danger-bg text-center space-y-2.5">
                   <p className="text-xs font-medium text-danger">{catalogError}</p>
                   <button
                     type="button"
                     onClick={() => void loadCatalog()}
-                    className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                    className="theme-btn-secondary px-3 py-1.5 rounded-control text-xs font-medium cursor-pointer"
                   >
                     Tentar novamente
                   </button>
                 </div>
               ) : filteredCatalogItems.length === 0 ? (
-                <div className="p-8 rounded-xl border border-dashed border-border bg-surface-subtle text-center space-y-2">
+                <div className="p-8 rounded-card border border-dashed border-border bg-surface-subtle text-center space-y-2">
                   <BookOpen className="w-5 h-5 text-muted mx-auto" />
                   <p className="text-xs font-semibold text-primary">Nenhum caderno encontrado</p>
                   {(catalogSearch || selectedCatalogTag !== 'Todos') && (
@@ -845,10 +953,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
                   {/* Left: Selected Item Details Panel */}
                   {selectedCatalogItem && (() => {
-                    const installedDb = findInstalledDatabaseForCatalogItem(
-                      selectedCatalogItem,
-                      databases
-                    );
+                    const installedDb = installedDbByCatalogId.get(selectedCatalogItem.id);
                     const isInstallingThis = installingCatalogId === selectedCatalogItem.id;
                     const safeSourceUrl =
                       selectedCatalogItem.sourceUrl &&
@@ -857,20 +962,20 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                         : null;
 
                     return (
-                      <div className="md:col-span-5 md:sticky md:top-0 p-4 rounded-xl border border-border bg-surface-subtle space-y-4">
+                      <div className="order-2 md:order-1 md:col-span-5 md:sticky md:top-0 p-4 rounded-card border border-border bg-surface-subtle space-y-4">
                         <div className="space-y-2">
                           <h5 className="font-bold text-sm text-primary leading-snug">
                             {selectedCatalogItem.title}
                           </h5>
 
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-medium">
+                            <span className="px-2.5 py-0.5 rounded-pill bg-surface border border-border text-secondary font-medium">
                               {selectedCatalogItem.bank}
                             </span>
-                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-mono">
+                            <span className="px-2.5 py-0.5 rounded-pill bg-surface border border-border text-secondary font-mono">
                               {selectedCatalogItem.year}
                             </span>
-                            <span className="px-2 py-0.5 rounded-md bg-surface border border-border text-secondary font-mono">
+                            <span className="px-2.5 py-0.5 rounded-pill bg-surface border border-border text-secondary font-mono">
                               {selectedCatalogItem.questionCount} questões
                             </span>
                           </div>
@@ -888,7 +993,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                                 onSelectDatabase(installedDb.id);
                                 setActiveTab('library');
                               }}
-                              className="w-full py-2 px-3 rounded-lg theme-btn-secondary font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                              className="w-full py-2 px-3 rounded-control theme-btn-secondary font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               <Check className="w-3.5 h-3.5 text-success" />
                               <span>Disponível no aparelho — Abrir na Biblioteca</span>
@@ -898,7 +1003,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                               type="button"
                               disabled={Boolean(installingCatalogId)}
                               onClick={() => void handleInstallCatalogItem(selectedCatalogItem)}
-                              className="w-full py-2 px-3 rounded-lg theme-btn-accent font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              className="w-full py-2 px-3 rounded-control theme-btn-accent font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
                               {isInstallingThis ? (
                                 <>
@@ -919,7 +1024,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                               href={safeSourceUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="w-full py-2 px-3 rounded-lg border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              className="w-full py-2 px-3 rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <span>Fonte oficial</span>
                               <ExternalLink className="w-3 h-3 text-muted" />
@@ -931,65 +1036,63 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                   })()}
 
                   {/* Right: Vertical List of Notebooks */}
-                  <div className="md:col-span-7 flex flex-col gap-1.5">
+                  <div className="order-1 md:order-2 md:col-span-7 flex flex-col gap-1.5">
                     {filteredCatalogItems.map((item) => {
                       const isSelected = selectedCatalogItem?.id === item.id;
-                      const installedDb = findInstalledDatabaseForCatalogItem(item, databases);
+                      const installedDb = installedDbByCatalogId.get(item.id);
                       const isInstalled = Boolean(installedDb);
                       const isInstallingThis = installingCatalogId === item.id;
 
                       return (
                         <div
                           key={item.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => setSelectedCatalogId(item.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedCatalogId(item.id);
-                            }
-                          }}
-                          className={`px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                          className={`px-3.5 py-2.5 rounded-card border transition-all flex items-center justify-between gap-3 ${
                             isSelected
                               ? 'bg-accent-subtle border-accent shadow-xs'
                               : 'bg-surface border-border hover:border-border-strong hover:bg-surface-subtle'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCatalogId(item.id)}
+                            aria-pressed={isSelected}
+                            className="min-w-0 flex-1 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-control"
+                          >
                             <div className="font-semibold text-xs text-primary leading-snug truncate">
                               {item.title}
                             </div>
                             <div className="text-[11px] text-muted truncate mt-0.5">
                               {item.bank} · {item.year}
                             </div>
-                          </div>
+                          </button>
 
                           <button
                             type="button"
                             disabled={Boolean(installingCatalogId) && !isInstalled}
-                            onClick={(e) => {
-                              e.stopPropagation();
+                            onClick={() => {
                               setSelectedCatalogId(item.id);
-                              if (!isInstalled && !installingCatalogId) {
+                              if (installedDb) {
+                                onSelectDatabase(installedDb.id);
+                                setActiveTab('library');
+                              } else if (!installingCatalogId) {
                                 void handleInstallCatalogItem(item);
                               }
                             }}
                             title={
                               isInstalled
-                                ? 'Disponível no aparelho'
+                                ? 'Disponível no aparelho, abrir na Biblioteca'
                                 : isInstallingThis
                                 ? 'Baixando prova...'
                                 : 'Baixar prova'
                             }
                             aria-label={
                               isInstalled
-                                ? `${item.title} disponível no aparelho`
+                                ? `${item.title} disponível no aparelho, abrir na Biblioteca`
                                 : isInstallingThis
                                 ? `Baixando ${item.title}`
                                 : `Baixar ${item.title}`
                             }
-                            className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                            className={`w-8 h-8 rounded-control border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                               isInstalled
                                 ? 'bg-success-bg text-success border-success-border'
                                 : isInstallingThis
@@ -1017,10 +1120,10 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
             <>
               {/* SECTION A: STAGED UPLOAD & NAMING */}
               {stagedUpload ? (
-                <div className="p-4 bg-accent-subtle border border-accent/30 rounded-xl space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="p-4 bg-accent-subtle border border-accent/30 rounded-card space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-200">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <div className="p-1.5 rounded-lg bg-accent text-accent-contrast">
+                      <div className="p-1.5 rounded-control bg-accent text-accent-contrast">
                         <Tag className="w-4 h-4" />
                       </div>
                       <div>
@@ -1072,7 +1175,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                       value={stagedUpload.chosenName}
                       onChange={(e) => setStagedUpload({ ...stagedUpload, chosenName: e.target.value })}
                       placeholder="Ex: ENEM 2025 - Dia 2"
-                      className="w-full px-3 py-2 theme-input placeholder:text-secondary/60 rounded-lg text-xs"
+                      className="w-full px-3 py-2 theme-input placeholder:text-secondary/60 rounded-control text-xs"
                       autoFocus
                     />
                   </div>
@@ -1086,7 +1189,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                       className="sr-only"
                     />
                     <span
-                      className={`w-4 h-4 rounded-lg border transition-colors flex items-center justify-center shrink-0 ${
+                      className={`w-4 h-4 rounded-control border transition-colors flex items-center justify-center shrink-0 ${
                         stagedUpload.activateNow
                           ? 'bg-accent border-accent text-accent-contrast'
                           : 'bg-surface-subtle border-border-strong'
@@ -1102,14 +1205,14 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStagedUpload(null)}
-                      className="theme-btn-secondary px-3 py-1.5 rounded-lg cursor-pointer"
+                      className="theme-btn-secondary px-3 py-1.5 rounded-control cursor-pointer"
                     >
                       Cancelar
                     </button>
                     <button
                       type="button"
                       onClick={handleConfirmStagedUpload}
-                      className="theme-btn-accent flex items-center gap-1.5 px-4 py-1.5 rounded-lg font-medium transition-colors shadow-xs cursor-pointer"
+                      className="theme-btn-accent flex items-center gap-1.5 px-4 py-1.5 rounded-control font-medium transition-colors shadow-xs cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Salvar na Biblioteca</span>
@@ -1149,7 +1252,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     <button
                       id="add-json-bank-btn"
                       onClick={() => fileInputRef.current?.click()}
-                      className="theme-btn-accent flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+                      className="theme-btn-accent flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-control text-xs font-medium transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       <Upload className="w-3.5 h-3.5 shrink-0" />
                       <span>Adicionar Prova</span>
@@ -1162,10 +1265,10 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                 {confirmDeleteDb && (
                   <div 
                     id="delete-confirmation-banner"
-                    className="p-3.5 bg-danger-bg border border-danger-border rounded-xl space-y-3 animate-in fade-in slide-in-from-top-1 duration-150"
+                    className="p-3.5 bg-danger-bg border border-danger-border rounded-card space-y-3 animate-in fade-in slide-in-from-top-1 duration-150"
                   >
                     <div className="flex items-start gap-2.5">
-                      <div className="p-1.5 bg-danger text-danger-contrast rounded-lg shrink-0 mt-0.5">
+                      <div className="p-1.5 bg-danger text-danger-contrast rounded-control shrink-0 mt-0.5">
                         <Trash2 className="w-4 h-4" />
                       </div>
                       <div className="flex-1 text-xs">
@@ -1182,7 +1285,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteDb(null)}
-                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                        className="theme-btn-secondary px-3 py-1.5 rounded-control text-xs font-medium transition-colors cursor-pointer"
                       >
                         Cancelar
                       </button>
@@ -1198,7 +1301,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                             message: `Caderno "${dbToDelete.name}" (${dbToDelete.questions.length} questões) foi excluído com sucesso!`,
                           });
                         }}
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 bg-danger hover:opacity-90 text-danger-contrast rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 bg-danger hover:opacity-90 text-danger-contrast rounded-control text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Confirmar Exclusão</span>
@@ -1211,7 +1314,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                 {databases.length > 0 && (
                   <div 
                     onClick={() => onSelectDatabase('all')}
-                    className={`p-3 rounded-lg border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+                    className={`p-3 rounded-card border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
                       activeDatabaseId === 'all'
                         ? 'bg-accent-subtle border-accent/40'
                         : 'bg-surface-subtle border-border hover:border-border-strong'
@@ -1230,7 +1333,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     </div>
 
                     <div className="flex items-center justify-end gap-2 shrink-0 ml-auto">
-                      <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-lg bg-surface border border-border text-secondary">
+                      <span className="font-mono text-xs font-semibold px-2.5 py-0.5 rounded-pill bg-surface border border-border text-secondary">
                         {totalAllQuestions} questões
                       </span>
                       
@@ -1247,8 +1350,8 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
 
                 {/* Individual Notebooks Table or Empty State */}
                 {databases.length === 0 ? (
-                  <div className="p-8 text-center border-2 border-dashed border-border rounded-xl space-y-3 bg-surface-subtle">
-                    <div className="w-10 h-10 rounded-full bg-surface border border-border flex items-center justify-center mx-auto text-muted">
+                  <div className="p-8 text-center border-2 border-dashed border-border rounded-card space-y-3 bg-surface-subtle">
+                    <div className="w-10 h-10 rounded-pill bg-surface border border-border flex items-center justify-center mx-auto text-muted">
                       <Database className="w-5 h-5" />
                     </div>
                     <div>
@@ -1262,13 +1365,13 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       <button
                         onClick={() => setActiveTab('explore')}
-                        className="theme-btn-accent px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                        className="theme-btn-accent px-3 py-1.5 rounded-control text-xs font-medium cursor-pointer"
                       >
                         Explorar Cadernos
                       </button>
                       <button
                         onClick={() => fileInputRef.current?.click()}
-                        className="theme-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                        className="theme-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-control text-xs font-medium cursor-pointer"
                       >
                         <span>Adicionar Prova</span>
                         <ExternalLink className="w-3 h-3 opacity-75 shrink-0" />
@@ -1294,7 +1397,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                             setIsProcessingFile(false);
                           }
                         }}
-                        className="theme-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                        className="theme-btn-secondary px-3 py-1.5 rounded-control text-xs font-medium cursor-pointer disabled:opacity-50"
                       >
                         {isProcessingFile ? 'Restaurando...' : 'Restaurar Padrão'}
                       </button>
@@ -1366,14 +1469,14 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                     />
                     <button
                       onClick={() => backupInputRef.current?.click()}
-                      className="theme-btn-secondary flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors text-center cursor-pointer whitespace-nowrap"
+                      className="theme-btn-secondary flex-1 sm:flex-none px-2.5 py-1.5 rounded-control text-xs font-medium transition-colors text-center cursor-pointer whitespace-nowrap"
                       title="Importar backup completo da biblioteca (silenon-biblioteca-completa-YYYY-MM-DD.json)"
                     >
                       Importar
                     </button>
                     <button
                       onClick={handleExportFullBackup}
-                      className="theme-btn-accent flex-1 sm:flex-none px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors shadow-xs text-center cursor-pointer whitespace-nowrap"
+                      className="theme-btn-accent flex-1 sm:flex-none px-2.5 py-1.5 rounded-control text-xs font-medium transition-colors shadow-xs text-center cursor-pointer whitespace-nowrap"
                       title="Exportar cadernos de questões junto com o histórico de respostas e estatísticas (silenon-biblioteca-completa-YYYY-MM-DD.json)"
                     >
                       Exportar Backup Completo
@@ -1386,7 +1489,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
 
                 {/* In-app Confirmation Banner for Restore */}
                 {showConfirmRestore && (
-                  <div className="p-3 bg-accent-subtle border border-accent/40 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in duration-150">
+                  <div className="p-3 bg-accent-subtle border border-accent/40 rounded-card flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in duration-150">
                     <div className="text-accent leading-snug">
                       Substituir todos os cadernos pelos <strong className="font-semibold">cadernos padrão (ENEM 2023, ENEM 2024 e ENEM 2025)</strong>?
                     </div>
@@ -1395,7 +1498,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                         type="button"
                         disabled={isProcessingFile}
                         onClick={() => setShowConfirmRestore(false)}
-                        className="theme-btn-secondary px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                        className="theme-btn-secondary px-2.5 py-1 rounded-control text-xs font-medium cursor-pointer disabled:opacity-50"
                       >
                         Cancelar
                       </button>
@@ -1422,7 +1525,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
                             setIsProcessingFile(false);
                           }
                         }}
-                        className="px-3 py-1 bg-accent hover:opacity-90 text-accent-contrast rounded-lg text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-50"
+                        className="px-3 py-1 bg-accent hover:opacity-90 text-accent-contrast rounded-control text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-50"
                       >
                         {isProcessingFile ? 'Restaurando...' : 'Confirmar Restauração'}
                       </button>
@@ -1436,8 +1539,16 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         </div>
 
         {/* Modal Footer Centralizado com Contador de Provas e Questões */}
-        <div className="p-3.5 sm:p-4 border-t border-border bg-surface-subtle flex items-center justify-center shrink-0">
-          <span className="px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-surface text-secondary border border-border shrink-0 whitespace-nowrap">
+        <div className="relative z-10 p-3.5 sm:p-4 bg-surface flex items-center justify-center shrink-0">
+          <div
+            aria-hidden="true"
+            className="absolute bottom-full inset-x-0 h-8 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(to top, var(--theme-surface) 0%, transparent 100%)',
+            }}
+          />
+          <span className="px-3 py-1 rounded-pill text-[11px] font-mono bg-surface-subtle text-secondary border border-border shrink-0 whitespace-nowrap">
             {databases.length} {databases.length === 1 ? 'prova' : 'provas'} • {totalAllQuestions} {totalAllQuestions === 1 ? 'questão' : 'questões'}
           </span>
         </div>
@@ -1448,7 +1559,7 @@ export const DatabaseManagerModal: React.FC<DatabaseManagerModalProps> = ({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-xl bg-success-bg border border-success-border text-success shadow-xl flex items-start gap-2.5 text-xs animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className="fixed bottom-5 right-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-card bg-success-bg border border-success-border text-success shadow-xl flex items-start gap-2.5 text-xs animate-in fade-in slide-in-from-bottom-2 duration-150"
         >
           <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
           <div className="flex-1 leading-snug font-medium">{feedback.message}</div>

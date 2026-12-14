@@ -637,7 +637,7 @@ export class OttoGeminiLiveSession {
             name,
             response: {
               result:
-                'Ação ignorada pelas regras pedagógicas (só é permitido riscar alternativa incorreta discutida explicitamente pelo aluno).',
+                'Ação ignorada pelas regras pedagógicas (somente é permitido riscar alternativa incorreta discutida explicitamente pelo aluno).',
             },
           });
         }

@@ -131,7 +131,8 @@ service cloud.firestore {
     }
 
     function isValidUserSyncData(data) {
-      return data.keys().hasOnly([
+      return data.keys().hasAll(['userId', 'lastSyncedAt'])
+        && data.keys().hasOnly([
           'userId',
           'lastSyncedAt',
           'stats',
@@ -149,8 +150,22 @@ service cloud.firestore {
           'ivB64',
           'cipherB64'
         ])
-        && data.userId is string && data.userId.size() <= 128
-        && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 50;
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.lastSyncedAt is string && data.lastSyncedAt.size() > 0 && data.lastSyncedAt.size() <= 50
+        && (!('stats' in data) || data.stats is map)
+        && (!('srsItemsJson' in data) || (data.srsItemsJson is string && data.srsItemsJson.size() <= 900000))
+        && (!('answersJson' in data) || (data.answersJson is string && data.answersJson.size() <= 900000))
+        && (!('bookmarksJson' in data) || (data.bookmarksJson is string && data.bookmarksJson.size() <= 900000))
+        && (!('dbId' in data) || (data.dbId is string && data.dbId.size() > 0 && data.dbId.size() <= 128))
+        && (!('safeId' in data) || (data.safeId is string && data.safeId.size() > 0 && data.safeId.size() <= 128))
+        && (!('chunkIndex' in data) || (data.chunkIndex is number && data.chunkIndex >= 0))
+        && (!('totalChunks' in data) || (data.totalChunks is number && data.totalChunks >= 1))
+        && (!('payload' in data) || (data.payload is string && data.payload.size() <= 900000))
+        && (!('databaseIds' in data) || (data.databaseIds is list && data.databaseIds.size() <= 200 && (data.databaseIds.size() == 0 || data.databaseIds[0] is string)))
+        && (!('chunkCounts' in data) || data.chunkCounts is map)
+        && (!('saltB64' in data) || (data.saltB64 is string && data.saltB64.size() <= 512))
+        && (!('ivB64' in data) || (data.ivB64 is string && data.ivB64.size() <= 512))
+        && (!('cipherB64' in data) || (data.cipherB64 is string && data.cipherB64.size() <= 900000));
     }
 
     function isValidReport(data) {

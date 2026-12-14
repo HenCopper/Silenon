@@ -2,9 +2,9 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   GoogleGenAI,
+  GenerateContentConfig,
   GenerateContentResponse,
   ThinkingLevel,
 } from '@google/genai';
@@ -12,7 +12,27 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function parseCliFlag(flagName: string): string | undefined {
+  const args = process.argv.slice(2);
+  const prefix = `--${flagName}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === `--${flagName}` && i + 1 < args.length) {
+      return args[i + 1];
+    }
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
+const parsedCliPort = Number(parseCliFlag('port'));
+const PORT =
+  Number.isFinite(parsedCliPort) && parsedCliPort > 0
+    ? parsedCliPort
+    : Number(process.env.PORT) || 3000;
+const HOST = parseCliFlag('host') || process.env.HOST || '0.0.0.0';
 
 interface IncomingAIMessage {
   role: 'system' | 'user' | 'assistant';
@@ -32,6 +52,129 @@ interface GeminiAttemptLog {
   finishReason?: string;
   error?: string;
   durationMs: number;
+}
+
+interface ServerError extends Error {
+  status?: number;
+  isAttemptTimeout?: boolean;
+  isClientAbort?: boolean;
+}
+
+type GeminiContentPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+interface GeminiCandidatePartLike {
+  text?: string;
+  thought?: boolean;
+}
+
+interface GroqChatCompletionResponse {
+  model?: string;
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+    };
+  }>;
+}
+
+type FirestoreRestValue =
+  | { nullValue: null }
+  | { booleanValue: boolean }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { stringValue: string };
+
+interface FirestoreRestUpdateWrite {
+  update: {
+    name: string;
+    fields: Record<string, FirestoreRestValue>;
+  };
+  currentDocument?: { exists: boolean };
+  updateMask?: { fieldPaths: string[] };
+}
+
+interface FirestoreRestTransformWrite {
+  transform: {
+    document: string;
+    fieldTransforms: Array<{
+      fieldPath: string;
+      increment: { integerValue: string };
+    }>;
+  };
+}
+
+type FirestoreRestWrite = FirestoreRestUpdateWrite | FirestoreRestTransformWrite;
+
+interface IncomingTelemetrySession {
+  sessionId?: unknown;
+  visitorId?: unknown;
+  userHash?: unknown;
+  appVersion?: unknown;
+  deviceType?: unknown;
+  isPwa?: unknown;
+  online?: unknown;
+  startedAt?: unknown;
+  lastSeenAt?: unknown;
+  dateKey?: unknown;
+  userAgent?: unknown;
+  path?: unknown;
+}
+
+interface IncomingTelemetryEvent {
+  eventId?: unknown;
+  type?: unknown;
+  sessionId?: unknown;
+  visitorId?: unknown;
+  userHash?: unknown;
+  detail?: unknown;
+  createdAt?: unknown;
+  dateKey?: unknown;
+}
+
+interface IncomingTelemetryPayload {
+  session?: IncomingTelemetrySession;
+  events?: unknown;
+  event?: unknown;
+}
+
+type FlushableResponse = express.Response & {
+  flushHeaders?: () => void;
+  flush?: () => void;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getErrorStatus(err: unknown): number | undefined {
+  if (!isRecord(err) && !(err instanceof Error)) return undefined;
+  const candidate = (err as { status?: unknown }).status;
+  return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : undefined;
+}
+
+function getErrorMessage(err: unknown, fallback = ''): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (isRecord(err) && typeof err.message === 'string' && err.message) return err.message;
+  if (typeof err === 'string' && err) return err;
+  return fallback || (err !== undefined && err !== null ? String(err) : '');
+}
+
+function isClientAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return Boolean((err as { isClientAbort?: unknown }).isClientAbort);
+}
+
+function createServerError(
+  message: string,
+  extra?: Partial<Pick<ServerError, 'name' | 'status' | 'isAttemptTimeout' | 'isClientAbort'>>
+): ServerError {
+  const err: ServerError = new Error(message);
+  if (extra?.name) err.name = extra.name;
+  if (extra?.status !== undefined) err.status = extra.status;
+  if (extra?.isAttemptTimeout !== undefined) err.isAttemptTimeout = extra.isAttemptTimeout;
+  if (extra?.isClientAbort !== undefined) err.isClientAbort = extra.isClientAbort;
+  return err;
 }
 
 function createByokGenAIClient(clientApiKey: string): GoogleGenAI {
@@ -90,9 +233,9 @@ function resolveThinkingLevelEnum(rawLevel?: string): ThinkingLevel | undefined 
   return undefined;
 }
 
-function isModelNotFoundOrUnsupportedError(err: any): boolean {
-  const status = err?.status;
-  const msg = String(err?.message || '').toLowerCase();
+function isModelNotFoundOrUnsupportedError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  const msg = getErrorMessage(err).toLowerCase();
   return (
     status === 404 ||
     msg.includes('404') ||
@@ -103,9 +246,9 @@ function isModelNotFoundOrUnsupportedError(err: any): boolean {
   );
 }
 
-function isThinkingRejectedError(err: any): boolean {
-  const status = err?.status;
-  const msg = String(err?.message || '').toLowerCase();
+function isThinkingRejectedError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  const msg = getErrorMessage(err).toLowerCase();
   return (
     status === 400 ||
     msg.includes('thinking') ||
@@ -115,8 +258,9 @@ function isThinkingRejectedError(err: any): boolean {
   );
 }
 
-function isAttemptTimeoutError(err: any): boolean {
-  return Boolean(err?.isAttemptTimeout) || String(err?.message || '').includes('SDK_ATTEMPT_TIMEOUT');
+function isAttemptTimeoutError(err: unknown): boolean {
+  const isFlagged = Boolean(err && typeof err === 'object' && (err as { isAttemptTimeout?: unknown }).isAttemptTimeout);
+  return isFlagged || getErrorMessage(err).includes('SDK_ATTEMPT_TIMEOUT');
 }
 
 function callWithAttemptTimeout<T>(
@@ -127,10 +271,12 @@ function callWithAttemptTimeout<T>(
   return new Promise<T>((resolve, reject) => {
     const signal = options?.signal;
     if (signal?.aborted) {
-      const abortErr: any = new Error('Requisição cancelada pelo cliente.');
-      abortErr.name = 'AbortError';
-      abortErr.isClientAbort = true;
-      reject(abortErr);
+      reject(
+        createServerError('Requisição cancelada pelo cliente.', {
+          name: 'AbortError',
+          isClientAbort: true,
+        })
+      );
       return;
     }
 
@@ -146,10 +292,12 @@ function callWithAttemptTimeout<T>(
       if (settled) return;
       settled = true;
       cleanup();
-      const abortErr: any = new Error('Requisição cancelada pelo cliente.');
-      abortErr.name = 'AbortError';
-      abortErr.isClientAbort = true;
-      reject(abortErr);
+      reject(
+        createServerError('Requisição cancelada pelo cliente.', {
+          name: 'AbortError',
+          isClientAbort: true,
+        })
+      );
     };
 
     if (signal) {
@@ -165,12 +313,15 @@ function callWithAttemptTimeout<T>(
       } catch {
         // Ignore abort callback errors
       }
-      const timeoutErr: any = new Error(
-        `SDK_ATTEMPT_TIMEOUT: Tentativa excedeu ${Math.round(timeoutMs / 1000)}s (${timeoutMs}ms).`
+      reject(
+        createServerError(
+          `SDK_ATTEMPT_TIMEOUT: Tentativa excedeu ${Math.round(timeoutMs / 1000)}s (${timeoutMs}ms).`,
+          {
+            status: 504,
+            isAttemptTimeout: true,
+          }
+        )
       );
-      timeoutErr.status = 504;
-      timeoutErr.isAttemptTimeout = true;
-      reject(timeoutErr);
     }, timeoutMs);
 
     promise
@@ -220,7 +371,7 @@ function buildGeminiContentsAndSystemInstruction(
     .replace(/^\[Horário da mensagem:[^\]]*\]\s*/i, '')
     .trim();
 
-  const parts: Array<Record<string, any>> = [];
+  const parts: GeminiContentPart[] = [];
   if (Array.isArray(attachments)) {
     for (const att of attachments) {
       if (att && typeof att.mimeType === 'string' && typeof att.data === 'string') {
@@ -314,6 +465,20 @@ async function startServer() {
 
   const reportRateLimiter = createMemoryRateLimiter({ windowMs: 10 * 60_000, max: 5 });
   const telemetryRateLimiter = createMemoryRateLimiter({ windowMs: 60_000, max: 40 });
+  const aiRateLimiter = createMemoryRateLimiter({ windowMs: 60_000, max: 60 });
+  const enforceAiRateLimit: express.RequestHandler = (req, res, next) => {
+    const rateLimit = aiRateLimiter(getClientIp(req));
+    if (!rateLimit.allowed) {
+      res.setHeader('Retry-After', String(rateLimit.retryAfterSec));
+      res.status(429).json({
+        error: 'Muitas requisições de IA em pouco tempo. Aguarde alguns segundos e tente novamente.',
+        status: 'rate_limited',
+        retryAfterSec: rateLimit.retryAfterSec,
+      });
+      return;
+    }
+    next();
+  };
 
   const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
   const readFirebaseAppletConfig = (): {
@@ -334,8 +499,10 @@ async function startServer() {
     }
   };
 
-  const toFirestoreRestFields = (obj: Record<string, any>): Record<string, any> => {
-    const fields: Record<string, any> = {};
+  const toFirestoreRestFields = (
+    obj: Record<string, unknown>
+  ): Record<string, FirestoreRestValue> => {
+    const fields: Record<string, FirestoreRestValue> = {};
     for (const [key, val] of Object.entries(obj)) {
       if (val === undefined) continue;
       if (val === null) {
@@ -358,7 +525,11 @@ async function startServer() {
     try {
       const rateLimit = telemetryRateLimiter(getClientIp(req));
       if (!rateLimit.allowed) {
-        res.status(200).json({ status: 'rate_limited' });
+        res.setHeader('Retry-After', String(rateLimit.retryAfterSec));
+        res.status(429).json({
+          status: 'rate_limited',
+          retryAfterSec: rateLimit.retryAfterSec,
+        });
         return;
       }
 
@@ -368,29 +539,30 @@ async function startServer() {
         return;
       }
 
-      let payload: any = req.body;
-      if (typeof payload === 'string') {
+      let rawPayload: unknown = req.body;
+      if (typeof rawPayload === 'string') {
         try {
-          payload = JSON.parse(payload);
+          rawPayload = JSON.parse(rawPayload) as unknown;
         } catch {
-          payload = {};
+          rawPayload = {};
         }
       }
-      if (!payload || typeof payload !== 'object') {
+      if (!isRecord(rawPayload)) {
         res.status(200).json({ status: 'empty' });
         return;
       }
+      const payload: IncomingTelemetryPayload = rawPayload;
 
       const baseDocPath = `projects/${fbCfg.projectId}/databases/${fbCfg.firestoreDatabaseId}/documents`;
       const commitUrl = `https://firestore.googleapis.com/v1/${baseDocPath}:commit?key=${encodeURIComponent(
         fbCfg.apiKey
       )}`;
 
-      const writes: any[] = [];
+      const writes: FirestoreRestWrite[] = [];
 
       // 1. Optional session upsert
-      const s = payload.session;
-      if (s && typeof s === 'object' && typeof s.sessionId === 'string' && s.sessionId.trim()) {
+      const s = isRecord(payload.session) ? (payload.session as IncomingTelemetrySession) : null;
+      if (s && typeof s.sessionId === 'string' && s.sessionId.trim()) {
         const cleanSession = {
           sessionId: String(s.sessionId).slice(0, 128),
           visitorId: String(s.visitorId || 'vis_anon').slice(0, 128),
@@ -423,9 +595,9 @@ async function startServer() {
       }
 
       // 2. Queued events + daily increments
-      const rawEvents = Array.isArray(payload.events)
+      const rawEvents: unknown[] = Array.isArray(payload.events)
         ? payload.events.slice(0, 40)
-        : payload.event && typeof payload.event === 'object'
+        : isRecord(payload.event)
         ? [payload.event]
         : [];
 
@@ -450,8 +622,9 @@ async function startServer() {
         'app_crash',
       ]);
 
-      for (const ev of rawEvents) {
-        if (!ev || typeof ev !== 'object') continue;
+      for (const rawEv of rawEvents) {
+        if (!isRecord(rawEv)) continue;
+        const ev: IncomingTelemetryEvent = rawEv;
         const eventId = String(ev.eventId || '').trim().slice(0, 128);
         const type = String(ev.type || '').trim();
         if (!eventId || !allowedTypes.has(type)) continue;
@@ -565,8 +738,8 @@ async function startServer() {
       const targetPath = path.resolve(__dirname, 'carousel-diagnostic.json');
       fs.writeFileSync(targetPath, JSON.stringify(req.body ?? {}, null, 2));
       res.status(200).json({ status: 'ok' });
-    } catch (e: any) {
-      res.status(500).json({ error: e?.message || 'Failed to write diagnostic report' });
+    } catch (e: unknown) {
+      res.status(500).json({ error: getErrorMessage(e, 'Failed to write diagnostic report') });
     }
   });
 
@@ -582,40 +755,111 @@ async function startServer() {
         return;
       }
 
-      const body = req.body ?? {};
+      if (!isRecord(req.body) || Object.keys(req.body).length === 0) {
+        res.status(400).json({
+          error: 'Corpo do relatório inválido ou vazio.',
+        });
+        return;
+      }
+
+      const body = req.body;
+      let validatedRating: number | undefined;
+      if (body.rating !== undefined && body.rating !== null) {
+        if (
+          typeof body.rating !== 'number' ||
+          !Number.isFinite(body.rating) ||
+          !Number.isInteger(body.rating) ||
+          body.rating < 1 ||
+          body.rating > 5
+        ) {
+          res.status(400).json({
+            error: 'A avaliação (rating) deve ser um número inteiro entre 1 e 5.',
+          });
+          return;
+        }
+        validatedRating = body.rating;
+      }
+
+      const category = String(body.category || 'general').trim().slice(0, 40) || 'general';
+      const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 200) : '';
+      const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '';
+
+      if (!message && validatedRating === undefined) {
+        res.status(400).json({
+          error: 'Mensagem ou avaliação obrigatória para registrar o relatório.',
+        });
+        return;
+      }
+
       const reportEntry = {
         id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         receivedAt: new Date().toISOString(),
-        category: String(body.category || 'general').trim().slice(0, 40),
-        rating: typeof body.rating === 'number' ? body.rating : undefined,
-        subject: String(body.subject || '').trim().slice(0, 200),
-        message: String(body.message || '').trim().slice(0, 4000),
-        contactInfo: String(body.contactInfo || '').trim().slice(0, 200),
-        theme: String(body.theme || '').trim().slice(0, 40),
+        category,
+        rating: validatedRating,
+        subject,
+        message,
+        contactInfo: typeof body.contactInfo === 'string' ? body.contactInfo.trim().slice(0, 200) : '',
+        theme: typeof body.theme === 'string' ? body.theme.trim().slice(0, 40) : '',
         userAgent: String(body.userAgent || req.headers['user-agent'] || '').slice(0, 600),
       };
 
       const webhookUrl = (process.env.REPORT_WEBHOOK_URL || '').trim();
-      if (webhookUrl) {
-        try {
-          await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(reportEntry),
-          });
-        } catch {
-          // Non-blocking webhook forwarding
-        }
+      if (!webhookUrl) {
+        res.status(503).json({
+          status: 'not_configured',
+          error: 'Endpoint de envio de relatórios não configurado no servidor.',
+        });
+        return;
+      }
+
+      let parsedWebhookUrl: URL;
+      try {
+        parsedWebhookUrl = new URL(webhookUrl);
+      } catch {
+        res.status(503).json({
+          status: 'not_configured',
+          error: 'Endpoint de envio de relatórios inválido no servidor.',
+        });
+        return;
+      }
+      if (parsedWebhookUrl.protocol !== 'https:' && parsedWebhookUrl.protocol !== 'http:') {
+        res.status(503).json({
+          status: 'not_configured',
+          error: 'Protocolo do endpoint de relatórios não suportado.',
+        });
+        return;
+      }
+
+      const webhookResponse = await fetch(parsedWebhookUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reportEntry),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!webhookResponse.ok) {
+        res.status(502).json({
+          status: 'upstream_error',
+          error: `Falha ao encaminhar relatório (HTTP ${webhookResponse.status}).`,
+        });
+        return;
       }
 
       res.status(200).json({ status: 'ok', id: reportEntry.id });
-    } catch (e: any) {
-      res.status(500).json({ error: e?.message || 'Falha ao registrar envio.' });
+    } catch (e: unknown) {
+      const errName = e instanceof Error ? e.name : '';
+      if (errName === 'TimeoutError' || errName === 'AbortError') {
+        res.status(504).json({
+          status: 'timeout',
+          error: 'Tempo limite excedido ao encaminhar relatório.',
+        });
+        return;
+      }
+      res.status(500).json({ error: 'Falha ao registrar envio.' });
     }
   });
 
   // Server-side Gemini Generate Content endpoint (Strict BYOK)
-  app.post('/api/gemini/generate', async (req, res) => {
+  app.post('/api/gemini/generate', enforceAiRateLimit, async (req, res) => {
     const clientApiKey = extractClientByokKey(req);
     if (!clientApiKey) {
       res.status(401).json({
@@ -635,7 +879,7 @@ async function startServer() {
 
     try {
       const ai = createByokGenAIClient(clientApiKey);
-      const baseConfig: Record<string, any> = {
+      const baseConfig: GenerateContentConfig = {
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
       };
@@ -644,7 +888,7 @@ async function startServer() {
       const extractFinishReason = (resp: GenerateContentResponse | null): string => {
         if (!resp) return 'NO_RESPONSE';
         const candidateReason = resp.candidates?.[0]?.finishReason;
-        const blockReason = (resp as any)?.promptFeedback?.blockReason;
+        const blockReason = resp.promptFeedback?.blockReason;
         return String(candidateReason || blockReason || 'UNKNOWN');
       };
 
@@ -656,17 +900,17 @@ async function startServer() {
         } catch {
           // Ignore getter errors if candidate has no text part
         }
-        const parts = resp.candidates?.[0]?.content?.parts || [];
+        const parts: GeminiCandidatePartLike[] = resp.candidates?.[0]?.content?.parts || [];
         const nonThoughtText = parts
-          .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
-          .map((p: any) => p.text)
+          .filter((p): p is { text: string; thought?: boolean } => typeof p?.text === 'string' && !p?.thought)
+          .map((p) => p.text)
           .join('')
           .trim();
         if (nonThoughtText) return nonThoughtText;
 
         const anyPartText = parts
-          .filter((p: any) => typeof p?.text === 'string')
-          .map((p: any) => p.text)
+          .filter((p): p is { text: string; thought?: boolean } => typeof p?.text === 'string')
+          .map((p) => p.text)
           .join('')
           .trim();
         return anyPartText;
@@ -675,7 +919,7 @@ async function startServer() {
       let response: GenerateContentResponse | null = null;
       let extractedText = '';
       let actualUpstreamModel = resolvedModel;
-      let lastError: any = null;
+      let lastError: unknown = null;
 
       const isGemmaModel = resolvedModel.toLowerCase().startsWith('gemma-');
       const thinkingSequence: Array<ThinkingLevel | undefined> =
@@ -691,7 +935,7 @@ async function startServer() {
         const tAttempt = Date.now();
         const thinkingLabel = currentThinking ? String(currentThinking) : 'NONE';
         try {
-          const reqConfig: Record<string, any> = currentThinking
+          const reqConfig: GenerateContentConfig = currentThinking
             ? {
                 ...baseConfig,
                 thinkingConfig: { thinkingLevel: currentThinking },
@@ -749,11 +993,10 @@ async function startServer() {
               durationMs: Date.now() - tAttempt,
             });
           }
-        } catch (attemptErr: any) {
+        } catch (attemptErr: unknown) {
           lastError = attemptErr;
-          const errStatus =
-            typeof attemptErr?.status === 'number' ? attemptErr.status : 500;
-          const rawErrMessage = attemptErr?.message || String(attemptErr);
+          const errStatus = getErrorStatus(attemptErr) ?? 500;
+          const rawErrMessage = getErrorMessage(attemptErr);
 
           attempts.push({
             model: resolvedModel,
@@ -819,9 +1062,11 @@ async function startServer() {
           attempts,
         },
       });
-    } catch (err: any) {
-      const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
-      const rawMessage = err?.message || String(err) || 'Erro interno na API Gemini.';
+    } catch (err: unknown) {
+      const parsedStatus = getErrorStatus(err);
+      const status =
+        parsedStatus !== undefined && parsedStatus >= 400 && parsedStatus < 600 ? parsedStatus : 500;
+      const rawMessage = getErrorMessage(err, 'Erro interno na API Gemini.');
       res.status(status).json({
         error: `HTTP ${status} | ${rawMessage}`,
         rawStatus: status,
@@ -836,7 +1081,7 @@ async function startServer() {
   });
 
   // Server-side Groq Chat Completions endpoint (Strict BYOK)
-  app.post('/api/groq/chat', async (req, res) => {
+  app.post('/api/groq/chat', enforceAiRateLimit, async (req, res) => {
     const headerGroqKey = req.headers['x-groq-api-key'];
     const authHeader = req.headers['authorization'];
     const fromHeader = Array.isArray(headerGroqKey) ? headerGroqKey[0] : headerGroqKey;
@@ -885,7 +1130,7 @@ async function startServer() {
         return;
       }
 
-      const data: any = await upstreamResp.json();
+      const data = (await upstreamResp.json()) as GroqChatCompletionResponse;
       const text: string = data?.choices?.[0]?.message?.content || '';
       if (!text) {
         res.status(502).json({
@@ -899,17 +1144,18 @@ async function startServer() {
         modelUsed: data?.model || targetModel,
         status: upstreamResp.status,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const parsedStatus = getErrorStatus(err);
       const status =
-        typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+        parsedStatus !== undefined && parsedStatus >= 400 && parsedStatus < 600 ? parsedStatus : 500;
       res.status(status).json({
-        error: err?.message || String(err) || 'Erro interno ao chamar Groq.',
+        error: getErrorMessage(err, 'Erro interno ao chamar Groq.'),
       });
     }
   });
 
   // Ephemeral Auth Token endpoint for Gemini Live API WebSocket sessions (Strict BYOK)
-  app.post('/api/gemini/live-token', async (req, res) => {
+  app.post('/api/gemini/live-token', enforceAiRateLimit, async (req, res) => {
     const clientApiKey = extractClientByokKey(req);
     if (!clientApiKey) {
       res.status(401).json({
@@ -945,16 +1191,17 @@ async function startServer() {
         token: authToken.name,
         hasClientByokKey: Boolean(clientApiKey),
       });
-    } catch (err: any) {
-      const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 502;
+    } catch (err: unknown) {
+      const parsedStatus = getErrorStatus(err);
+      const status = parsedStatus !== undefined && parsedStatus >= 400 ? parsedStatus : 502;
       res.status(status).json({
-        error: err?.message || 'Erro ao gerar token efêmero para Gemini Live API.',
+        error: getErrorMessage(err, 'Erro ao gerar token efêmero para Gemini Live API.'),
       });
     }
   });
 
   // Server-side Gemini Streaming endpoint (SSE, Strict BYOK)
-  app.post('/api/gemini/stream', async (req, res) => {
+  app.post('/api/gemini/stream', enforceAiRateLimit, async (req, res) => {
     const clientApiKey = extractClientByokKey(req);
     if (!clientApiKey) {
       res.status(401).json({
@@ -985,8 +1232,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
-    if (typeof (res as any).flushHeaders === 'function') {
-      (res as any).flushHeaders();
+    const flushableRes = res as FlushableResponse;
+    if (typeof flushableRes.flushHeaders === 'function') {
+      flushableRes.flushHeaders();
     }
 
     const streamAbortController = new AbortController();
@@ -1017,24 +1265,24 @@ async function startServer() {
       if (
         !clientDisconnected &&
         !res.writableEnded &&
-        typeof (res as any).flush === 'function'
+        typeof flushableRes.flush === 'function'
       ) {
-        (res as any).flush();
+        flushableRes.flush();
       }
     };
 
     try {
       const ai = createByokGenAIClient(clientApiKey);
-      const baseConfig: Record<string, any> = {
+      const baseConfig: GenerateContentConfig = {
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
       };
       delete baseConfig.maxOutputTokens;
 
-      let streamResponse: AsyncGenerator<GenerateContentResponse, any, unknown> | null = null;
+      let streamResponse: AsyncGenerator<GenerateContentResponse, void, unknown> | null = null;
       let chosenThinkingLabel = 'NONE';
       let tAttemptStart = Date.now();
-      let lastOpenError: any = null;
+      let lastOpenError: unknown = null;
 
       for (const currentThinking of thinkingSequence) {
         if (clientDisconnected || streamAbortController.signal.aborted) {
@@ -1047,7 +1295,7 @@ async function startServer() {
         streamAbortController.signal.addEventListener('abort', forwardStreamAbort, { once: true });
 
         try {
-          const reqConfig: Record<string, any> = currentThinking
+          const reqConfig: GenerateContentConfig = currentThinking
             ? {
                 ...baseConfig,
                 abortSignal: attemptAbortController.signal,
@@ -1091,14 +1339,14 @@ async function startServer() {
             }
           );
           break;
-        } catch (openErr: any) {
+        } catch (openErr: unknown) {
           streamAbortController.signal.removeEventListener('abort', forwardStreamAbort);
-          if (clientDisconnected || streamAbortController.signal.aborted || openErr?.isClientAbort) {
+          if (clientDisconnected || streamAbortController.signal.aborted || isClientAbortError(openErr)) {
             break;
           }
           lastOpenError = openErr;
-          const errStatus = typeof openErr?.status === 'number' ? openErr.status : 500;
-          const rawErrMessage = openErr?.message || String(openErr);
+          const errStatus = getErrorStatus(openErr) ?? 500;
+          const rawErrMessage = getErrorMessage(openErr);
           attempts.push({
             model: resolvedModel,
             thinkingLevel: chosenThinkingLabel,
@@ -1120,14 +1368,12 @@ async function startServer() {
       }
 
       if (!streamResponse) {
+        const parsedOpenStatus = getErrorStatus(lastOpenError);
         const errStatus =
-          typeof lastOpenError?.status === 'number' &&
-          lastOpenError.status >= 400 &&
-          lastOpenError.status < 600
-            ? lastOpenError.status
+          parsedOpenStatus !== undefined && parsedOpenStatus >= 400 && parsedOpenStatus < 600
+            ? parsedOpenStatus
             : 502;
-        const rawErrMessage =
-          lastOpenError?.message || String(lastOpenError) || 'Erro ao iniciar stream do Gemini.';
+        const rawErrMessage = getErrorMessage(lastOpenError, 'Erro ao iniciar stream do Gemini.');
         safeWriteSse(
           `data: ${JSON.stringify({
             error: `HTTP ${errStatus} | Gemini [${resolvedModel}]: ${rawErrMessage}`,
@@ -1154,7 +1400,7 @@ async function startServer() {
           lastFinishReason = String(candReason);
         }
 
-        const parts = (c.candidates?.[0]?.content?.parts || []) as any[];
+        const parts: GeminiCandidatePartLike[] = c.candidates?.[0]?.content?.parts || [];
         let visibleChunkText = '';
         let hasThoughtWithoutText = false;
 
@@ -1261,16 +1507,15 @@ async function startServer() {
       );
       safeWriteSse('data: [DONE]\n\n');
       safeEndSse();
-    } catch (err: any) {
-      if (clientDisconnected || streamAbortController.signal.aborted || err?.isClientAbort) {
+    } catch (err: unknown) {
+      if (clientDisconnected || streamAbortController.signal.aborted || isClientAbortError(err)) {
         safeEndSse();
         return;
       }
+      const parsedStatus = getErrorStatus(err);
       const errStatus =
-        typeof err?.status === 'number' && err.status >= 400 && err.status < 600
-          ? err.status
-          : 502;
-      const rawMessage = err?.message || String(err) || 'Erro no stream do Gemini.';
+        parsedStatus !== undefined && parsedStatus >= 400 && parsedStatus < 600 ? parsedStatus : 502;
+      const rawMessage = getErrorMessage(err, 'Erro no stream do Gemini.');
       if (attempts.length === 0) {
         attempts.push({
           model: resolvedModel,
@@ -1295,16 +1540,39 @@ async function startServer() {
     }
   });
 
+  let viteServer: import('vite').ViteDevServer | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        allowedHosts: true,
-        hmr: false,
-      },
-      appType: 'spa',
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    const viteReady = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          hmr: false,
+          ws: false,
+          ...(disableHmr ? { watch: null } : {}),
+        },
+        appType: 'spa',
+      });
+      viteServer = vite;
+      return vite;
+    })();
+
+    viteReady.catch((err) => {
+      console.error('Failed to initialize Vite middleware:', err);
+      process.exit(1);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = viteServer ?? (await viteReady);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.join(__dirname, 'dist');
     app.use(
@@ -1332,9 +1600,21 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      if (viteServer) {
+        void viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

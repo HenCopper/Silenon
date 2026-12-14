@@ -72,11 +72,30 @@ const mountApp = () => {
   signalPreloaderReady();
 };
 
+const prefersReducedMotion = (): boolean => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+};
+
 let hasBooted = false;
 
 const bootApplication = () => {
   if (hasBooted) return;
   hasBooted = true;
+
+  if (prefersReducedMotion()) {
+    initDebugMonitor();
+    const versionCheckPromise = enforceLatestVersion().catch((err) => {
+      console.warn('[PWA] Version check caught error:', err);
+    });
+    registerServiceWorkerOnIdle(versionCheckPromise);
+    mountApp();
+    return;
+  }
 
   const scheduleFrame =
     typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
@@ -93,10 +112,26 @@ const bootApplication = () => {
 
     registerServiceWorkerOnIdle(versionCheckPromise);
 
-    // Etapa 2 (frame seguinte): monta a interface de forma concorrente via React.startTransition
-    scheduleFrame(() => {
-      mountApp();
-    });
+    // Etapa 2: reserva os primeiros frames da animação de desenho do logo sem disputa na main thread
+    const win = window as Window & {
+      __preloaderStart?: number;
+      __logoDrawFinished?: boolean;
+    };
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    const elapsed = Math.max(0, now - (win.__preloaderStart || 0));
+    const drawHeadroomMs = win.__logoDrawFinished ? 0 : Math.max(0, 240 - elapsed);
+
+    const scheduleMount = () => {
+      scheduleFrame(() => {
+        mountApp();
+      });
+    };
+
+    if (drawHeadroomMs > 0) {
+      window.setTimeout(scheduleMount, drawHeadroomMs);
+    } else {
+      scheduleMount();
+    }
   });
 };
 

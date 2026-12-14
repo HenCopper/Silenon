@@ -125,11 +125,11 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
       onClick={onClose}
     >
       <div 
-        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90vh] max-h-[90dvh] rounded-2xl shadow-2xl flex flex-col overflow-hidden relative"
+        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90vh] max-h-[90dvh] rounded-modal shadow-2xl flex flex-col overflow-hidden relative"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Unified Header & Underline Tabs */}
-        <div className="bg-surface-subtle border-b border-border shrink-0">
+        <div className="relative z-10 bg-surface shrink-0">
           <div className="px-5 pt-4 pb-2.5 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <SilenonLogo size={36} />
@@ -140,7 +140,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   </h3>
                   <span
                     onClick={handleVersionTap}
-                    className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border select-none"
+                    className="text-[10px] font-semibold px-2 py-0.5 rounded-pill bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border select-none"
                   >
                     v{APP_VERSION}
                   </span>
@@ -153,7 +153,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
 
             <button
               onClick={onClose}
-              className="p-2 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="p-2 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label="Fechar janela"
             >
               <X className="w-5 h-5" />
@@ -170,7 +170,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               role="tab"
               aria-selected={activeTab === 'general'}
               onClick={() => setActiveTab('general')}
-              className={`pb-2.5 -mb-px text-xs font-semibold transition-colors cursor-pointer ${
+              className={`pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'general'
                   ? 'border-b-2 border-accent text-primary'
                   : 'border-b-2 border-transparent text-muted hover:text-primary'
@@ -183,7 +183,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               role="tab"
               aria-selected={activeTab === 'advanced'}
               onClick={() => setActiveTab('advanced')}
-              className={`pb-2.5 -mb-px text-xs font-semibold transition-colors cursor-pointer ${
+              className={`pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'advanced'
                   ? 'border-b-2 border-accent text-primary'
                   : 'border-b-2 border-transparent text-muted hover:text-primary'
@@ -192,10 +192,19 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               Avançado
             </button>
           </div>
+
+          <div
+            aria-hidden="true"
+            className="absolute top-full inset-x-0 h-6 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(to bottom, var(--theme-surface) 0%, transparent 100%)',
+            }}
+          />
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+        <div className="px-5 pt-5 pb-5 overflow-y-auto space-y-4 text-xs">
           {activeTab === 'general' ? (
             <>
           {/* PAINEL DE CONTROLE (GRADE 2 COLUNAS) */}
@@ -205,9 +214,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               onClick={() => {
                 onOpenDatabaseManager?.();
               }}
-              className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
+              className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+              <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                 <Database className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -227,9 +236,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               onClick={() => {
                 onOpenBYOKModal?.();
               }}
-              className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
+              className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+              <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                 <KeyRound className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -249,9 +258,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               onClick={() => {
                 onOpenShortcuts?.();
               }}
-              className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
+              className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+              <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                 <Keyboard className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -271,9 +280,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               onClick={() => {
                 onOpenAccountModal?.();
               }}
-              className="flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
+              className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+              <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                 <UserCheck className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -308,10 +317,10 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 window.dispatchEvent(new PopStateEvent('popstate'));
               }
             }}
-            className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer group"
+            className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer group"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+              <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                 <MessageSquareWarning className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -329,7 +338,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
           </a>
 
           {/* SECTION 1: INSTALAR APLICATIVO */}
-          <div className="p-4 rounded-xl border border-accent-subtle-border bg-accent-subtle/30 space-y-3">
+          <div className="p-4 rounded-card border border-accent-subtle-border bg-accent-subtle/30 space-y-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-primary theme-text-primary flex items-center gap-1.5 text-[13px]">
                 <Smartphone className="w-4 h-4 text-accent" />
@@ -337,7 +346,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               </span>
 
               {isInstalled ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-success-bg text-success border border-success-border">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-success-bg text-success border border-success-border">
                   <CheckCircle2 className="w-3.5 h-3.5" /> Instalado
                 </span>
               ) : showTips ? (
@@ -367,7 +376,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   id="modal-pwa-install-action-btn"
                   type="button"
                   onClick={handleInstallClick}
-                  className="w-full py-2.5 px-4 rounded-xl font-semibold theme-btn-accent text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:opacity-95 transition-all"
+                  className="w-full py-2.5 px-4 rounded-control font-semibold theme-btn-accent text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:opacity-95 transition-all"
                 >
                   <Download className="w-4 h-4" />
                   <span>Instalar Silenon no Aparelho</span>
@@ -385,14 +394,14 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   id="modal-pwa-how-to-install-btn"
                   type="button"
                   onClick={() => setShowManualInstallGuide((prev) => !prev)}
-                  className="w-full py-2.5 px-4 rounded-xl font-semibold theme-btn-secondary text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  className="w-full py-2.5 px-4 rounded-control font-semibold theme-btn-secondary text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
                 >
                   <Download className="w-4 h-4 text-accent" />
                   <span>{showManualInstallGuide ? 'Ocultar instruções' : 'Como instalar'}</span>
                 </button>
 
                 {showManualInstallGuide && (
-                  <div className="p-3 rounded-lg bg-surface border border-border space-y-2 text-xs text-secondary leading-relaxed animate-in fade-in">
+                  <div className="p-3 rounded-control bg-surface border border-border space-y-2 text-xs text-secondary leading-relaxed animate-in fade-in">
                     <p className="font-semibold text-primary">
                       Instalação manual pelo navegador:
                     </p>
@@ -421,7 +430,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             )}
 
             {installFeedback && (
-              <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-primary text-xs flex items-center gap-2 animate-in fade-in">
+              <div className="p-2.5 rounded-control bg-surface-subtle border border-border text-primary text-xs flex items-center gap-2 animate-in fade-in">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-success" />
                 <span>{installFeedback}</span>
               </div>
@@ -436,7 +445,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   if ((e.target as HTMLElement)?.closest('[role="switch"]')) return;
                   setShowTips(!showTips);
                 }}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer select-none"
+                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors cursor-pointer select-none"
               >
                 <span className="font-medium text-primary text-xs truncate">
                   Exibir dicas de uso na interface
@@ -454,9 +463,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 type="button"
                 onClick={handleCheckUpdate}
                 disabled={checkingUpdate}
-                className="w-full flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer disabled:opacity-60 group"
+                className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer disabled:opacity-60 group"
               >
-                <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+                <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                   <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -473,9 +482,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               <button
                 type="button"
                 onClick={handleManualPurge}
-                className="w-full flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-danger-border transition-colors text-left cursor-pointer group"
+                className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-danger-border transition-colors text-left cursor-pointer group"
               >
-                <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:text-danger group-hover:border-danger-border transition-colors">
+                <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:text-danger group-hover:border-danger-border transition-colors">
                   <RotateCcw className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -496,9 +505,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                     onClose();
                     onOpenWelcomeOnboarding();
                   }}
-                  className="w-full flex items-center gap-3 p-3 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
+                  className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
                 >
-                  <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
+                  <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
                     <Presentation className="w-4 h-4" />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -513,9 +522,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               )}
 
               {/* 4. Armazenamento e rede */}
-              <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border bg-surface-subtle">
+              <div className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-subtle">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-9 h-9 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0 text-success">
+                  <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-success">
                     <HardDrive className="w-4 h-4" />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -529,12 +538,12 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 </div>
 
                 {isOnline ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-success-bg text-success border border-success-border shrink-0">
-                    <span className="w-2 h-2 rounded-full bg-success animate-pulse"></span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-success-bg text-success border border-success-border shrink-0">
+                    <span className="w-2 h-2 rounded-pill bg-success animate-pulse"></span>
                     Conectado
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-warning-bg text-warning border border-warning-border shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-warning-bg text-warning border border-warning-border shrink-0">
                     <WifiOff className="w-3.5 h-3.5" />
                     Offline
                   </span>

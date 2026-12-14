@@ -110,6 +110,18 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isVaultBusy) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isVaultBusy, onClose]);
+
   if (!isOpen) return null;
 
   const hasGemini = geminiApiKey.trim().length > 0;
@@ -203,26 +215,32 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
           onClick={onClose}
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="byok-modal-title"
             initial={{ opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 16 }}
             transition={{ type: 'spring', stiffness: 340, damping: 28 }}
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-2xl theme-card bg-surface border border-border rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5 my-auto"
+            className="relative w-full max-w-2xl theme-card bg-surface border border-border rounded-card p-6 sm:p-8 shadow-2xl space-y-5 my-auto"
           >
             {/* Close button */}
             <button
               type="button"
               onClick={onClose}
-              className="absolute top-4 right-4 p-2 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="absolute top-4 right-4 p-2 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label="Fechar"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
 
             {/* Header section */}
             <div className="text-center space-y-2 max-w-xl mx-auto pt-1">
-              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-primary theme-text-primary">
+              <h2
+                id="byok-modal-title"
+                className="text-2xl sm:text-3xl font-extrabold tracking-tight text-primary theme-text-primary"
+              >
                 Traga a sua chave!
               </h2>
 
@@ -231,32 +249,32 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
               </p>
 
               <p className="text-xs text-muted theme-text-muted leading-relaxed">
-                É rápido, fácil e vantajoso, você só precisa ter mais de 18 anos e assistir aos tutoriais no fim desta tela
+                É rápido, fácil e vantajoso, você precisa apenas ter mais de 18 anos e assistir aos tutoriais no fim desta tela
               </p>
             </div>
 
             {/* Cloud Vault Feedback Alerts */}
             {vaultError && (
-              <div className="p-3 rounded-xl bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="p-3 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{vaultError}</span>
               </div>
             )}
 
             {vaultSuccess && (
-              <div className="p-3 rounded-xl bg-success-bg border border-success-border text-success text-xs flex items-center gap-2">
-                <Check className="w-4 h-4 shrink-0" />
+              <div className="p-3 rounded-card bg-success-bg border border-success-border text-success text-xs flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{vaultSuccess}</span>
               </div>
             )}
 
             {/* Cloud Encrypted Vault Restore Banner (when user has encrypted_keys in Google Account) */}
             {googleUser && cloudVault && (
-              <div className="rounded-xl border border-accent/40 bg-accent-subtle p-4 space-y-3">
+              <div className="rounded-card border border-accent/40 bg-accent-subtle p-4 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="p-2 rounded-lg bg-accent text-accent-contrast shrink-0">
-                      <Lock className="w-4 h-4" />
+                    <div className="p-2 rounded-control bg-accent text-accent-contrast shrink-0">
+                      <Lock className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-xs sm:text-sm font-bold text-primary">
@@ -277,9 +295,9 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         setVaultError(null);
                         setIsUnlockPanelOpen(true);
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-semibold text-primary transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-xs font-semibold text-primary transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
                     >
-                      <Unlock className="w-3.5 h-3.5 text-accent" />
+                      <Unlock className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                       <span>Restaurar do Cofre</span>
                     </button>
                   )}
@@ -305,18 +323,18 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       }}
                       placeholder="Senha do cofre (ou PIN antigo)"
                       autoFocus={!canSaveBothKeys}
-                      className="flex-1 px-3 py-2 rounded-lg theme-input bg-surface border border-border text-xs font-mono text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                      className="flex-1 px-3 py-2 rounded-control theme-input bg-surface border border-border text-xs font-mono text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       disabled={!isValidVaultUnlockSecret(unlockPin) || isVaultBusy}
                       onClick={() => void handleUnlockVault()}
-                      className="px-4 py-2 rounded-lg theme-btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      className="px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
                       {isVaultBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                       ) : (
-                        <Unlock className="w-3.5 h-3.5" />
+                        <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
                       <span>Restaurar Chaves</span>
                     </button>
@@ -333,7 +351,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                   initial={{ opacity: 0, x: -28, scale: 0.95 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   transition={{ type: 'spring', stiffness: 260, damping: 22, delay: 0.06 }}
-                  className="relative rounded-xl border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
+                  className="relative rounded-card border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
                 >
                   {/* Top Row: Floating Icon + Brand Name + ExternalLink to API Key Console */}
                   <div className="flex items-start justify-between gap-2">
@@ -341,7 +359,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       <motion.div
                         animate={{ y: [0, -4, 0] }}
                         transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
-                        className="w-11 h-11 rounded-xl bg-surface border border-border flex items-center justify-center shrink-0 shadow-xs"
+                        className="w-11 h-11 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 shadow-xs"
+                        aria-hidden="true"
                       >
                         <GeminiIcon className="w-6 h-6" />
                       </motion.div>
@@ -351,7 +370,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                             Google Gemini
                           </h3>
                           {geminiApiKey.trim().length > 10 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-success-bg text-success font-semibold">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-pill bg-success-bg text-success font-semibold">
                               Ativa
                             </span>
                           )}
@@ -366,11 +385,11 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       href="https://aistudio.google.com/apikey"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-2 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
+                      className="p-2 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
                       title="Gerar chave gratuita no Google AI Studio"
                       aria-label="Gerar chave gratuita no Google AI Studio"
                     >
-                      <ExternalLink className="w-4 h-4" />
+                      <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </a>
                   </div>
 
@@ -387,15 +406,20 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         onChange={(e) => setGeminiApiKey(e.target.value)}
                         placeholder="Cole sua chave AIzaSy..."
                         autoComplete="off"
-                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-lg theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                       <button
                         type="button"
                         onClick={() => setShowGeminiKey(prev => !prev)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted hover:text-primary transition-colors cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
                         title={showGeminiKey ? 'Ocultar chave' : 'Mostrar chave'}
+                        aria-label={showGeminiKey ? 'Ocultar chave Gemini' : 'Mostrar chave Gemini'}
                       >
-                        {showGeminiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        {showGeminiKey ? (
+                          <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -406,7 +430,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                   initial={{ opacity: 0, x: 28, scale: 0.95 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   transition={{ type: 'spring', stiffness: 260, damping: 22, delay: 0.12 }}
-                  className="relative rounded-xl border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
+                  className="relative rounded-card border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
                 >
                   {/* Top Row: Floating Icon + Brand Name + ExternalLink to Groq Console */}
                   <div className="flex items-start justify-between gap-2">
@@ -414,7 +438,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       <motion.div
                         animate={{ y: [0, -4, 0] }}
                         transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut', delay: 0.45 }}
-                        className="w-11 h-11 rounded-xl bg-surface border border-border flex items-center justify-center shrink-0 text-primary shadow-xs"
+                        className="w-11 h-11 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-primary shadow-xs"
+                        aria-hidden="true"
                       >
                         <GroqIcon className="w-6 h-6" />
                       </motion.div>
@@ -424,7 +449,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                             Groq Cloud
                           </h3>
                           {groqApiKey.trim().length > 10 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-success-bg text-success font-semibold">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-pill bg-success-bg text-success font-semibold">
                               Ativa
                             </span>
                           )}
@@ -439,11 +464,11 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       href="https://console.groq.com/keys"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-2 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
+                      className="p-2 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
                       title="Gerar chave gratuita no Groq Console"
                       aria-label="Gerar chave gratuita no Groq Console"
                     >
-                      <ExternalLink className="w-4 h-4" />
+                      <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </a>
                   </div>
 
@@ -460,15 +485,20 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         onChange={(e) => setGroqApiKey(e.target.value)}
                         placeholder="Cole sua chave gsk_..."
                         autoComplete="off"
-                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-lg theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                       <button
                         type="button"
                         onClick={() => setShowGroqKey(prev => !prev)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted hover:text-primary transition-colors cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
                         title={showGroqKey ? 'Ocultar chave' : 'Mostrar chave'}
+                        aria-label={showGroqKey ? 'Ocultar chave Groq' : 'Mostrar chave Groq'}
                       >
-                        {showGroqKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        {showGroqKey ? (
+                          <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -477,21 +507,21 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
               {/* Cloud Vault Passphrase Save Section (when logged in with Google) */}
               {googleUser && canSaveBothKeys && (
-                <div className="rounded-xl border border-border bg-surface-subtle p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="rounded-card border border-border bg-surface-subtle p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+                    <ShieldCheck className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-semibold text-primary">
                           Salvar no Cofre da Conta Google
                         </span>
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-lg bg-surface border border-border text-muted">
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-pill bg-surface border border-border text-muted">
                           8+ letras e números
                         </span>
                       </div>
                       <p className="text-[11px] text-muted mt-0.5 leading-snug">
                         {cloudVault
-                          ? 'Digite uma senha (8+ caracteres com letras e números) para atualizar seu cofre na nuvem, ou deixe vazio para salvar só neste aparelho.'
+                          ? 'Digite uma senha (8+ caracteres com letras e números) para atualizar seu cofre na nuvem, ou deixe vazio para salvar apenas neste aparelho.'
                           : 'Defina uma senha forte (mín. 8 caracteres com letras e números) para recuperar suas chaves em qualquer outro aparelho.'}
                       </p>
                     </div>
@@ -510,16 +540,16 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       }}
                       placeholder="Senha (8+ letras e números)"
                       aria-label="Senha do cofre com 8 ou mais caracteres alfanuméricos para criptografar chaves na nuvem"
-                      className="w-full px-3 py-2 text-xs font-mono rounded-lg theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                     />
                   </div>
                 </div>
               )}
 
               {/* Token usage info bar & Dual-Key Requirement Notice */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-surface-subtle border border-border text-xs text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-card bg-surface-subtle border border-border text-xs text-muted">
                 <div className="flex items-center gap-2">
-                  <KeyRound className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <KeyRound className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                   <span>
                     {isCheckingVault
                       ? 'Verificando cofre criptografado na Conta Google...'
@@ -548,35 +578,35 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                     href={tutorialUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
                     title="Assistir tutorial da chave Gemini no YouTube"
                   >
-                    <GeminiIcon className="w-3.5 h-3.5 shrink-0" />
+                    <GeminiIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Tutorial Gemini</span>
-                    <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
                   </a>
                   <a
                     href={GROQ_TUTORIAL_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
                     title="Assistir tutorial da chave Groq no YouTube"
                   >
-                    <GroqIcon className="w-3.5 h-3.5 shrink-0" />
+                    <GroqIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Tutorial Groq</span>
-                    <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
                   </a>
                 </div>
 
                 <button
                   type="submit"
                   disabled={!canSaveBothKeys || isVaultBusy}
-                  className="w-full flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full flex items-center justify-center gap-2 px-6 py-2.5 rounded-control theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {isVaultBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Check className="w-4 h-4" />
+                    <Check className="w-4 h-4" aria-hidden="true" />
                   )}
                   <span>
                     {savedFeedback

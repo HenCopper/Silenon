@@ -18,8 +18,8 @@ export interface HubCatalogItem {
   sourceUrl?: string;
 }
 
-export async function fetchHubCatalog(): Promise<HubCatalogItem[]> {
-  const response = await fetch(HUB_CATALOG_URL, { cache: 'no-cache' });
+export async function fetchHubCatalog(signal?: AbortSignal): Promise<HubCatalogItem[]> {
+  const response = await fetch(HUB_CATALOG_URL, { cache: 'no-cache', signal });
   if (!response.ok) {
     throw new Error(`Não foi possível carregar o catálogo (HTTP ${response.status}).`);
   }

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useReducedMotion } from 'motion/react';
 import { 
   Question, 
   SRSItem, 
@@ -150,10 +151,10 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
 
   return (
     <div 
-      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono text-xs text-secondary theme-text-secondary bg-surface-subtle border border-border tabular-nums select-none"
+      className="inline-flex items-center justify-center h-7 sm:h-8 gap-1 sm:gap-1.5 px-2 sm:px-2.5 rounded-control font-mono text-xs leading-none text-secondary theme-text-secondary bg-surface-subtle tabular-nums select-none shrink-0 whitespace-nowrap"
       title={isPaused ? "Cronômetro pausado (Pressione Espaço para retomar)" : "Tempo decorrido nesta questão (Pressione Espaço para pausar)"}
     >
-      <Clock className="w-3.5 h-3.5 text-muted" />
+      <Clock className="w-3.5 h-3.5 text-muted shrink-0" />
       <span>{formatted}</span>
     </div>
   );
@@ -300,6 +301,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   onFinishBlindList,
   blindAnsweredCount = 0,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [selectedLetter, setSelectedLetter] = useState<string>('');
   const [showResolution, setShowResolution] = useState<boolean>(false);
   const [showExtraMetadata, setShowExtraMetadata] = useState<boolean>(false);
@@ -759,8 +761,19 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isPaused) return;
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) {
+      const target = e.target as HTMLElement | null;
+      if (
+        !target ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable ||
+        Boolean(
+          target.closest?.(
+            'button, a, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], summary'
+          )
+        )
+      ) {
         return;
       }
 
@@ -796,16 +809,22 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   }, [isAnswered, isBlindActiveForQuestion, isSolvedCorrectly, isLockedByAnswer, isInteractionLocked, showResolution, selectedLetter, question.options, isPaused, lastAnswer, currentIndex, totalFiltered, blindAnsweredCount]);
 
   return (
-    <div className="theme-card border border-border rounded-xl p-6 sm:p-8 space-y-6 shadow-xs">
+    <div className="theme-card rounded-card p-4 sm:p-8 space-y-6 shadow-xs">
       
       {/* Harmonized Top Metadata Header & Action Bar */}
-      <div className="space-y-2.5 pb-4 border-b border-border">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="space-y-2">
+        <div className="flex flex-nowrap items-center justify-between gap-1.5 min-w-0">
           {/* Left: Exclusively Question # badge + details toggle chevron */}
-          <div className="flex items-center gap-1.5 text-xs min-w-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 text-xs min-w-0">
             {showQuestionNumber && (
-              <span className="font-semibold text-primary theme-text-primary bg-surface-subtle border border-border px-2.5 py-1 rounded-lg whitespace-nowrap">
-                {sequenceLabel || `Questão #${question.sequence_id}`}
+              <span className="inline-flex items-center justify-center h-7 sm:h-8 font-semibold text-primary theme-text-primary bg-surface-subtle px-2 sm:px-2.5 rounded-control whitespace-nowrap leading-none">
+                {sequenceLabel ? (
+                  sequenceLabel
+                ) : (
+                  <>
+                    <span className="hidden min-[400px]:inline">Questão&nbsp;</span>#{question.sequence_id}
+                  </>
+                )}
                 {totalFiltered > 0 && (
                   <span className="text-secondary theme-text-secondary font-normal ml-1 opacity-90">
                     ({currentIndex + 1}/{totalFiltered})
@@ -818,7 +837,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               type="button"
               onClick={() => setShowExtraMetadata((prev) => !prev)}
               aria-expanded={showExtraMetadata}
-              className="inline-flex items-center justify-center p-1 rounded-md text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none shrink-0"
+              className="inline-flex items-center justify-center h-7 w-7 sm:h-8 sm:w-8 rounded-control text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none shrink-0"
               title={
                 showExtraMetadata
                   ? 'Ocultar detalhes da questão'
@@ -830,7 +849,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           </div>
 
           {/* Right: Standardized Timer, Ocultar Gabarito & Bookmark */}
-          <div className="flex flex-wrap items-center justify-end gap-2 text-xs max-w-full ml-auto shrink-0">
+          <div className="flex flex-nowrap items-center justify-end gap-1 sm:gap-1.5 text-xs ml-auto shrink-0">
             {onToggleBlindMode && (
               <button
                 type="button"
@@ -840,14 +859,19 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                   onToggleBlindMode();
                 }}
                 aria-pressed={blindMode}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors cursor-pointer select-none ${
+                aria-label={
+                  blindMode
+                    ? 'Ocultar gabarito ativo, desativar'
+                    : 'Ocultar gabarito'
+                }
+                className={`inline-flex items-center justify-center h-7 sm:h-8 gap-1.5 px-2 sm:px-2.5 rounded-control border text-xs leading-none transition-colors cursor-pointer select-none shrink-0 whitespace-nowrap ${
                   blindMode
                     ? 'bg-accent-subtle text-accent border-accent-subtle-border font-semibold'
-                    : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-border font-medium'
+                    : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-transparent font-medium'
                 }`}
                 title={
                   blindMode
-                    ? 'Ocultar gabarito ativo — clique para desativar'
+                    ? 'Ocultar gabarito ativo, clique para desativar'
                     : 'Ocultar gabarito para responder sem revelar imediatamente'
                 }
               >
@@ -856,7 +880,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 ) : (
                   <Eye className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>Ocultar gabarito</span>
+                <span className="hidden sm:inline">Ocultar gabarito</span>
               </button>
             )}
 
@@ -878,12 +902,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 e.stopPropagation();
                 onToggleBookmark();
               }}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer border ${
+              className={`inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-control transition-colors cursor-pointer border shrink-0 ${
                 isBookmarked
                   ? 'theme-badge-accent shadow-xs font-semibold'
-                  : 'bg-surface-subtle text-muted hover:text-primary border-border'
+                  : 'bg-surface-subtle hover:bg-surface-hover text-muted hover:text-primary border-transparent'
               }`}
               title="Marcar questão para revisar depois (M)"
+              aria-label={isBookmarked ? 'Remover marcação da questão' : 'Marcar questão para revisar depois'}
             >
               <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current text-accent' : ''}`} />
             </button>
@@ -925,17 +950,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           if (extraMetadataItems.length === 0) return null;
 
           return (
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] text-muted theme-text-muted animate-in fade-in duration-150">
-              {extraMetadataItems.map((item, idx) => (
-                <React.Fragment key={item.key}>
-                  {idx > 0 && <span aria-hidden="true">•</span>}
-                  <span>
-                    {item.label}:{' '}
-                    <span className="font-medium text-secondary theme-text-secondary">
-                      {item.value}
-                    </span>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-1 text-[11px] text-muted theme-text-muted animate-in fade-in duration-150">
+              {extraMetadataItems.map((item) => (
+                <span key={item.key}>
+                  {item.label}:{' '}
+                  <span className="font-medium text-secondary theme-text-secondary">
+                    {item.value}
                   </span>
-                </React.Fragment>
+                </span>
               ))}
             </div>
           );
@@ -967,7 +989,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               (idx === stemMediaItems.length - 1 ? question.associated_context?.source?.trim() : '') ||
               '';
             return (
-              <div key={idx} className="rounded-lg overflow-hidden border border-border bg-surface-subtle p-2 max-w-2xl mx-auto">
+              <div key={idx} className="rounded-control overflow-hidden bg-surface-subtle p-2 max-w-2xl mx-auto">
                 <QuestionMediaRenderer
                   url={item.url}
                   alt={item.alt_text}
@@ -1013,8 +1035,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           const isAttemptedWrong = !isSolvedCorrectly && lastAnswer && !lastAnswer.is_correct && opt.letter === lastAnswer.selected_letter;
           
           let cardStyle = isInteractionLocked
-            ? 'theme-card text-primary theme-text-primary'
-            : 'theme-card hover:border-[var(--theme-border-hover)] text-primary theme-text-primary';
+            ? 'bg-surface-subtle border-[1.5px] border-transparent text-primary theme-text-primary'
+            : 'theme-option-default';
           
           if (isShowingOfficialResolution) {
             if (isCorrectOption) {
@@ -1023,36 +1045,36 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                   ? 'theme-option-correct theme-option-correct-sweep font-medium'
                   : 'theme-option-correct font-medium';
             } else {
-              cardStyle = 'opacity-40 theme-card-subtle text-muted';
+              cardStyle = 'opacity-45 bg-surface-subtle border-[1.5px] border-transparent text-muted';
             }
           } else if (!allowRetryWrong && isAnsweredWrong) {
             if (isAttemptedWrong) {
               cardStyle = 'theme-option-wrong font-medium';
             } else {
-              cardStyle = 'opacity-60 theme-card-subtle text-muted';
+              cardStyle = 'opacity-60 bg-surface-subtle border-[1.5px] border-transparent text-muted';
             }
           } else if (isAttemptedWrong) {
             cardStyle = 'theme-option-wrong font-medium';
           } else if (isSelected) {
-            cardStyle = 'theme-option-selected border-[1.5px] border-accent font-medium shadow-xs';
+            cardStyle = 'theme-option-selected font-medium shadow-xs';
           }
 
           return (
             <div
               key={opt.letter}
-              className="relative overflow-hidden rounded-lg touch-pan-y select-none"
+              className="relative overflow-hidden rounded-control touch-pan-y select-none"
             >
               {/* Swipe-to-strike background indicator for touch screens */}
               {isBeingDragged && Math.abs(currentDragX) > 10 && !isInteractionLocked && (
                 <div 
-                  className={`absolute inset-0 flex items-center px-4 rounded-lg transition-colors pointer-events-none ${
+                  className={`absolute inset-0 flex items-center px-4 rounded-control transition-colors pointer-events-none ${
                     Math.abs(currentDragX) >= 30
                       ? 'bg-danger-bg text-danger'
                       : 'bg-surface-subtle text-muted'
                   } ${currentDragX > 0 ? 'justify-start' : 'justify-end'}`}
                 >
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Scissors className="w-4 h-4 animate-pulse" />
+                    <Scissors className="w-4 h-4 animate-pulse motion-reduce:animate-none" aria-hidden="true" />
                     <span>{Math.abs(currentDragX) >= 30 ? 'Solte para riscar' : 'Arraste para riscar'}</span>
                   </div>
                 </div>
@@ -1068,9 +1090,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 onTouchCancel={handleTouchCancel}
                 style={{
                   transform: currentDragX !== 0 ? `translateX(${currentDragX}px)` : undefined,
-                  transition: isBeingDragged ? 'none' : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)',
+                  transition:
+                    isBeingDragged || prefersReducedMotion
+                      ? 'none'
+                      : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)',
                 }}
-                className={`group flex items-start gap-3 p-3.5 sm:p-4 rounded-lg transition-all relative ${cardStyle} ${
+                className={`group flex items-start gap-3 p-3.5 sm:p-4 rounded-control transition-all relative ${cardStyle} ${
                   isStriked ? 'strikethrough-option' : ''
                 } ${isInteractionLocked ? 'cursor-default' : 'cursor-pointer'}`}
                 title={
@@ -1083,7 +1108,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               >
                 {/* Option Letter Badge */}
                 <div
-                  className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 transition-colors ${
+                  className={`w-6 h-6 rounded-control flex items-center justify-center font-bold text-xs leading-none shrink-0 transition-colors ${
                     isShowingOfficialResolution && isCorrectOption
                       ? 'bg-success text-success-contrast theme-badge-correct'
                       : isAttemptedWrong
@@ -1092,19 +1117,19 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                       ? 'bg-accent text-accent-contrast theme-badge-selected'
                       : isStriked
                       ? 'theme-badge-striked'
-                      : 'theme-badge-default bg-surface-subtle text-secondary theme-text-secondary border border-border'
+                      : 'theme-badge-default bg-surface text-secondary theme-text-secondary'
                   }`}
                 >
                   {opt.letter}
                 </div>
 
                 {/* Option Text & Option Media */}
-                <div className="flex-1 text-sm leading-relaxed pt-0.5 option-text-content space-y-2">
+                <div className="flex-1 text-sm leading-6 option-text-content space-y-2">
                   {opt.text && <div>{opt.text}</div>}
                   {opt.media && opt.media.length > 0 ? (
                     <div className="space-y-2 pt-1">
                       {opt.media.map((m, mIdx) => (
-                        <div key={mIdx} className="rounded-lg overflow-hidden border border-border bg-surface-subtle p-1.5 max-w-md">
+                        <div key={mIdx} className="rounded-control overflow-hidden bg-surface p-1.5 max-w-md">
                           <QuestionMediaRenderer
                             url={m.url}
                             alt={m.alt_text || `Alternativa ${opt.letter}`}
@@ -1115,7 +1140,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                     </div>
                   ) : opt.media_url ? (
                     <div className="pt-1">
-                      <div className="rounded-lg overflow-hidden border border-border bg-surface-subtle p-1.5 max-w-md">
+                      <div className="rounded-control overflow-hidden bg-surface p-1.5 max-w-md">
                         <QuestionMediaRenderer
                           url={opt.media_url}
                           alt={`Alternativa ${opt.letter}`}
@@ -1129,7 +1154,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 {!isInteractionLocked && (
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                     {isStriked && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-lg flex items-center gap-1 theme-pill-striked">
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-control flex items-center gap-1 theme-pill-striked">
                         <span>Riscada</span>
                       </span>
                     )}
@@ -1139,7 +1164,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                         e.stopPropagation();
                         handleToggleStrikeOption(opt.letter);
                       }}
-                      className={`p-1 rounded-lg transition-all cursor-pointer theme-scissors-btn ${
+                      className={`p-1 rounded-control transition-all cursor-pointer theme-scissors-btn ${
                         isStriked
                           ? 'opacity-100 theme-scissors-active'
                           : 'opacity-0 group-hover:opacity-100 text-muted hover:text-danger'
@@ -1158,7 +1183,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
       {/* Wrong Answer Feedback Notice (Exclusively in Caderno de Erros retry mode) */}
       {allowRetryWrong && !isSolvedCorrectly && lastAnswer && !lastAnswer.is_correct && (
-        <div className="p-3 rounded-lg border border-danger-border bg-danger-bg text-danger text-xs flex items-center justify-between gap-2.5 animate-in fade-in duration-150">
+        <div className="p-3 rounded-control border border-danger-border bg-danger-bg text-danger text-xs flex items-center justify-between gap-2.5 animate-in fade-in duration-150">
           <div className="flex items-center gap-2">
             <XCircle className="w-4 h-4 shrink-0 text-danger" />
             <span>
@@ -1169,13 +1194,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       )}
 
       {/* Control Navigation & Submit Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-border">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
         <div className="flex items-center gap-2">
           <button
             id="prev-question-btn"
             onClick={onPrev}
             disabled={currentIndex <= 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-subtle hover:bg-surface-hover disabled:opacity-30 text-secondary theme-text-secondary border border-border rounded-lg text-xs font-medium transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-subtle hover:bg-surface-hover disabled:opacity-30 text-secondary theme-text-secondary rounded-control text-xs font-medium transition-colors cursor-pointer"
             title="Questão anterior (Seta Esquerda)"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1186,7 +1211,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             id="next-question-btn"
             onClick={onNext}
             disabled={currentIndex >= totalFiltered - 1}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-subtle hover:bg-surface-hover disabled:opacity-30 text-secondary theme-text-secondary border border-border rounded-lg text-xs font-medium transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-subtle hover:bg-surface-hover disabled:opacity-30 text-secondary theme-text-secondary rounded-control text-xs font-medium transition-colors cursor-pointer"
             title="Próxima questão (Seta Direita)"
           >
             <span>Próxima</span>
@@ -1201,7 +1226,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 id="blind-next-question-btn"
                 onClick={handleSubmit}
                 disabled={!selectedLetter}
-                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-control text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
                 title="Confirmar escolha e avançar (Enter)"
               >
                 <span>{selectedLetter ? `Marcada (${selectedLetter}) • Próxima` : 'Marque uma alternativa'}</span>
@@ -1212,7 +1237,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 id="blind-finish-list-btn"
                 onClick={handleSubmit}
                 disabled={!selectedLetter && blindAnsweredCount === 0}
-                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+                className="flex items-center gap-2 px-4 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-control text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
                 title="Finalizar e revelar o gabarito das questões marcadas (Enter)"
               >
                 <Check className="w-4 h-4" />
@@ -1223,13 +1248,13 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             <button
               id="toggle-resolution-btn"
               onClick={handleToggleResolution}
-              className="flex items-center gap-1.5 px-4 py-2 bg-accent-subtle text-accent border border-accent/20 hover:bg-accent/15 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-2 bg-accent-subtle text-accent border border-accent/20 hover:bg-accent/15 rounded-control text-xs font-semibold transition-colors cursor-pointer"
             >
               <FileCheck2 className="w-3.5 h-3.5" />
               <span>{showResolution ? 'Ocultar Gabarito (G)' : 'Ver Gabarito Comentado (G)'}</span>
             </button>
           ) : !allowRetryWrong && isAnsweredWrong ? (
-            <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-danger-bg border border-danger-border text-danger text-xs font-semibold select-none">
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-control bg-danger-bg border border-danger-border text-danger text-xs font-semibold select-none">
               <XCircle className="w-3.5 h-3.5 shrink-0" />
               <span>Refaça no Caderno de Erros</span>
             </span>
@@ -1238,7 +1263,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               id="submit-answer-btn"
               onClick={handleSubmit}
               disabled={!selectedLetter || Boolean(lastAnswer && !lastAnswer.is_correct && selectedLetter === lastAnswer.selected_letter)}
-              className="flex items-center gap-2 px-5 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+              className="flex items-center gap-2 px-5 py-2 theme-btn-accent disabled:opacity-40 disabled:cursor-not-allowed rounded-control text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
               title="Confirmar resposta (Enter)"
             >
               <Check className="w-4 h-4" />

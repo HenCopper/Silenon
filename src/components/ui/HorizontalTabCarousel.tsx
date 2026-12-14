@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import { useReducedMotion } from 'motion/react';
 import { useHorizontalCarousel } from '../../hooks/useHorizontalCarousel';
 import { useTrackSnapDrag } from '../../hooks/usePointerDrag';
 
@@ -45,20 +46,25 @@ export function HorizontalTabCarousel<T extends string = string>({
   ariaLabel = 'Abas de navegação',
 }: HorizontalTabCarouselProps<T>) {
   const tabBarRef = useRef<HTMLDivElement>(null);
+  const indicatorRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const slideContentRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   const [slideHeights, setSlideHeights] = useState<number[]>([]);
+  const slideHeightsRef = useRef<number[]>(slideHeights);
+  slideHeightsRef.current = slideHeights;
   const [enableHeightTransition, setEnableHeightTransition] = useState<boolean>(false);
+  const prefersReducedMotion = Boolean(useReducedMotion());
 
   const {
     activeIndex: safeActiveIndex,
-    dragProgress,
+    dragChannel,
     handleDragProgress,
     selectIndex,
     isTransitioning,
     isDragging: isContentDragging,
     carouselContainerRef,
+    carouselTrackRef,
     continuousPos,
     pixelOffset,
     slideWidthStyle,
@@ -69,27 +75,46 @@ export function HorizontalTabCarousel<T extends string = string>({
     activeIndex,
     onIndexChange: onChange,
     onBeforeIndexChange: onBeforeChange,
+    onTrackDragUpdate: (pos, dragging) => {
+      if (!autoHeight || !carouselContainerRef.current) return;
+      const heights = slideHeightsRef.current;
+      if (heights.length === 0) return;
+      if (dragging) {
+        const fromIdx = Math.floor(pos);
+        const toIdx = Math.min(tabs.length - 1, fromIdx + 1);
+        const frac = pos - fromIdx;
+        const hFrom = heights[fromIdx] || 0;
+        const hTo = heights[toIdx] || hFrom;
+        if (hFrom > 0) {
+          const nextH = hTo > 0 ? Math.round(hFrom * (1 - frac) + hTo * frac) : hFrom;
+          carouselContainerRef.current.style.transition = 'none';
+          carouselContainerRef.current.style.height = `${nextH}px`;
+        }
+      } else {
+        carouselContainerRef.current.style.transition = '';
+      }
+    },
     enableContentSwipe,
-    transitionDurationMs: 320,
+    transitionDurationMs: prefersReducedMotion ? 0 : 320,
     measureDeps,
   });
 
   const {
     isDragging: isTabDragging,
-    dragProgress: tabDragProgress,
     pillGeometry,
     syncGeometry,
     handlePointerDown: handleTabPointerDown,
-    handlePointerMove: handleTabPointerMove,
     handlePointerUp: handleTabPointerUp,
     handlePointerCancel: handleTabPointerCancel,
   } = useTrackSnapDrag({
     itemCount: tabs.length,
     activeIndex: safeActiveIndex,
     containerRef: tabBarRef,
+    indicatorRef,
+    indicatorAxis: indicatorVariant === 'underline' ? 'x' : 'both',
     getItemElement: (idx) => buttonRefs.current[idx] ?? null,
     dragThreshold: 5,
-    externalProgress: dragProgress,
+    externalProgressChannel: dragChannel,
     useContinuousInterpolation: true,
     onDragMove: (info) => {
       handleDragProgress({
@@ -168,9 +193,13 @@ export function HorizontalTabCarousel<T extends string = string>({
     const activeBtn = buttonRefs.current[safeActiveIndex];
     const bar = tabBarRef.current;
     if (activeBtn && bar && bar.scrollWidth > bar.clientWidth + 2) {
-      activeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      activeBtn.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'nearest',
+        inline: 'nearest',
+      });
     }
-  }, [safeActiveIndex, indicatorVariant]);
+  }, [safeActiveIndex, indicatorVariant, prefersReducedMotion]);
 
   const handleTabButtonClick = (idx: number) => {
     if (isTabDragging) return;
@@ -226,7 +255,6 @@ export function HorizontalTabCarousel<T extends string = string>({
           }
           handleTabPointerDown(e);
         }}
-        onPointerMove={handleTabPointerMove}
         onPointerUp={handleTabPointerUp}
         onPointerCancel={handleTabPointerCancel}
         className={`relative flex items-center shrink-0 select-none ${
@@ -237,39 +265,41 @@ export function HorizontalTabCarousel<T extends string = string>({
       >
         {pillGeometry && indicatorVariant === 'underline' && (
           <div
+            ref={indicatorRef}
             aria-hidden="true"
             className="absolute bottom-0 left-0 h-0.5 bg-accent rounded-full pointer-events-none z-10"
             style={{
               transform: `translate3d(${pillGeometry.left}px, 0, 0)`,
               width: `${pillGeometry.width}px`,
-              transition: isAnyDragging
-                ? 'none'
-                : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s ease',
-              willChange: 'transform, width',
+              transition:
+                isAnyDragging || prefersReducedMotion
+                  ? 'none'
+                  : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s ease',
+              willChange: prefersReducedMotion ? 'auto' : 'transform, width',
             }}
           />
         )}
 
         {pillGeometry && indicatorVariant === 'pill' && (
           <div
+            ref={indicatorRef}
             aria-hidden="true"
             className="absolute left-0 top-0 bg-surface text-primary theme-text-primary shadow-xs border border-border/70 rounded-lg pointer-events-none"
             style={{
               transform: `translate3d(${pillGeometry.left}px, ${pillGeometry.top}px, 0)`,
               width: `${pillGeometry.width}px`,
               height: `${pillGeometry.height}px`,
-              transition: isAnyDragging
-                ? 'none'
-                : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s ease',
-              willChange: 'transform, width',
+              transition:
+                isAnyDragging || prefersReducedMotion
+                  ? 'none'
+                  : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s ease',
+              willChange: prefersReducedMotion ? 'auto' : 'transform, width',
             }}
           />
         )}
 
         {tabs.map((tab, idx) => {
-          const continuousIdx =
-            isTabDragging && tabDragProgress !== null ? tabDragProgress : continuousPos;
-          const dist = Math.abs(continuousIdx - idx);
+          const dist = Math.abs(continuousPos - idx);
           const isVisualActive = dist < 0.45;
           const isSelected = idx === safeActiveIndex;
 
@@ -327,7 +357,7 @@ export function HorizontalTabCarousel<T extends string = string>({
               ? `${targetViewportHeight}px`
               : undefined,
           transition:
-            autoHeight && enableHeightTransition && !isAnyDragging
+            autoHeight && enableHeightTransition && !isAnyDragging && !prefersReducedMotion
               ? 'height 260ms cubic-bezier(0.2, 0.8, 0.2, 1)'
               : 'none',
         }}
@@ -336,42 +366,52 @@ export function HorizontalTabCarousel<T extends string = string>({
         } ${viewportClassName}`}
       >
         <div
+          ref={carouselTrackRef}
           className={`flex items-stretch flex-nowrap h-full ${
             isContentDragging ? 'select-none' : ''
           }`}
           style={{
             width: trackWidthStyle,
             transform: `translate3d(${pixelOffset}px, 0, 0)`,
-            willChange: isAnyDragging || isTransitioning ? 'transform' : 'auto',
-            transition: isAnyDragging
-              ? 'none'
-              : 'transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)',
+            willChange:
+              !prefersReducedMotion && (isAnyDragging || isTransitioning)
+                ? 'transform'
+                : 'auto',
+            transition:
+              isAnyDragging || prefersReducedMotion
+                ? 'none'
+                : 'transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)',
           }}
         >
-          {tabs.map((tab, idx) => (
-            <div
-              key={tab.id}
-              role="tabpanel"
-              aria-hidden={idx !== safeActiveIndex && !isAnyDragging}
-              className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
-              style={{
-                width: slideWidthStyle,
-                minWidth: slideWidthStyle,
-                maxWidth: slideWidthStyle,
-                flexShrink: 0,
-                boxSizing: 'border-box',
-              }}
-            >
+          {tabs.map((tab, idx) => {
+            const isPanelInactive = idx !== safeActiveIndex;
+            const isPanelHidden = isPanelInactive && !isAnyDragging;
+            return (
               <div
-                ref={(el) => {
-                  slideContentRefs.current[idx] = el;
+                key={tab.id}
+                role="tabpanel"
+                aria-hidden={isPanelHidden}
+                inert={isPanelInactive}
+                className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
+                style={{
+                  width: slideWidthStyle,
+                  minWidth: slideWidthStyle,
+                  maxWidth: slideWidthStyle,
+                  flexShrink: 0,
+                  boxSizing: 'border-box',
                 }}
-                className={`flow-root ${tab.slideClassName ?? slideClassName}`}
               >
-                {tab.content}
+                <div
+                  ref={(el) => {
+                    slideContentRefs.current[idx] = el;
+                  }}
+                  className={`flow-root ${tab.slideClassName ?? slideClassName}`}
+                >
+                  {tab.content}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

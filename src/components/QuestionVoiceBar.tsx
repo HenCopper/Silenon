@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence, useDragControls } from 'motion/react';
+import { motion, AnimatePresence, useDragControls, useReducedMotion } from 'motion/react';
 import {
   Mic,
   Pause,
@@ -49,6 +49,7 @@ import {
 } from './voice/voiceBarUtils';
 import { OttoWhiteboardErrorBoundary } from './voice/OttoWhiteboardErrorBoundary';
 import { OttoPortraitDialog } from './voice/OttoPortraitDialog';
+import { DisableTipsModal, useTipsPreference } from './DisableTipsModal';
 
 const MAX_SPOKEN_AUDIO_CACHE_ENTRIES = 6;
 
@@ -101,11 +102,14 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   const [synthesizingInteractionId, setSynthesizingInteractionId] = useState<string | null>(null);
   const [unavailableAudioIds, setUnavailableAudioIds] = useState<Record<string, boolean>>({});
 
-  // Onboarding modal state
+  // Onboarding & tips modal state
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
+  const [isDisableTipsModalOpen, setIsDisableTipsModalOpen] = useState<boolean>(false);
+  const { showTips } = useTipsPreference();
 
   // Drag controls & viewport bounds for floating popup (responsive to resize, orientationchange & visualViewport)
   const dragControls = useDragControls();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 1024, h: 768 };
     const vv = window.visualViewport;
@@ -271,6 +275,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     revokeActiveAudioUrl();
     setIsSpeaking(false);
     setIsSpeechPaused(false);
+    setLiveStatus((prev) => (prev === 'falando' ? 'idle' : prev));
     setActiveSpeakingInteractionId(null);
     setSynthesizingInteractionId(null);
     activeInteractionIdRef.current = null;
@@ -1297,19 +1302,29 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     const el = textareaRef.current;
     if (!el) return;
     if (typeof el.scrollTo === 'function') {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
     } else {
       el.scrollTop = el.scrollHeight;
     }
-  }, [combinedLiveTranscript]);
+  }, [combinedLiveTranscript, prefersReducedMotion]);
 
   const isFloatingPopupOpen = isHistoryExpanded || isRecording || isLoadingAI;
 
   // Keep conversation scrolled to newest exchange when popup is open
   useEffect(() => {
     if (!isFloatingPopupOpen || shouldShowWhiteboard) return;
-    historyEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [isFloatingPopupOpen, shouldShowWhiteboard, interactions.length, pendingStudentText, isLoadingAI]);
+    historyEndRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      block: 'end',
+    });
+  }, [
+    isFloatingPopupOpen,
+    shouldShowWhiteboard,
+    interactions.length,
+    pendingStudentText,
+    isLoadingAI,
+    prefersReducedMotion,
+  ]);
 
   const handleCloseFloatingPopup = () => {
     if (isRecording && !combinedLiveTranscript.trim()) {
@@ -1332,14 +1347,20 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
   const renderMicControls = (compact: boolean = false) => (
     <motion.div
-      layout
-      transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-      className={`inline-flex items-center gap-1.5 p-1 rounded-xl border transition-all duration-300 ${
+      layout={!prefersReducedMotion}
+      transition={
+        prefersReducedMotion
+          ? { duration: 0 }
+          : { type: 'spring', stiffness: 360, damping: 28 }
+      }
+      className={`inline-flex items-center gap-1.5 p-1 rounded-control border ${
+        prefersReducedMotion ? '' : 'transition-all duration-300'
+      } ${
         isSpeaking
           ? 'bg-accent-subtle border-accent-subtle-border shadow-xs'
           : isRecording
           ? 'bg-danger-bg border-danger-border shadow-xs'
-          : 'bg-surface border-border hover:border-border-hover'
+          : 'bg-surface border-transparent'
       }`}
     >
       <button
@@ -1348,7 +1369,9 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         disabled={isLoadingAI}
         className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
           compact ? 'px-2.5 py-1.5' : 'px-3 py-1.5'
-        } rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+        } rounded-control text-xs font-semibold ${
+          prefersReducedMotion ? '' : 'transition-all'
+        } cursor-pointer ${
           isRecording
             ? 'bg-danger text-danger-contrast'
             : isSpeaking
@@ -1365,12 +1388,20 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
       >
         {isLoadingAI ? (
           <>
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2
+              className={`w-3.5 h-3.5 ${prefersReducedMotion ? '' : 'animate-spin'}`}
+              aria-hidden="true"
+            />
             <span>{liveStatus === 'conectando' ? 'Conectando...' : 'Analisando...'}</span>
           </>
         ) : (
           <>
-            <Mic className={`w-3.5 h-3.5 ${isRecording ? 'animate-pulse' : ''}`} />
+            <Mic
+              className={`w-3.5 h-3.5 ${
+                isRecording && !prefersReducedMotion ? 'animate-pulse' : ''
+              }`}
+              aria-hidden="true"
+            />
             <span>
               {isSpeaking
                 ? 'Interromper e Falar'
@@ -1388,35 +1419,59 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
             <motion.button
               key="voice-pause-resume-btn"
               type="button"
-              initial={{ width: 1, height: 1, scale: 0.05, opacity: 0 }}
+              initial={
+                prefersReducedMotion
+                  ? false
+                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
+              }
               animate={{ width: 30, height: 30, scale: 1, opacity: 1 }}
-              exit={{ width: 1, height: 1, scale: 0.05, opacity: 0 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { type: 'spring', stiffness: 420, damping: 24 }
+              }
               onClick={handleTogglePauseSpeech}
-              className="flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover text-primary border border-border cursor-pointer overflow-hidden shrink-0"
+              className="flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-primary cursor-pointer overflow-hidden shrink-0"
               title={isSpeechPaused ? 'Retomar fala do Otto' : 'Pausar fala do Otto'}
               aria-label={isSpeechPaused ? 'Retomar fala' : 'Pausar fala'}
             >
               {isSpeechPaused ? (
-                <Play className="w-3.5 h-3.5 fill-current text-accent" />
+                <Play className="w-3.5 h-3.5 fill-current text-accent" aria-hidden="true" />
               ) : (
-                <Pause className="w-3.5 h-3.5 text-primary" />
+                <Pause className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
               )}
             </motion.button>
 
             <motion.button
               key="voice-stop-btn"
               type="button"
-              initial={{ width: 1, height: 1, scale: 0.05, opacity: 0 }}
+              initial={
+                prefersReducedMotion
+                  ? false
+                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
+              }
               animate={{ width: 30, height: 30, scale: 1, opacity: 1 }}
-              exit={{ width: 1, height: 1, scale: 0.05, opacity: 0 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 24, delay: 0.03 }}
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { type: 'spring', stiffness: 420, damping: 24, delay: 0.03 }
+              }
               onClick={handleStopSpeech}
-              className="flex items-center justify-center rounded-lg bg-danger-bg hover:opacity-90 text-danger border border-danger-border cursor-pointer overflow-hidden shrink-0"
+              className="flex items-center justify-center rounded-control bg-danger-bg hover:opacity-90 text-danger border border-danger-border cursor-pointer overflow-hidden shrink-0"
               title="Parar fala do Otto (salva apenas até o trecho falado)"
               aria-label="Parar fala"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
+              <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
             </motion.button>
           </>
         )}
@@ -1424,11 +1479,52 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     </motion.div>
   );
 
+  const isOttoMuted = isMuted || liveStatus === 'silenciado';
+  const isOttoConnecting = liveStatus === 'conectando';
+  const isOttoSpeaking = isSpeaking || liveStatus === 'falando';
+  const isOttoListening = isRecording || liveStatus === 'ouvindo';
+
+  const statusLine: { text: string; isTip: boolean } | null = (() => {
+    if (isOttoMuted) {
+      return showTips
+        ? { text: 'Otto silenciado, toque no rosto para retomar', isTip: true }
+        : { text: 'Silenciado', isTip: false };
+    }
+    if (isOttoConnecting) {
+      return { text: 'Conectando...', isTip: false };
+    }
+    if (isOttoSpeaking) {
+      if (isSpeechPaused) {
+        return showTips
+          ? { text: 'Fala pausada, toque no microfone para falar', isTip: true }
+          : { text: 'Fala pausada', isTip: false };
+      }
+      return {
+        text: isLandscapeMode ? 'Otto explicando na Lousa ao Vivo' : 'Otto falando',
+        isTip: false,
+      };
+    }
+    if (isOttoListening) {
+      return showTips
+        ? { text: 'Microfone aberto, explique seu raciocínio', isTip: true }
+        : { text: 'Microfone aberto', isTip: false };
+    }
+    if (!showTips) {
+      return null;
+    }
+    return {
+      text: isLandscapeMode
+        ? 'Lousa ao Vivo pronta em modo paisagem'
+        : 'Explique seu raciocínio em voz alta',
+      isTip: true,
+    };
+  })();
+
   return (
     <div className="pt-3 border-t border-border select-none">
       {/* Compact Footer Bar inside QuestionCard */}
       <div
-        className={`rounded-xl border border-border bg-surface-subtle transition-all ${
+        className={`rounded-control bg-surface-subtle transition-all ${
           isCompactLandscape ? 'px-3 py-2' : 'px-3.5 py-2.5'
         }`}
       >
@@ -1442,11 +1538,12 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           {/* Left: Clean Otto Identity, Interactive Minimalist Avatar & Status */}
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <ProtagonistAvatar
-              size={30}
-              isSpeaking={(isSpeaking && !isSpeechPaused) || liveStatus === 'falando'}
+              size={32}
+              variant="head"
+              isSpeaking={(isSpeaking || liveStatus === 'falando') && !isSpeechPaused}
               isListening={isRecording || liveStatus === 'ouvindo'}
               isLoading={isLoadingAI || liveStatus === 'conectando'}
-              isMuted={isMuted || liveStatus === 'silenciado'}
+              isMuted={isOttoMuted}
               onClick={handleToggleMute}
             />
             <div className="min-w-0 flex-1">
@@ -1454,38 +1551,40 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                 <span className="text-xs font-bold text-primary theme-text-primary leading-none">
                   Otto
                 </span>
-                {(isMuted || liveStatus === 'silenciado') && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-surface border border-border text-muted font-semibold">
+                {isOttoMuted && (
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-control bg-surface text-muted font-semibold">
                     Silenciado
                   </span>
                 )}
                 {interactions.length > 0 && (
                   <button
                     type="button"
+                    aria-expanded={isFloatingPopupOpen}
                     onClick={() => setIsHistoryExpanded((prev) => !prev)}
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-secondary font-semibold transition-colors cursor-pointer"
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded-control bg-surface hover:bg-surface-hover text-secondary font-semibold transition-colors cursor-pointer"
                   >
                     {interactions.length} {interactions.length === 1 ? 'passo' : 'passos'}
                   </button>
                 )}
               </div>
-              <p className="text-[11px] text-muted leading-snug mt-0.5 truncate">
-                {isMuted || liveStatus === 'silenciado'
-                  ? 'Otto silenciado — toque no rosto para retomar'
-                  : liveStatus === 'conectando'
-                  ? 'Conectando sessão ao vivo do Otto...'
-                  : isSpeaking || liveStatus === 'falando'
-                  ? isSpeechPaused
-                    ? 'Fala pausada — toque no microfone para falar'
-                    : isLandscapeMode
-                    ? 'Otto explicando na Lousa ao Vivo'
-                    : 'Otto falando na janela flutuante'
-                  : isRecording || liveStatus === 'ouvindo'
-                  ? 'Microfone aberto — explique seu raciocínio'
-                  : isLandscapeMode
-                  ? 'Lousa ao Vivo pronta em modo paisagem'
-                  : 'Explique seu raciocínio em voz alta'}
-              </p>
+              {statusLine && (
+                statusLine.isTip ? (
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={isDisableTipsModalOpen}
+                    onClick={() => setIsDisableTipsModalOpen(true)}
+                    className="block max-w-full text-left text-[11px] text-muted hover:text-secondary leading-snug mt-0.5 truncate transition-colors cursor-pointer"
+                    title="Clique para configurar a exibição de dicas"
+                  >
+                    {statusLine.text}
+                  </button>
+                ) : (
+                  <p className="text-[11px] text-muted leading-snug mt-0.5 truncate">
+                    {statusLine.text}
+                  </p>
+                )
+              )}
             </div>
           </div>
 
@@ -1495,8 +1594,9 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
 
             <button
               type="button"
+              aria-expanded={isFloatingPopupOpen}
               onClick={() => setIsHistoryExpanded((prev) => !prev)}
-              className={`inline-flex items-center gap-1 rounded-xl bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+              className={`inline-flex items-center gap-1 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-medium transition-colors cursor-pointer shrink-0 ${
                 isCompactLandscape ? 'px-2 py-1.5' : 'px-2.5 py-2'
               }`}
               title={
@@ -1508,11 +1608,11 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
               }
               aria-label={isFloatingPopupOpen ? 'Minimizar Otto' : 'Abrir Otto'}
             >
-              <MessageSquare className="w-3.5 h-3.5 text-accent" />
+              <MessageSquare className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
               {isFloatingPopupOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" />
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
-                <ChevronUp className="w-3.5 h-3.5" />
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
               )}
             </button>
           </div>
@@ -1527,7 +1627,8 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           pendingStudentText,
           isLoadingAI: isLoadingAI || liveStatus === 'conectando',
           isRecording: isRecording || liveStatus === 'ouvindo',
-          isSpeaking: (isSpeaking && !isSpeechPaused) || liveStatus === 'falando',
+          isSpeaking: isSpeaking || liveStatus === 'falando',
+          isSpeechPaused,
           isMuted: isMuted || liveStatus === 'silenciado',
           draftTranscript: combinedLiveTranscript,
           errorBanner,
@@ -1538,6 +1639,8 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           onToggleStrikeOption,
           onToggleMute: handleToggleMute,
           onMicButtonClick: handleMicButtonClick,
+          onTogglePauseSpeech: handleTogglePauseSpeech,
+          onStopSpeech: handleStopSpeech,
           onDraftChange: (val) => {
             confirmedTextRef.current = val;
             setDraftTranscript(val);
@@ -1637,6 +1740,11 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           confirmedTextRef.current = draftTranscript.trim();
           void startMicrophoneSession();
         }}
+      />
+
+      <DisableTipsModal
+        isOpen={isDisableTipsModalOpen}
+        onClose={() => setIsDisableTipsModalOpen(false)}
       />
     </div>
   );

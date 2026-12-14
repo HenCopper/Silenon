@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   User, 
@@ -16,7 +16,8 @@ import {
   AlertCircle,
   Loader2,
   ArrowLeftRight,
-  Pencil
+  Pencil,
+  RotateCcw
 } from 'lucide-react';
 import { UserAccount, UserStatistics, SRSItem, UserBookmark, UserAnswerRecord, QuestionDatabase, ForeignLanguageOption } from '../types/question';
 import { LocalStorageManager } from '../lib/storage';
@@ -53,6 +54,7 @@ interface UserAccountModalProps {
   onDatabasesUpdated?: (databases: QuestionDatabase[]) => void;
   onOpenBYOKModal?: () => void;
   onProfileChanged?: () => void;
+  onResetProgress?: () => void;
 }
 
 const AVATAR_OPTIONS = ['🎯', '⚖️', '👮', '💼', '🩺', '📚', '🚀', '🦁', '🦉', '⚡'];
@@ -83,11 +85,14 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   onDatabasesUpdated,
   onOpenBYOKModal,
   onProfileChanged,
+  onResetProgress,
 }) => {
   const [activeTab, setActiveTab] = useState<UserAccountTabId>('profile');
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorTitle, setAuthErrorTitle] = useState<string>('Falha na Autenticação');
+  const [hasPendingCloudSync, setHasPendingCloudSync] = useState<boolean>(false);
   const [syncSuccessNotice, setSyncSuccessNotice] = useState<string | null>(null);
 
   // Storage telemetry
@@ -95,11 +100,62 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   const [isPersisting, setIsPersisting] = useState(false);
   const [persistSuccessMsg, setPersistSuccessMsg] = useState<string | null>(null);
 
+  // Lifecycle refs for timers & async operations
+  const isMountedRef = useRef(true);
+  const syncNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSyncNoticeTimeout = () => {
+    if (syncNoticeTimeoutRef.current !== null) {
+      clearTimeout(syncNoticeTimeoutRef.current);
+      syncNoticeTimeoutRef.current = null;
+    }
+  };
+
+  const clearPersistNoticeTimeout = () => {
+    if (persistNoticeTimeoutRef.current !== null) {
+      clearTimeout(persistNoticeTimeoutRef.current);
+      persistNoticeTimeoutRef.current = null;
+    }
+  };
+
+  const scheduleSyncNotice = (message: string) => {
+    clearSyncNoticeTimeout();
+    setSyncSuccessNotice(message);
+    syncNoticeTimeoutRef.current = setTimeout(() => {
+      syncNoticeTimeoutRef.current = null;
+      if (isMountedRef.current) {
+        setSyncSuccessNotice(null);
+      }
+    }, 4000);
+  };
+
+  const schedulePersistNotice = (message: string) => {
+    clearPersistNoticeTimeout();
+    setPersistSuccessMsg(message);
+    persistNoticeTimeoutRef.current = setTimeout(() => {
+      persistNoticeTimeoutRef.current = null;
+      if (isMountedRef.current) {
+        setPersistSuccessMsg(null);
+      }
+    }, 4000);
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearSyncNoticeTimeout();
+      clearPersistNoticeTimeout();
+    };
+  }, []);
+
   // Multi-profile & inline accordion edit state
   const [profiles, setProfiles] = useState<UserAccount[]>([]);
   const [newProfileName, setNewProfileName] = useState('');
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
   const [profileToDelete, setProfileToDelete] = useState<string | null>(null);
+  const [showResetProgressConfirm, setShowResetProgressConfirm] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
@@ -112,18 +168,52 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   const [editErrors, setEditErrors] = useState<{ name?: string; email?: string }>({});
 
   useEffect(() => {
-    if (isOpen) {
-      setProfiles(LocalStorageManager.getUserProfiles());
-      setEditingProfileId(null);
-      setEditErrors({});
-      setAuthError(null);
-      setSyncSuccessNotice(null);
-
-      checkStorageMetrics().then((info) => {
-        setStorageInfo(info);
-      });
+    if (!isOpen) {
+      clearSyncNoticeTimeout();
+      clearPersistNoticeTimeout();
+      return;
     }
+
+    let isCancelled = false;
+
+    setProfiles(LocalStorageManager.getUserProfiles());
+    setEditingProfileId(null);
+    setEditErrors({});
+    setAuthError(null);
+    setAuthErrorTitle('Falha na Autenticação');
+    setHasPendingCloudSync(false);
+    clearSyncNoticeTimeout();
+    setSyncSuccessNotice(null);
+
+    checkStorageMetrics().then((info) => {
+      if (!isCancelled && isMountedRef.current) {
+        setStorageInfo(info);
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+    };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !profileToDelete &&
+        !showResetProgressConfirm &&
+        !isGoogleLoading &&
+        !isSyncingCloud &&
+        !isPersisting
+      ) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, profileToDelete, showResetProgressConfirm, isGoogleLoading, isSyncingCloud, isPersisting, onClose]);
 
   if (!isOpen) return null;
 
@@ -212,6 +302,9 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   const handleGoogleConnect = async () => {
     setIsGoogleLoading(true);
     setAuthError(null);
+    setAuthErrorTitle('Falha na Autenticação');
+    setHasPendingCloudSync(false);
+    clearSyncNoticeTimeout();
     setSyncSuccessNotice(null);
 
     try {
@@ -230,7 +323,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         console.warn('Could not read existing cloud data from Firestore:', loadErr);
       }
 
-      // Merge and prepare real user account
+      // Merge and prepare real user account; cloud sync is only marked enabled once Firestore write succeeds
       const updated: UserAccount = {
         ...account,
         id: user.uid,
@@ -242,7 +335,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         dailyGoalQuestions: cloudData?.account?.dailyGoalQuestions || account.dailyGoalQuestions,
         experienceLevel: (cloudData?.account?.experienceLevel as any) || account.experienceLevel,
         provider: 'google',
-        isCloudSyncEnabled: true,
+        isCloudSyncEnabled: false,
         lastLoginAt: new Date().toISOString(),
       };
 
@@ -263,43 +356,53 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         provider: 'google',
       });
 
-      // If cloud progress exists (e.g. from previous device), restore stats & study progress
+      // If cloud progress exists (e.g. from previous device), deterministically merge with local progress
       if (cloudData) {
-        if (cloudData.stats) {
-          LocalStorageManager.saveStatistics(cloudData.stats as UserStatistics);
-        }
-        if (cloudData.srsItems) {
-          const srsEntries = Object.values(cloudData.srsItems)
-            .filter((item): item is SRSItem => Boolean(item && typeof item === 'object'))
-            .map((item) => ({ item }));
-          if (srsEntries.length > 0) {
-            LocalStorageManager.saveSRSItemsBatch(srsEntries);
-          }
-        }
-        if (cloudData.answers && typeof cloudData.answers === 'object') {
-          LocalStorageManager.mergeAnswers(cloudData.answers as Record<number, UserAnswerRecord[]>);
-        }
-        if (cloudData.bookmarks) {
-          for (const bm of Object.values(cloudData.bookmarks)) {
-            if (bm && typeof bm === 'object' && 'question_id' in bm) {
-              const bookmark = bm as UserBookmark;
-              LocalStorageManager.updateBookmarkNote(bookmark.question_id, bookmark.note || '');
-            }
-          }
-        }
+        LocalStorageManager.mergeProgress({
+          stats: cloudData.stats as UserStatistics | undefined,
+          srsItems: cloudData.srsItems as Record<number, SRSItem> | undefined,
+          answers: cloudData.answers as Record<number, UserAnswerRecord[]> | undefined,
+          bookmarks: cloudData.bookmarks as Record<number, UserBookmark> | undefined,
+        });
       }
 
       onUpdateAccount(saved);
-      setProfiles(LocalStorageManager.getUserProfiles());
+      if (isMountedRef.current) {
+        setProfiles(LocalStorageManager.getUserProfiles());
+      }
       onProfileChanged?.();
 
       // Perform immediate real synchronization of profile & progress to Firestore
-      const syncResult = await syncUserDataToFirestore(user, saved, {
-        stats: LocalStorageManager.getStatistics(),
-        srsItems: LocalStorageManager.getSRSItems(),
-        answers: LocalStorageManager.getAnswers(),
-        bookmarks: LocalStorageManager.getBookmarks(),
-      });
+      let syncResult: Awaited<ReturnType<typeof syncUserDataToFirestore>>;
+      try {
+        const accountToSync: UserAccount = { ...saved, isCloudSyncEnabled: true };
+        syncResult = await syncUserDataToFirestore(user, accountToSync, {
+          stats: LocalStorageManager.getStatistics(),
+          srsItems: LocalStorageManager.getSRSItems(),
+          answers: LocalStorageManager.getAnswers(),
+          bookmarks: LocalStorageManager.getBookmarks(),
+        });
+        const syncedAccount = LocalStorageManager.saveUserAccount(accountToSync);
+        onUpdateAccount(syncedAccount);
+        if (isMountedRef.current) {
+          setProfiles(LocalStorageManager.getUserProfiles());
+          setHasPendingCloudSync(false);
+        }
+        if (syncResult.mergedProgress) {
+          LocalStorageManager.mergeProgress(syncResult.mergedProgress);
+          onProfileChanged?.();
+        }
+      } catch (syncErr: unknown) {
+        console.warn('Initial Firestore sync failed after Google sign-in:', syncErr);
+        if (isMountedRef.current) {
+          setHasPendingCloudSync(true);
+          setAuthErrorTitle('Sincronização Pendente');
+          setAuthError(
+            'Conta Google conectada neste dispositivo, mas a sincronização inicial com a nuvem falhou. Clique em "Sincronizar" para tentar novamente.'
+          );
+        }
+        return;
+      }
 
       // Load, merge, and sync Question Databases with Firestore
       try {
@@ -329,21 +432,29 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         }
       }
 
-      const syncTime = new Date(syncResult.lastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      setSyncSuccessNotice(`Conta Google conectada com sucesso! Bancos e progresso sincronizados às ${syncTime}.`);
-      setTimeout(() => setSyncSuccessNotice(null), 4000);
+      if (isMountedRef.current) {
+        const syncTime = new Date(syncResult.lastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        scheduleSyncNotice(`Conta Google conectada com sucesso! Bancos e progresso sincronizados às ${syncTime}.`);
+      }
     } catch (err: unknown) {
       console.error('Google Sign-In Error:', err);
       const friendlyMsg = getFriendlyAuthErrorMessage(err);
-      setAuthError(friendlyMsg);
+      if (isMountedRef.current) {
+        setAuthErrorTitle('Falha na Autenticação');
+        setAuthError(friendlyMsg);
+      }
     } finally {
-      setIsGoogleLoading(false);
+      if (isMountedRef.current) {
+        setIsGoogleLoading(false);
+      }
     }
   };
 
   const handleGoogleDisconnect = async () => {
     setIsGoogleLoading(true);
     setAuthError(null);
+    setAuthErrorTitle('Falha na Autenticação');
+    clearSyncNoticeTimeout();
     setSyncSuccessNotice(null);
 
     try {
@@ -357,14 +468,21 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       };
       const saved = LocalStorageManager.saveUserAccount(updated);
       onUpdateAccount(saved);
-      setProfiles(LocalStorageManager.getUserProfiles());
-      setSyncSuccessNotice('Sessão do Google encerrada com sucesso. Seus dados continuam salvos localmente neste dispositivo.');
-      setTimeout(() => setSyncSuccessNotice(null), 4000);
+      if (isMountedRef.current) {
+        setHasPendingCloudSync(false);
+        setProfiles(LocalStorageManager.getUserProfiles());
+        scheduleSyncNotice('Sessão do Google encerrada com sucesso. Seus dados continuam salvos localmente neste dispositivo.');
+      }
     } catch (err: unknown) {
       console.error('Sign-Out Error:', err);
-      setAuthError('Falha ao desconectar da Conta Google. Tente novamente.');
+      if (isMountedRef.current) {
+        setAuthErrorTitle('Falha na Autenticação');
+        setAuthError('Falha ao desconectar da Conta Google. Tente novamente.');
+      }
     } finally {
-      setIsGoogleLoading(false);
+      if (isMountedRef.current) {
+        setIsGoogleLoading(false);
+      }
     }
   };
 
@@ -372,14 +490,32 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
     if (!auth.currentUser || account.provider !== 'google') return;
     setIsSyncingCloud(true);
     setAuthError(null);
+    setAuthErrorTitle('Sincronização Pendente');
 
     try {
-      const syncResult = await syncUserDataToFirestore(auth.currentUser, account, {
+      const accountToSync: UserAccount = account.isCloudSyncEnabled
+        ? account
+        : { ...account, isCloudSyncEnabled: true };
+
+      const syncResult = await syncUserDataToFirestore(auth.currentUser, accountToSync, {
         stats: LocalStorageManager.getStatistics(),
         srsItems: LocalStorageManager.getSRSItems(),
         answers: LocalStorageManager.getAnswers(),
         bookmarks: LocalStorageManager.getBookmarks(),
       });
+
+      if (!account.isCloudSyncEnabled) {
+        const syncedAccount = LocalStorageManager.saveUserAccount(accountToSync);
+        onUpdateAccount(syncedAccount);
+        if (isMountedRef.current) {
+          setProfiles(LocalStorageManager.getUserProfiles());
+        }
+      }
+
+      if (syncResult.mergedProgress) {
+        LocalStorageManager.mergeProgress(syncResult.mergedProgress);
+        onProfileChanged?.();
+      }
 
       const cloudDbs = await loadDatabasesFromFirestore(auth.currentUser.uid);
       const localDbs = LocalStorageManager.getDatabases();
@@ -390,29 +526,39 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       }
       await syncDatabasesToFirestore(auth.currentUser.uid, mergedDbs);
 
-      const syncTime = new Date(syncResult.lastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      setSyncSuccessNotice(`Sincronização de progresso e bancos (${mergedDbs.length}) concluída às ${syncTime}!`);
-      setTimeout(() => setSyncSuccessNotice(null), 4000);
+      if (isMountedRef.current) {
+        setHasPendingCloudSync(false);
+        const syncTime = new Date(syncResult.lastSyncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        scheduleSyncNotice(`Sincronização de progresso e bancos (${mergedDbs.length}) concluída às ${syncTime}!`);
+      }
     } catch (err: unknown) {
       console.error('Manual Cloud Sync Error:', err);
-      setAuthError('Falha na sincronização com a nuvem. Verifique sua conexão com a internet.');
+      if (isMountedRef.current) {
+        setHasPendingCloudSync(true);
+        setAuthErrorTitle('Sincronização Pendente');
+        setAuthError('Falha na sincronização com a nuvem. Verifique sua conexão com a internet.');
+      }
     } finally {
-      setIsSyncingCloud(false);
+      if (isMountedRef.current) {
+        setIsSyncingCloud(false);
+      }
     }
   };
 
   const handleRequestPersistence = async () => {
     setIsPersisting(true);
     const granted = await requestPersistentStorage();
+    if (!isMountedRef.current) return;
     setIsPersisting(false);
     if (granted) {
-      setPersistSuccessMsg('Armazenamento blindado com sucesso! Seus dados não serão removidos pelo navegador.');
+      schedulePersistNotice('Armazenamento blindado com sucesso! Seus dados não serão removidos pelo navegador.');
       const info = await checkStorageMetrics();
-      setStorageInfo(info);
+      if (isMountedRef.current) {
+        setStorageInfo(info);
+      }
     } else {
-      setPersistSuccessMsg('O navegador manteve o modo padrão de armazenamento sob demanda.');
+      schedulePersistNotice('O navegador manteve o modo padrão de armazenamento sob demanda.');
     }
-    setTimeout(() => setPersistSuccessMsg(null), 4000);
   };
 
   const handleCreateNewProfile = () => {
@@ -508,36 +654,42 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 theme-backdrop-vignette"
     >
       <div 
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="user-account-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="theme-modal-enter w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-2xl border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
+        className="theme-modal-enter w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-modal border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
+        <div className="relative z-10 flex items-center justify-between px-5 py-4 bg-surface shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center text-xl bg-accent-subtle border border-accent/30 shrink-0 overflow-hidden">
+            <div className="w-10 h-10 rounded-pill flex items-center justify-center text-xl bg-accent-subtle border border-accent/30 shrink-0 overflow-hidden">
               {account.avatar?.startsWith('http') ? (
                 <img 
                   src={account.avatar} 
                   alt={account.name} 
-                  className="w-full h-full object-cover rounded-xl avatar-icon" 
+                  className="w-full h-full object-cover rounded-pill avatar-icon" 
                   referrerPolicy="no-referrer"
                 />
               ) : (
-                <span className="avatar-icon emoji-filter" data-emoji="true">{account.avatar}</span>
+                <span className="avatar-icon emoji-filter" data-emoji="true" aria-hidden="true">{account.avatar}</span>
               )}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-primary theme-text-primary">
+                <h2
+                  id="user-account-modal-title"
+                  className="text-base font-bold text-primary theme-text-primary"
+                >
                   {account.name}
                 </h2>
                 {account.provider === 'google' ? (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-success-bg text-success border border-success-border flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3" />
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-pill bg-success-bg text-success border border-success-border flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                     <span>Conta Google</span>
                   </span>
                 ) : (
-                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-surface-subtle text-muted border border-border">
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-pill bg-surface-subtle text-muted border border-border">
                     Perfil Local
                   </span>
                 )}
@@ -545,12 +697,22 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-muted hover:text-primary transition-colors cursor-pointer"
+            className="p-1.5 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
             title="Fechar (Esc)"
+            aria-label="Fechar"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
+          <div
+            aria-hidden="true"
+            className="absolute top-full inset-x-0 h-6 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(to bottom, var(--theme-surface) 0%, transparent 100%)',
+            }}
+          />
         </div>
 
         {/* Tab Navigation & Horizontal Swipe Carousel */}
@@ -579,7 +741,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             {
               id: 'profile',
               label: 'Perfil e Metas',
-              icon: <User className="w-3.5 h-3.5 shrink-0" />,
+              icon: <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
               content: (
             <div className="space-y-4">
               {/* Account Quick Stats Bar (Clickable navigation to Metrics) */}
@@ -592,7 +754,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                     onNavigateToMetrics();
                   }
                 }}
-                className="w-full grid grid-cols-4 gap-2 p-3 rounded-xl border border-border theme-card-subtle text-center hover:border-accent transition-all cursor-pointer group"
+                className="w-full grid grid-cols-4 gap-2 p-3 rounded-card border border-border theme-card-subtle text-center hover:border-accent transition-all cursor-pointer group"
                 title="Clique para abrir o painel de Evolução"
               >
                 <div>
@@ -610,7 +772,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                 <div>
                   <div className="text-[10px] text-muted uppercase font-semibold group-hover:text-warning transition-colors">Ofensiva</div>
                   <div className="text-base font-bold text-warning flex items-center justify-center gap-0.5">
-                    <Flame className="w-3.5 h-3.5 fill-warning text-warning" />
+                    <Flame className="w-3.5 h-3.5 fill-warning text-warning" aria-hidden="true" />
                     <span>{stats.streak_days}d</span>
                   </div>
                 </div>
@@ -625,12 +787,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
               {/* Google Account Connection Banner */}
               <div className="space-y-2.5">
                 {account.provider === 'google' ? (
-                  <div className="p-4 rounded-xl border border-border theme-card">
+                  <div className="p-4 rounded-card border border-border theme-card">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-secondary shrink-0">
+                        <div className="w-9 h-9 rounded-control bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-secondary shrink-0" aria-hidden="true">
                           {isGoogleLoading ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                            <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
                           ) : (
                             <span>G</span>
                           )}
@@ -640,13 +802,22 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             <span className="text-xs font-bold text-primary theme-text-primary">
                               Conta Google Conectada
                             </span>
-                            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-lg bg-success-bg text-success border border-success-border flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3" />
-                              <span>Sincronia Ativa</span>
-                            </span>
+                            {account.isCloudSyncEnabled && !hasPendingCloudSync ? (
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-pill bg-success-bg text-success border border-success-border flex items-center gap-1">
+                                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                                <span>Sincronia Ativa</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-pill bg-warning-bg text-warning border border-warning-border flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                                <span>Sincronização Pendente</span>
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-muted theme-text-muted truncate">
-                            {`${account.email || 'Autenticado'} • Progresso e provas salvos na nuvem`}
+                            {account.isCloudSyncEnabled && !hasPendingCloudSync
+                              ? `${account.email || 'Autenticado'} • Progresso e provas salvos na nuvem`
+                              : `${account.email || 'Autenticado'} • Salvo localmente, clique em Sincronizar`}
                           </div>
                         </div>
                       </div>
@@ -656,17 +827,17 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           type="button"
                           onClick={handleManualSync}
                           disabled={isSyncingCloud || isGoogleLoading}
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border bg-surface-subtle hover:bg-surface-hover text-secondary transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                          className="px-2.5 py-1.5 text-xs font-medium rounded-control border border-border bg-surface-subtle hover:bg-surface-hover text-secondary transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                           title="Sincronizar progresso com a nuvem agora"
                         >
-                          <RefreshCw className={`w-3 h-3 ${isSyncingCloud ? 'animate-spin text-accent' : ''}`} />
+                          <RefreshCw className={`w-3 h-3 ${isSyncingCloud ? 'animate-spin text-accent' : ''}`} aria-hidden="true" />
                           <span>{isSyncingCloud ? 'Sincronizando...' : 'Sincronizar'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={handleGoogleDisconnect}
                           disabled={isGoogleLoading}
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border text-secondary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+                          className="px-2.5 py-1.5 text-xs font-medium rounded-control border border-border text-secondary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {isGoogleLoading ? 'Aguarde...' : 'Desconectar'}
                         </button>
@@ -678,12 +849,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                     type="button"
                     onClick={handleGoogleConnect}
                     disabled={isGoogleLoading}
-                    className="w-full p-4 rounded-xl border border-border theme-card hover:bg-surface-hover transition-colors cursor-pointer flex items-center justify-between gap-3 text-left disabled:opacity-50"
+                    className="w-full p-4 rounded-card border border-border theme-card hover:bg-surface-hover transition-colors cursor-pointer flex items-center justify-between gap-3 text-left disabled:opacity-50"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-accent shrink-0">
+                      <div className="w-9 h-9 rounded-control bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-accent shrink-0" aria-hidden="true">
                         {isGoogleLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                          <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
                         ) : (
                           <span>G</span>
                         )}
@@ -698,7 +869,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       </div>
                     </div>
 
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-lg bg-surface-subtle text-muted border border-border shrink-0">
+                    <span className="text-[10px] font-medium px-2.5 py-0.5 rounded-pill bg-surface-subtle text-muted border border-border shrink-0">
                       Backup na Nuvem
                     </span>
                   </button>
@@ -706,10 +877,10 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
                 {/* Error Banner */}
                 {authError && (
-                  <div className="p-3 rounded-lg border border-danger/40 bg-danger/10 text-xs text-danger flex items-start gap-2 animate-in fade-in">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-danger mt-0.5" />
+                  <div className="p-3 rounded-control border border-danger/40 bg-danger/10 text-xs text-danger flex items-start gap-2 animate-in fade-in">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-danger mt-0.5" aria-hidden="true" />
                     <div className="space-y-0.5">
-                      <span className="font-semibold block">Falha na Autenticação</span>
+                      <span className="font-semibold block">{authErrorTitle}</span>
                       <span>{authError}</span>
                     </div>
                   </div>
@@ -717,8 +888,8 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
                 {/* Success Banner */}
                 {syncSuccessNotice && (
-                  <div className="p-3 rounded-lg border border-accent/40 bg-accent-subtle text-xs text-accent flex items-start gap-2 animate-in fade-in">
-                    <Check className="w-4 h-4 shrink-0 text-accent mt-0.5" />
+                  <div className="p-3 rounded-control border border-accent/40 bg-accent-subtle text-xs text-accent flex items-start gap-2 animate-in fade-in">
+                    <Check className="w-4 h-4 shrink-0 text-accent mt-0.5" aria-hidden="true" />
                     <span>{syncSuccessNotice}</span>
                   </div>
                 )}
@@ -733,14 +904,14 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   Armazenamento<span className="hidden sm:inline"> e Limites</span>
                 </>
               ),
-              icon: <HardDrive className="w-3.5 h-3.5 shrink-0" />,
+              icon: <HardDrive className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
               content: (
             <div className="space-y-4">
               {/* Storage Telemetry Meter */}
-              <div className="p-4 rounded-xl border border-border theme-card space-y-3">
+              <div className="p-4 rounded-card border border-border theme-card space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <HardDrive className="w-4 h-4 text-accent" />
+                    <HardDrive className="w-4 h-4 text-accent" aria-hidden="true" />
                     <span className="text-xs font-bold text-primary theme-text-primary">
                       Uso de Armazenamento
                     </span>
@@ -751,9 +922,9 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                 </div>
 
                 {/* Progress bar */}
-                <div className="w-full h-2 rounded-full bg-surface-subtle border border-border overflow-hidden">
+                <div className="w-full h-2 rounded-pill bg-surface-subtle border border-border overflow-hidden">
                   <div 
-                    className="h-full bg-accent rounded-full transition-all duration-500"
+                    className="h-full bg-accent rounded-pill transition-all duration-500"
                     style={{ width: `${Math.max(1, storageInfo?.percentUsed || 0)}%` }}
                   />
                 </div>
@@ -765,7 +936,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
               </div>
 
               {/* Persistence Lock Status */}
-              <div className="p-4 rounded-xl border border-border theme-card space-y-2.5">
+              <div className="p-4 rounded-card border border-border theme-card space-y-2.5">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-bold text-primary theme-text-primary">
@@ -773,6 +944,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                         className={`w-3.5 h-3.5 ${
                           storageInfo?.isPersisted ? 'text-success' : 'text-warning'
                         }`}
+                        aria-hidden="true"
                       />
                       <span>
                         {storageInfo?.isPersisted
@@ -791,7 +963,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       type="button"
                       onClick={handleRequestPersistence}
                       disabled={isPersisting}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-warning hover:opacity-90 text-warning-contrast shrink-0 transition-colors cursor-pointer shadow-xs"
+                      className="px-3 py-1.5 text-xs font-semibold rounded-control bg-warning hover:opacity-90 text-warning-contrast shrink-0 transition-colors cursor-pointer shadow-xs"
                     >
                       {isPersisting ? 'Protegendo...' : 'Proteger Dados'}
                     </button>
@@ -799,7 +971,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                 </div>
                 {persistSuccessMsg && (
                   <div className="text-xs font-semibold text-success flex items-center gap-1 pt-1">
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{persistSuccessMsg}</span>
                   </div>
                 )}
@@ -810,7 +982,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             {
               id: 'profiles',
               label: `Contas (${profiles.length})`,
-              icon: <Target className="w-3.5 h-3.5 shrink-0" />,
+              icon: <Target className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
               content: (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
@@ -826,16 +998,16 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCreatingProfile(true)}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg theme-btn-accent transition-colors flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors flex items-center gap-1 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Novo Perfil</span>
                   </button>
                 )}
               </div>
 
               {isCreatingProfile && (
-                <div className="p-3 rounded-xl border border-accent/30 bg-accent-subtle space-y-2">
+                <div className="p-3 rounded-card border border-accent/30 bg-accent-subtle space-y-2">
                   <label className="block text-xs font-semibold text-accent">
                     Nome do Novo Perfil
                   </label>
@@ -845,19 +1017,19 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       value={newProfileName}
                       onChange={(e) => setNewProfileName(e.target.value)}
                       placeholder="Ex: Foco ENEM, Matemática, Revisão Final"
-                      className="flex-1 px-3 py-1.5 text-xs rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
+                      className="flex-1 px-3 py-1.5 text-xs rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleCreateNewProfile}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-lg theme-btn-accent transition-colors cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer"
                     >
                       Criar
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsCreatingProfile(false)}
-                      className="px-2.5 py-1.5 text-xs rounded-lg border border-border bg-surface hover:bg-surface-hover text-secondary transition-colors cursor-pointer"
+                      className="px-2.5 py-1.5 text-xs rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary transition-colors cursor-pointer"
                     >
                       Cancelar
                     </button>
@@ -873,7 +1045,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   return (
                     <div
                       key={prof.id}
-                      className={`p-3 rounded-xl border transition-all ${
+                      className={`p-3 rounded-card border transition-all ${
                         isActive
                           ? 'border-accent bg-accent-subtle shadow-xs'
                           : 'theme-card hover:border-accent'
@@ -881,12 +1053,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-lg flex items-center justify-center text-lg bg-surface-subtle border border-border shrink-0 overflow-hidden">
+                          <div className="w-8 h-8 rounded-pill flex items-center justify-center text-lg bg-surface-subtle border border-border shrink-0 overflow-hidden">
                             {prof.avatar?.startsWith('http') ? (
                               <img 
                                 src={prof.avatar} 
                                 alt={prof.name} 
-                                className="w-full h-full object-cover rounded-lg avatar-icon" 
+                                className="w-full h-full object-cover rounded-pill avatar-icon" 
                                 referrerPolicy="no-referrer"
                               />
                             ) : (
@@ -899,7 +1071,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 {prof.name}
                               </span>
                               {isActive && (
-                                <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-accent text-accent-contrast shrink-0">
+                                <span className="text-[10px] font-bold px-2 py-0.2 rounded-pill bg-accent text-accent-contrast shrink-0">
                                   Ativo
                                 </span>
                               )}
@@ -915,43 +1087,43 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleSwitchProfile(prof.id)}
-                              className="p-1.5 rounded-lg theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                              className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                               title="Alternar conta"
                               aria-label="Alternar conta"
                             >
-                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                              <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() => handleExportAccountData(prof)}
-                            className="p-1.5 rounded-lg theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                            className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                             title="Baixar backup do perfil (progresso e estatísticas, sem incluir os arquivos de provas/cadernos)"
                             aria-label="Baixar backup do perfil (somente progresso do perfil, sem incluir os arquivos de provas/cadernos)"
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
                             onClick={() => handleToggleEditAccordion(prof)}
-                            className={`p-1.5 rounded-lg theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer ${
+                            className={`p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer ${
                               isEditing ? 'bg-surface-hover text-primary' : ''
                             }`}
                             title={isEditing ? 'Fechar edição' : 'Editar conta'}
                             aria-label={isEditing ? 'Fechar edição' : 'Editar conta'}
                             aria-expanded={isEditing}
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           {profiles.length > 1 && !isActive && (
                             <button
                               type="button"
                               onClick={() => handleDeleteProfile(prof.id)}
-                              className="p-1.5 rounded-lg theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                              className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                               title="Excluir conta"
                               aria-label="Excluir conta"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           )}
                         </div>
@@ -970,13 +1142,15 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                   key={icon}
                                   type="button"
                                   onClick={() => setEditAvatar(icon)}
-                                  className={`w-9 h-9 rounded-xl text-lg flex items-center justify-center border transition-all cursor-pointer ${
+                                  aria-label={`Selecionar avatar ${icon}`}
+                                  aria-pressed={editAvatar === icon}
+                                  className={`w-9 h-9 rounded-control text-lg flex items-center justify-center border transition-all cursor-pointer ${
                                     editAvatar === icon
                                       ? 'border-accent bg-accent-subtle scale-110 shadow-xs'
                                       : 'border-border hover:border-accent theme-card'
                                   }`}
                                 >
-                                  <span className="avatar-icon emoji-filter" data-emoji="true">{icon}</span>
+                                  <span className="avatar-icon emoji-filter" data-emoji="true" aria-hidden="true">{icon}</span>
                                 </button>
                               ))}
                             </div>
@@ -998,13 +1172,13 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                   }
                                 }}
                                 placeholder="Seu nome ou identificação"
-                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden ${
+                                className={`w-full px-3 py-2 text-sm rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden ${
                                   editErrors.name ? 'border-danger focus:border-danger' : 'focus:border-accent'
                                 }`}
                               />
                               {editErrors.name && (
                                 <div className="mt-1.5 text-xs text-danger flex items-center gap-1.5" role="alert">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" />
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />
                                   <span>{editErrors.name}</span>
                                 </div>
                               )}
@@ -1023,13 +1197,13 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                   }
                                 }}
                                 placeholder="seu.email@exemplo.com"
-                                className={`w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden ${
+                                className={`w-full px-3 py-2 text-sm rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden ${
                                   editErrors.email ? 'border-danger focus:border-danger' : 'focus:border-accent'
                                 }`}
                               />
                               {editErrors.email && (
                                 <div className="mt-1.5 text-xs text-danger flex items-center gap-1.5" role="alert">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" />
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />
                                   <span>{editErrors.email}</span>
                                 </div>
                               )}
@@ -1047,7 +1221,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 value={editTargetExam}
                                 onChange={(e) => setEditTargetExam(e.target.value)}
                                 placeholder="Ex: ENEM / Medicina"
-                                className="w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
+                                className="w-full px-3 py-2 text-sm rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                               />
                             </div>
                             <div>
@@ -1059,7 +1233,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 value={editTargetRole}
                                 onChange={(e) => setEditTargetRole(e.target.value)}
                                 placeholder="Ex: Ciências da Natureza e Matemática"
-                                className="w-full px-3 py-2 text-sm rounded-lg theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
+                                className="w-full px-3 py-2 text-sm rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                               />
                             </div>
                           </div>
@@ -1073,7 +1247,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               <select
                                 value={editDailyGoalQuestions}
                                 onChange={(e) => setEditDailyGoalQuestions(Number(e.target.value))}
-                                className="w-full px-3 py-2 text-sm rounded-lg border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
+                                className="w-full px-3 py-2 text-sm rounded-control border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
                               >
                                 <option value={15}>15 questões / dia (Ritmo Leve)</option>
                                 <option value={30}>30 questões / dia (Ritmo Constante)</option>
@@ -1089,7 +1263,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               <select
                                 value={editExperienceLevel}
                                 onChange={(e) => setEditExperienceLevel(e.target.value as UserAccount['experienceLevel'])}
-                                className="w-full px-3 py-2 text-sm rounded-lg border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
+                                className="w-full px-3 py-2 text-sm rounded-control border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
                               >
                                 <option value="iniciante">Iniciante (Primeiros passos)</option>
                                 <option value="intermediario">Intermediário (Base consolidada)</option>
@@ -1111,11 +1285,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               stopPointerDownPropagation={true}
                               useFadeOpacity={true}
                               title="Clique diretamente ou arraste para alternar a língua estrangeira"
-                              containerClassName="relative flex items-center w-full p-1 rounded-xl theme-card-subtle select-none touch-none"
+                              containerClassName="relative flex items-center w-full p-1 rounded-card theme-card-subtle select-none touch-none"
                               containerStyle={{ boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.05)' }}
-                              indicatorClassName="absolute rounded-lg bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none"
+                              indicatorClassName="absolute rounded-control bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none"
                               buttonClassName={(isActiveOption) =>
-                                `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer select-none ${
+                                `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-control transition-colors whitespace-nowrap cursor-pointer select-none ${
                                   isActiveOption
                                     ? 'text-primary theme-text-primary font-bold'
                                     : 'text-secondary theme-text-secondary hover:text-primary'
@@ -1141,14 +1315,14 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDiscardEdit(prof)}
-                              className="px-3 py-2 text-xs font-medium rounded-lg theme-btn-secondary transition-colors cursor-pointer"
+                              className="px-3 py-2 text-xs font-medium rounded-control theme-btn-secondary transition-colors cursor-pointer"
                             >
                               Descartar alterações
                             </button>
                             <button
                               type="button"
                               onClick={() => handleSaveEditedAccount(prof)}
-                              className="px-4 py-2 text-xs font-semibold rounded-lg theme-btn-accent transition-colors cursor-pointer shadow-xs"
+                              className="px-4 py-2 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer shadow-xs"
                             >
                               Salvar Alterações
                             </button>
@@ -1164,6 +1338,37 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             },
           ] satisfies HorizontalTabItem<UserAccountTabId>[]}
         />
+
+        {/* Dedicated Danger Zone / Local Data Footer */}
+        {onResetProgress && (
+          <div className="relative z-10 shrink-0 px-5 py-3 bg-surface flex flex-wrap items-center justify-between gap-3">
+            <div
+              aria-hidden="true"
+              className="absolute bottom-full inset-x-0 h-6 pointer-events-none"
+              style={{
+                background:
+                  'linear-gradient(to top, var(--theme-surface) 0%, transparent 100%)',
+              }}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-danger">
+                Zona de Perigo / Dados Locais
+              </div>
+              <p className="text-[11px] text-muted">
+                Limpa estatísticas, histórico e caderno de erros mantendo seus bancos.
+              </p>
+            </div>
+            <button
+              type="button"
+              id="zerar-progresso-btn"
+              onClick={() => setShowResetProgressConfirm(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-danger hover:bg-danger-bg rounded-control border border-danger-border transition-colors font-medium cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Zerar Progresso</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <ConfirmModal
@@ -1175,6 +1380,20 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         variant="danger"
         onConfirm={confirmDeleteProfile}
         onCancel={() => setProfileToDelete(null)}
+      />
+
+      <ConfirmModal
+        isOpen={showResetProgressConfirm}
+        title="Zerar todo o progresso e histórico?"
+        message="Esta ação apagará todas as suas estatísticas, histórico de respostas e anotações do caderno de erros. Seus bancos de questões instalados continuarão intactos."
+        confirmLabel="Sim, Zerar Tudo"
+        cancelLabel="Cancelar"
+        variant="danger"
+        onConfirm={() => {
+          onResetProgress?.();
+          setShowResetProgressConfirm(false);
+        }}
+        onCancel={() => setShowResetProgressConfirm(false)}
       />
     </div>,
     document.body

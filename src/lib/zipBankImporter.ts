@@ -1,6 +1,6 @@
 import type JSZip from 'jszip';
 import { Question, QuestionMedia, QuestionOption, AssociatedContext } from '../types/question';
-import { buildIdbMediaUrl, normalizeMediaPath, saveMediaBlobsBatch } from './mediaBlobStorage';
+import { buildIdbMediaUrl, deleteDatabaseMedia, normalizeMediaPath, saveMediaBlobsBatch } from './mediaBlobStorage';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
 import { beginDebugOperation, endDebugOperation, recordAppHealthIssue } from './debugMonitor';
 import { resolveQuestionLanguageOption } from './questionLanguage';
@@ -649,184 +649,194 @@ function rewriteRootQuestionBankMedia(
 export async function importQuestionBankFromZip(file: File): Promise<ImportedZipBankResult> {
   const opId = `zip_import_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   beginDebugOperation(opId, `zipBankImporter: ${file?.name || 'pacote.zip'}`);
+  const databaseId = `zip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  let mediaWrittenToIdb = false;
   try {
     const JSZipModule = await import('jszip');
     const JSZipConstructor = JSZipModule.default || JSZipModule;
     const zip = await JSZipConstructor.loadAsync(file);
-    const databaseId = `zip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-  // Map non-directory zip entries ignoring common root wrapper folder if present
-  const rawEntryKeys = Object.keys(zip.files).filter((k) => {
-    const f = zip.files[k];
-    if (f.dir) return false;
-    if (k.startsWith('__MACOSX/') || k.includes('/._') || k.endsWith('.DS_Store')) return false;
-    return true;
-  });
-
-  // Detect if all files share a single top-level directory prefix (e.g., "enem_2025/manifest.json")
-  let commonRootPrefix = '';
-  if (rawEntryKeys.length > 0) {
-    const firstParts = rawEntryKeys.map((k) => k.split('/'));
-    if (firstParts.every((parts) => parts.length > 1 && parts[0] === firstParts[0][0])) {
-      const candidateRoot = firstParts[0][0];
-      if (candidateRoot !== 'questoes' && candidateRoot !== 'compartilhados') {
-        commonRootPrefix = `${candidateRoot}/`;
-      }
-    }
-  }
-
-  const relativeToZipObject = new Map<string, JSZip.JSZipObject>();
-  const availablePaths = new Set<string>();
-
-  for (const key of rawEntryKeys) {
-    const relPath = normalizeMediaPath(
-      commonRootPrefix && key.startsWith(commonRootPrefix)
-        ? key.slice(commonRootPrefix.length)
-        : key
-    );
-    if (!relPath) continue;
-    relativeToZipObject.set(relPath, zip.files[key]);
-    availablePaths.add(relPath);
-  }
-
-  // 1. Read manifest.json if available
-  let manifest: ZipManifest = {};
-  const manifestObj = relativeToZipObject.get('manifest.json');
-  if (manifestObj) {
-    try {
-      const text = await manifestObj.async('string');
-      manifest = JSON.parse(text);
-    } catch (e) {
-      console.warn('[zipBankImporter] Aviso ao ler manifest.json:', e);
-    }
-  }
-
-  // 2. Extract and store all media blobs in IndexedDB
-  const mediaEntries: Array<{ path: string; blob: Blob; mimeType: string }> = [];
-  let mediaProcessedCount = 0;
-  for (const [relPath, zipObj] of relativeToZipObject.entries()) {
-    const ext = getFileExtension(relPath);
-    const mimeType = MIME_BY_EXT[ext];
-    if (!mimeType) continue;
-
-    mediaProcessedCount++;
-    if (mediaProcessedCount % 15 === 0) {
-      await yieldToMainThread();
-    }
-
-    const rawBlob = await zipObj.async('blob');
-    const typedBlob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
-    mediaEntries.push({
-      path: relPath,
-      blob: typedBlob,
-      mimeType,
+    // Map non-directory zip entries ignoring common root wrapper folder if present
+    const rawEntryKeys = Object.keys(zip.files).filter((k) => {
+      const f = zip.files[k];
+      if (f.dir) return false;
+      if (k.startsWith('__MACOSX/') || k.includes('/._') || k.endsWith('.DS_Store')) return false;
+      return true;
     });
-  }
 
-  if (mediaEntries.length > 0) {
-    await saveMediaBlobsBatch(databaseId, mediaEntries);
-  }
-
-  // 3. Locate question definitions
-  // Canonical Folder Mode: questoes/*/questao.json
-  const folderQuestionEntries = Array.from(relativeToZipObject.entries())
-    .filter(([relPath]) => /^questoes\/[^/]+\/questao\.json$/i.test(relPath))
-    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-
-  const questions: Question[] = [];
-
-  if (folderQuestionEntries.length > 0) {
-    for (let i = 0; i < folderQuestionEntries.length; i++) {
-      if (i > 0 && i % 15 === 0) {
-        await yieldToMainThread();
-      }
-      const [relPath, zipObj] = folderQuestionEntries[i];
-      const folderPath = relPath.slice(0, relPath.lastIndexOf('/'));
-      try {
-        const jsonText = await zipObj.async('string');
-        const rawQuestao = JSON.parse(jsonText);
-        if (
-          rawQuestao &&
-          (rawQuestao.anulada_inep === true ||
-            rawQuestao.anulada === true ||
-            rawQuestao.is_annulled === true)
-        ) {
-          continue;
+    // Detect if all files share a single top-level directory prefix (e.g., "enem_2025/manifest.json")
+    let commonRootPrefix = '';
+    if (rawEntryKeys.length > 0) {
+      const firstParts = rawEntryKeys.map((k) => k.split('/'));
+      if (firstParts.every((parts) => parts.length > 1 && parts[0] === firstParts[0][0])) {
+        const candidateRoot = firstParts[0][0];
+        if (candidateRoot !== 'questoes' && candidateRoot !== 'compartilhados') {
+          commonRootPrefix = `${candidateRoot}/`;
         }
-        const mapped = mapPortugueseQuestaoJsonToQuestion(
-          rawQuestao,
-          questions.length + 1,
-          folderPath,
-          manifest.defaults,
-          databaseId,
-          availablePaths
-        );
-        questions.push(mapped);
-      } catch (err) {
-        console.warn(`[zipBankImporter] Erro ao processar ${relPath}:`, err);
       }
     }
-  } else {
-    // Shortcut Mode: root question_bank.json (or any .json containing question_bank/questions)
-    const rootBankObj =
-      relativeToZipObject.get('question_bank.json') ||
-      Array.from(relativeToZipObject.entries()).find(
-        ([relPath]) => relPath.toLowerCase().endsWith('.json') && relPath.toLowerCase() !== 'manifest.json'
-      )?.[1];
 
-    if (rootBankObj) {
-      const jsonText = await rootBankObj.async('string');
-      const parsed = JSON.parse(jsonText);
-      const list = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.question_bank)
-          ? parsed.question_bank
-          : Array.isArray(parsed?.questions)
-            ? parsed.questions
-            : Array.isArray(parsed?.questoes)
-              ? parsed.questoes
-              : [];
+    const relativeToZipObject = new Map<string, JSZip.JSZipObject>();
+    const availablePaths = new Set<string>();
 
-      const validRawList = list.filter(
-        (rawQ: any) =>
-          rawQ &&
-          rawQ.anulada_inep !== true &&
-          rawQ.anulada !== true &&
-          rawQ.is_annulled !== true
+    for (const key of rawEntryKeys) {
+      const relPath = normalizeMediaPath(
+        commonRootPrefix && key.startsWith(commonRootPrefix)
+          ? key.slice(commonRootPrefix.length)
+          : key
       );
+      if (!relPath) continue;
+      relativeToZipObject.set(relPath, zip.files[key]);
+      availablePaths.add(relPath);
+    }
 
-      for (let idx = 0; idx < validRawList.length; idx++) {
-        if (idx > 0 && idx % 15 === 0) {
+    // 1. Read manifest.json if available
+    let manifest: ZipManifest = {};
+    const manifestObj = relativeToZipObject.get('manifest.json');
+    if (manifestObj) {
+      try {
+        const text = await manifestObj.async('string');
+        manifest = JSON.parse(text);
+      } catch (e) {
+        console.warn('[zipBankImporter] Aviso ao ler manifest.json:', e);
+      }
+    }
+
+    // 2. Locate and validate question definitions before persisting media to IndexedDB
+    // Canonical Folder Mode: questoes/*/questao.json
+    const folderQuestionEntries = Array.from(relativeToZipObject.entries())
+      .filter(([relPath]) => /^questoes\/[^/]+\/questao\.json$/i.test(relPath))
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+
+    const questions: Question[] = [];
+
+    if (folderQuestionEntries.length > 0) {
+      for (let i = 0; i < folderQuestionEntries.length; i++) {
+        if (i > 0 && i % 15 === 0) {
           await yieldToMainThread();
         }
-        const rawQ = validRawList[idx];
-        if (rawQ && (rawQ.enunciado !== undefined || rawQ.alternativas !== undefined)) {
-          questions.push(
-            mapPortugueseQuestaoJsonToQuestion(
-              rawQ,
-              idx + 1,
-              '',
-              manifest.defaults,
-              databaseId,
-              availablePaths
-            )
+        const [relPath, zipObj] = folderQuestionEntries[i];
+        const folderPath = relPath.slice(0, relPath.lastIndexOf('/'));
+        try {
+          const jsonText = await zipObj.async('string');
+          const rawQuestao = JSON.parse(jsonText);
+          if (
+            rawQuestao &&
+            (rawQuestao.anulada_inep === true ||
+              rawQuestao.anulada === true ||
+              rawQuestao.is_annulled === true)
+          ) {
+            continue;
+          }
+          const mapped = mapPortugueseQuestaoJsonToQuestion(
+            rawQuestao,
+            questions.length + 1,
+            folderPath,
+            manifest.defaults,
+            databaseId,
+            availablePaths
           );
-        } else {
-          questions.push(rewriteRootQuestionBankMedia(rawQ, idx + 1, databaseId, availablePaths));
+          questions.push(mapped);
+        } catch (err) {
+          console.warn(`[zipBankImporter] Erro ao processar ${relPath}:`, err);
+        }
+      }
+    } else {
+      // Shortcut Mode: root question_bank.json (or any .json containing question_bank/questions)
+      const rootBankObj =
+        relativeToZipObject.get('question_bank.json') ||
+        Array.from(relativeToZipObject.entries()).find(
+          ([relPath]) => relPath.toLowerCase().endsWith('.json') && relPath.toLowerCase() !== 'manifest.json'
+        )?.[1];
+
+      if (rootBankObj) {
+        const jsonText = await rootBankObj.async('string');
+        const parsed = JSON.parse(jsonText);
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.question_bank)
+            ? parsed.question_bank
+            : Array.isArray(parsed?.questions)
+              ? parsed.questions
+              : Array.isArray(parsed?.questoes)
+                ? parsed.questoes
+                : [];
+
+        const validRawList = list.filter(
+          (rawQ: any) =>
+            rawQ &&
+            rawQ.anulada_inep !== true &&
+            rawQ.anulada !== true &&
+            rawQ.is_annulled !== true
+        );
+
+        for (let idx = 0; idx < validRawList.length; idx++) {
+          if (idx > 0 && idx % 15 === 0) {
+            await yieldToMainThread();
+          }
+          const rawQ = validRawList[idx];
+          if (rawQ && (rawQ.enunciado !== undefined || rawQ.alternativas !== undefined)) {
+            questions.push(
+              mapPortugueseQuestaoJsonToQuestion(
+                rawQ,
+                idx + 1,
+                '',
+                manifest.defaults,
+                databaseId,
+                availablePaths
+              )
+            );
+          } else {
+            questions.push(rewriteRootQuestionBankMedia(rawQ, idx + 1, databaseId, availablePaths));
+          }
         }
       }
     }
-  }
 
-  if (questions.length === 0) {
-    throw new Error(
-      'Nenhuma questão válida encontrada no pacote .zip (esperado questoes/*/questao.json ou question_bank.json).'
-    );
-  }
+    if (questions.length === 0) {
+      throw new Error(
+        'Nenhuma questão válida encontrada no pacote .zip (esperado questoes/*/questao.json ou question_bank.json).'
+      );
+    }
 
-  const fallbackName = file.name.replace(/\.(zip|json)$/i, '');
-  const name = String(manifest.title || manifest.name || fallbackName).trim() || fallbackName;
-  const uniqueQuestions = ensureUniqueQuestionIdsByReferenceCode(questions);
+    // 3. Extract and store media blobs in IndexedDB in incremental batches of 20 items
+    const MEDIA_BATCH_SIZE = 20;
+    const mediaEntries: Array<{ path: string; blob: Blob; mimeType: string }> = [];
+    let mediaProcessedCount = 0;
+    for (const [relPath, zipObj] of relativeToZipObject.entries()) {
+      const ext = getFileExtension(relPath);
+      const mimeType = MIME_BY_EXT[ext];
+      if (!mimeType) continue;
+
+      mediaProcessedCount++;
+      if (mediaProcessedCount % 15 === 0) {
+        await yieldToMainThread();
+      }
+
+      const rawBlob = await zipObj.async('blob');
+      const typedBlob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
+      mediaEntries.push({
+        path: relPath,
+        blob: typedBlob,
+        mimeType,
+      });
+
+      if (mediaEntries.length >= MEDIA_BATCH_SIZE) {
+        mediaWrittenToIdb = true;
+        await saveMediaBlobsBatch(databaseId, mediaEntries);
+        mediaEntries.length = 0;
+      }
+    }
+
+    if (mediaEntries.length > 0) {
+      mediaWrittenToIdb = true;
+      await saveMediaBlobsBatch(databaseId, mediaEntries);
+      mediaEntries.length = 0;
+    }
+
+    const fallbackName = file.name.replace(/\.(zip|json)$/i, '');
+    const name = String(manifest.title || manifest.name || fallbackName).trim() || fallbackName;
+    const uniqueQuestions = ensureUniqueQuestionIdsByReferenceCode(questions);
 
     return {
       name,
@@ -835,6 +845,9 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       questions: uniqueQuestions,
     };
   } catch (err: any) {
+    if (mediaWrittenToIdb) {
+      await deleteDatabaseMedia(databaseId).catch(() => {});
+    }
     recordAppHealthIssue(
       'zip',
       `Falha ao importar arquivo .zip (${file?.name || 'desconhecido'})`,

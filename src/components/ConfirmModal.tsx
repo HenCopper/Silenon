@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
-import { AlertCircle, Trash2, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useId } from 'react';
+import { createPortal } from 'react-dom';
+import { Trash2, RefreshCw, AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -22,6 +23,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const titleId = useId();
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -31,41 +34,47 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onCancel]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
-    <div 
+  return createPortal(
+    <div
       className="fixed inset-0 z-[100] flex items-center justify-center p-4 theme-backdrop-vignette"
       onClick={onCancel}
     >
-      <div 
+      <div
         className="theme-card theme-modal-enter border border-border w-full max-w-md rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 relative"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
       >
         <button
+          type="button"
           onClick={onCancel}
           className="absolute right-4 top-4 p-1 rounded-lg text-muted hover:text-primary transition-colors cursor-pointer"
           aria-label="Fechar"
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
 
         <div className="flex items-start gap-3.5">
           <div className={`p-2.5 rounded-xl shrink-0 ${
             variant === 'danger'
               ? 'bg-danger-bg text-danger border border-danger-border'
+              : variant === 'warning'
+              ? 'bg-warning-bg text-warning border border-warning-border'
               : 'bg-accent-subtle text-accent border border-accent/40'
           }`}>
             {variant === 'danger' ? (
-              <Trash2 className="w-5 h-5" />
+              <Trash2 className="w-5 h-5" aria-hidden="true" />
+            ) : variant === 'warning' ? (
+              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
             ) : (
-              <RefreshCw className="w-5 h-5" />
+              <RefreshCw className="w-5 h-5" aria-hidden="true" />
             )}
           </div>
           <div className="space-y-1 pr-4">
-            <h3 className="text-base font-bold text-primary theme-text-primary">
+            <h3 id={titleId} className="text-base font-bold text-primary theme-text-primary">
               {title}
             </h3>
             <p className="text-xs text-secondary theme-text-secondary leading-relaxed">
@@ -74,7 +83,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-border">
           <button
             type="button"
             onClick={onCancel}
@@ -90,6 +99,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             className={`px-4 py-2 rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer ${
               variant === 'danger'
                 ? 'bg-danger hover:opacity-90 text-danger-contrast'
+                : variant === 'warning'
+                ? 'bg-warning hover:opacity-90 text-warning-contrast'
                 : 'bg-accent hover:opacity-90 text-accent-contrast'
             }`}
           >
@@ -97,6 +108,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

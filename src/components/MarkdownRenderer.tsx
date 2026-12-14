@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { AlertCircle, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import {
   StriveGeneratedGraph,
   computeGraphMarkerKey,
   normalizeGraphShortTitle,
+  sanitizeGeneratedSvg,
 } from '../lib/aiOrchestrator';
 
 interface MarkdownRendererProps {
@@ -158,6 +159,9 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
     <>
       <span
         ref={triggerRef}
+        role="button"
+        tabIndex={0}
+        aria-expanded={isOpen}
         onMouseEnter={() => {
           updatePosition();
           setIsHovered(true);
@@ -170,7 +174,18 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
           updatePosition();
           setIsPinned((prev) => !prev);
         }}
-        className="cursor-help bg-accent/50 text-primary rounded-lg px-1 py-0.5 transition-colors hover:bg-accent/70"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            updatePosition();
+            setIsPinned((prev) => !prev);
+          } else if (e.key === 'Escape') {
+            setIsPinned(false);
+            setIsHovered(false);
+          }
+        }}
+        className="cursor-help bg-accent/50 text-primary rounded-lg px-1 py-0.5 transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         {matchedText}
       </span>
@@ -279,6 +294,23 @@ function renderGraphWidget(
     .trim();
   const markerKey = computeGraphMarkerKey(shortTitle, cleanDescription);
   const graphEntry = ctx?.graphsByKey?.[markerKey];
+
+  if (!forceLoading && graphEntry?.status === 'error') {
+    const errorTitle = graphEntry.title || shortTitle;
+    return (
+      <span
+        key={key}
+        role="status"
+        className="my-1.5 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-subtle border border-border text-xs text-secondary align-middle"
+      >
+        <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+        <span className="font-medium text-primary">Não foi possível gerar o gráfico</span>
+        {errorTitle && errorTitle !== 'Gráfico ilustrativo' && (
+          <span className="text-muted truncate max-w-[180px]">({errorTitle})</span>
+        )}
+      </span>
+    );
+  }
 
   const isReady =
     !forceLoading &&
@@ -420,7 +452,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
               <div
                 className="w-full flex items-center justify-center rounded-xl p-3 sm:p-5 bg-surface-subtle border border-border text-primary overflow-hidden"
-                dangerouslySetInnerHTML={{ __html: activeGraphModal.svg }}
+                dangerouslySetInnerHTML={{
+                  __html: sanitizeGeneratedSvg(activeGraphModal.svg) || '',
+                }}
               />
 
               {activeGraphModal.description && (
@@ -986,11 +1020,17 @@ export function renderInlineMarkdown(
     // 7. Link [texto](url)
     else if (token.startsWith('[') && token.includes('](') && token.endsWith(')')) {
       const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-      if (linkMatch) {
+      const rawUrl = linkMatch ? linkMatch[2].trim() : '';
+      const isSafeUrl =
+        /^https?:\/\//i.test(rawUrl) ||
+        /^mailto:/i.test(rawUrl) ||
+        rawUrl.startsWith('#') ||
+        (rawUrl.startsWith('/') && !rawUrl.startsWith('//'));
+      if (linkMatch && isSafeUrl) {
         nodes.push(
           <a
             key={key}
-            href={linkMatch[2]}
+            href={rawUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="text-accent underline hover:opacity-80 transition-opacity"

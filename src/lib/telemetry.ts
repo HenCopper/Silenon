@@ -402,7 +402,11 @@ async function sendViaIngestEndpoint(payload: {
       body: JSON.stringify(payload),
       keepalive: true,
     });
-    return res.ok;
+    if (!res.ok || res.status === 429) {
+      return false;
+    }
+    const data = (await res.json().catch(() => null)) as { status?: string } | null;
+    return data?.status === 'ok';
   } catch {
     return false;
   }
@@ -436,19 +440,19 @@ export async function flushTelemetryQueue(): Promise<void> {
 
   isFlushingQueue = true;
   try {
-    const batch = inMemoryQueue.slice(0, 25);
-    const ok = await sendViaIngestEndpoint({ events: batch });
-    if (ok) {
-      removeEventsFromQueue(batch.map((e) => e.eventId));
-      return;
-    }
-    for (const item of batch) {
-      const delivered = await deliverSingleEvent(item);
-      if (delivered) {
-        removeEventsFromQueue([item.eventId]);
-      } else {
+    const maxBatches = 10;
+    let batchesSent = 0;
+    while (inMemoryQueue.length > 0 && batchesSent < maxBatches) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         break;
       }
+      const batch = inMemoryQueue.slice(0, 25);
+      const ok = await sendViaIngestEndpoint({ events: batch });
+      if (!ok) {
+        break;
+      }
+      removeEventsFromQueue(batch.map((e) => e.eventId));
+      batchesSent += 1;
     }
   } finally {
     isFlushingQueue = false;
@@ -612,11 +616,15 @@ function flushOnHideOrPageHide(): void {
       headers: { 'Content-Type': 'application/json' },
       body,
       keepalive: true,
-    }).then((res) => {
-      if (res.ok && pendingBatch.length > 0) {
-        removeEventsFromQueue(pendingBatch.map((e) => e.eventId));
-      }
-    });
+    })
+      .then(async (res) => {
+        if (!res.ok || res.status === 429 || pendingBatch.length === 0) return;
+        const data = (await res.json().catch(() => null)) as { status?: string } | null;
+        if (data?.status === 'ok') {
+          removeEventsFromQueue(pendingBatch.map((e) => e.eventId));
+        }
+      })
+      .catch(() => {});
   } catch {
     // Non-blocking fallback
   }

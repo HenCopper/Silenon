@@ -55,23 +55,27 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
     } catch (err: any) {
       console.warn('[VoiceOnboarding] Microphone permission error:', err);
       setErrorMessage(
-        'Não foi possível acessar o microfone. Verifique as permissões do navegador ou continue usando o modo de voz/texto.'
+        'Não foi possível acessar o microfone. Verifique as permissões do navegador ou continue usando o modo de texto.'
       );
-      // Even if getUserMedia probe failed, mark onboarding done so the user can retry or type
-      setVoiceOnboardingDone(true);
-      onAuthorized();
     } finally {
       setIsRequesting(false);
     }
   };
 
+  const handleContinueTextOnly = () => {
+    setVoiceOnboardingDone(true);
+    onClose();
+  };
+
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.65)', backdropFilter: 'blur(6px)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto theme-backdrop-vignette"
       onClick={onClose}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="voice-onboarding-modal-title"
         initial={{ opacity: 0, scale: 0.94, y: 14 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 330, damping: 26 }}
@@ -93,7 +97,10 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
             <Mic className="w-6 h-6" />
           </div>
           <div className="space-y-0.5">
-            <h3 className="text-lg sm:text-xl font-bold text-primary theme-text-primary leading-snug">
+            <h3
+              id="voice-onboarding-modal-title"
+              className="text-lg sm:text-xl font-bold text-primary theme-text-primary leading-snug"
+            >
               <span className="block">Está com dificuldades?</span>
               <span className="block">Sem pressa! Aqui você tem voz!</span>
             </h3>
@@ -123,13 +130,13 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         )}
 
         {/* Action Buttons */}
-        <div className="flex items-center justify-end gap-2.5 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
           <button
             type="button"
-            onClick={onClose}
+            onClick={errorMessage ? handleContinueTextOnly : onClose}
             className="px-4 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
           >
-            Agora não
+            {errorMessage ? 'Continuar por texto' : 'Agora não'}
           </button>
 
           <button
@@ -140,7 +147,11 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
           >
             <Mic className="w-4 h-4" />
             <span>
-              {isRequesting ? 'Solicitando acesso...' : 'Permitir Microfone e Voz'}
+              {isRequesting
+                ? 'Solicitando acesso...'
+                : errorMessage
+                ? 'Tentar Microfone Novamente'
+                : 'Permitir Microfone e Voz'}
             </span>
           </button>
         </div>

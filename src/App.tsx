@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Loader2, EyeOff, Check, X } from 'lucide-react';
+import { Loader2, Check, X } from 'lucide-react';
 import { LocalStorageManager } from './lib/storage';
 import { getQuestionContentHash } from './lib/duplicateEngine';
 import { applyThemeToDOM } from './hooks/useTheme';
@@ -14,13 +14,8 @@ import {
   ForeignLanguageOption,
   UserAccount,
   SimuladoResult,
-  UserAnswerRecord,
 } from './types/question';
-import {
-  WelcomeOnboardingModal,
-  isWelcomeOnboardingDone,
-  resetWelcomeOnboardingDone,
-} from './components/WelcomeOnboardingModal';
+import { isWelcomeOnboardingDone } from './components/WelcomeOnboardingModal';
 
 // Custom Dedicated Hooks
 import { useTheme } from './hooks/useTheme';
@@ -28,17 +23,22 @@ import { useStudyCarousel } from './hooks/useStudyCarousel';
 import { useUserAccount } from './hooks/useUserAccount';
 import { useStudyData } from './hooks/useStudyData';
 import { useModals } from './hooks/useModals';
+import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 
 // Core Eager UI Components (Practice Mode Shell)
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { QuestionCard } from './components/QuestionCard';
 import { AssociatedContextPanel } from './components/AssociatedContextPanel';
-import { PauseOverlay } from './components/PauseOverlay';
 import { DraggableModeSwitcher } from './components/DraggableModeSwitcher';
-import { InAppBrowserGuard, shouldShowInAppBrowserGuard } from './components/InAppBrowserGuard';
-import { SelectionAskPopover } from './components/SelectionAskPopover';
-import { hasAnyAIKey, setVoiceOnboardingDone } from './lib/aiOrchestrator';
+import { KeyboardFocusRing } from './components/KeyboardFocusRing';
+import { shouldShowInAppBrowserGuard } from './components/InAppBrowserGuard';
+import {
+  AppModalsLayer,
+  loadDatabaseManagerModal,
+  loadGlobalAssistantPopover,
+} from './components/AppModalsLayer';
+import { hasAnyAIKey } from './lib/aiOrchestrator';
 import { syncWindow } from './lib/mediaWindowCache';
 import {
   syncLoadingTipSession,
@@ -53,53 +53,26 @@ import {
 import { resolveQuestionLanguageOption } from './lib/questionLanguage';
 import { recordAppHealthIssue } from './lib/debugMonitor';
 
-// Lazy-loaded Secondary Views & Modals (Code Splitting)
-const loadSRSModeView = () =>
-  import('./components/SRSModeView').then((m) => ({ default: m.SRSModeView }));
+// Lazy-loaded Secondary Views (Code Splitting)
+const loadMapPreviewView = () =>
+  import('./components/MapPreviewView').then((m) => ({ default: m.MapPreviewView }));
 const loadSimuladoView = () =>
   import('./components/SimuladoView').then((m) => ({ default: m.SimuladoView }));
 const loadMistakeNotebookView = () =>
   import('./components/MistakeNotebookView').then((m) => ({ default: m.MistakeNotebookView }));
 const loadMetricsDashboard = () =>
   import('./components/MetricsDashboard').then((m) => ({ default: m.MetricsDashboard }));
-const loadDatabaseManagerModal = () =>
-  import('./components/DatabaseManagerModal').then((m) => ({ default: m.DatabaseManagerModal }));
-const loadKeyboardShortcutsModal = () =>
-  import('./components/KeyboardShortcutsModal').then((m) => ({ default: m.KeyboardShortcutsModal }));
-const loadAppInfoModal = () =>
-  import('./components/AppInfoModal').then((m) => ({ default: m.AppInfoModal }));
-const loadUserAccountModal = () =>
-  import('./components/UserAccountModal').then((m) => ({ default: m.UserAccountModal }));
 const loadThemeKitchenSink = () =>
   import('./components/ThemeKitchenSink').then((m) => ({ default: m.ThemeKitchenSink }));
-const loadXPPerformanceModal = () =>
-  import('./components/XPPerformanceModal').then((m) => ({ default: m.XPPerformanceModal }));
-const loadBYOKModal = () =>
-  import('./components/BYOKModal').then((m) => ({ default: m.BYOKModal }));
-const loadGlobalAssistantPopover = () =>
-  import('./components/GlobalAssistantPopover').then((m) => ({ default: m.GlobalAssistantPopover }));
-const loadAdminDebugModal = () =>
-  import('./components/AdminDebugModal').then((m) => ({ default: m.AdminDebugModal }));
 const loadSupportPortalPage = () =>
   import('./components/SupportPortalPage').then((m) => ({ default: m.SupportPortalPage }));
-const loadVoiceOnboardingModal = () =>
-  import('./components/VoiceOnboardingModal').then((m) => ({ default: m.VoiceOnboardingModal }));
 
-const SRSModeView = React.lazy(loadSRSModeView);
+const MapPreviewView = React.lazy(loadMapPreviewView);
 const SimuladoView = React.lazy(loadSimuladoView);
 const MistakeNotebookView = React.lazy(loadMistakeNotebookView);
 const MetricsDashboard = React.lazy(loadMetricsDashboard);
-const DatabaseManagerModal = React.lazy(loadDatabaseManagerModal);
-const KeyboardShortcutsModal = React.lazy(loadKeyboardShortcutsModal);
-const AppInfoModal = React.lazy(loadAppInfoModal);
-const UserAccountModal = React.lazy(loadUserAccountModal);
 const ThemeKitchenSink = React.lazy(loadThemeKitchenSink);
-const XPPerformanceModal = React.lazy(loadXPPerformanceModal);
-const BYOKModal = React.lazy(loadBYOKModal);
-const GlobalAssistantPopover = React.lazy(loadGlobalAssistantPopover);
-const AdminDebugModal = React.lazy(loadAdminDebugModal);
 const SupportPortalPage = React.lazy(loadSupportPortalPage);
-const VoiceOnboardingModal = React.lazy(loadVoiceOnboardingModal);
 
 export default function App() {
   // Verificação de ambiente local de desenvolvimento (sem dados pessoais ou e-mails hardcoded)
@@ -159,11 +132,12 @@ export default function App() {
   const {
     currentMode,
     handleSelectMode,
-    modeDragProgress,
+    modeDragChannel,
     handleModeDragProgress,
     isModeTransitioning,
     isDragging,
     carouselContainerRef,
+    carouselTrackRef,
     slideRefs,
     isCarouselMode,
     pixelOffset,
@@ -238,8 +212,6 @@ export default function App() {
     handleDeleteDatabase,
     handleRestoreDefaultDatabases,
     handleRecordSimuladoResult,
-    handleSaveSRSFromView,
-    handleRecordSRSAnswer,
     handleResetAllProgress,
     reloadStudyProgress,
     handleUpdateElapsedSeconds,
@@ -423,7 +395,7 @@ export default function App() {
 
   const attemptOpenAdminDebugRef = React.useRef<() => void>(() => {});
 
-  // 4. Modal Windows & Keyboard Shortcuts Hook
+  // 4. Modal Windows & Pause State Hook
   const {
     isSidebarOpen,
     setIsSidebarOpen,
@@ -446,10 +418,11 @@ export default function App() {
     isPaused,
     setIsPaused,
     isPracticeTimerPaused,
-    isSRSTimerPaused,
     isErrorTimerPaused,
     isSimuladoTimerPaused,
-  } = useModals({
+  } = useModals({ currentMode });
+
+  useGlobalShortcuts({
     currentMode,
     onSelectMode: handleSelectMode,
     filteredQuestionsLength: validFilteredQuestions.length,
@@ -457,6 +430,20 @@ export default function App() {
     onNavigateNextQuestion: handleNextQuestion,
     onToggleBookmark: () => handleToggleBookmark(validCurrentQuestion),
     onAttemptOpenAdminDebug: () => attemptOpenAdminDebugRef.current(),
+    isBYOKModalOpen,
+    isShortcutsOpen,
+    isDatabaseManagerOpen,
+    isUserAccountModalOpen,
+    setIsSidebarOpen,
+    setIsShortcutsOpen,
+    setIsDatabaseManagerOpen,
+    setIsAppInfoOpen,
+    setIsXPPerformanceOpen,
+    setIsUserAccountModalOpen,
+    setIsBYOKModalOpen,
+    setIsGlobalAssistantOpen,
+    setIsAdminDebugOpen,
+    setIsPaused,
   });
 
   openBYOKModalRef.current = () => {
@@ -632,17 +619,6 @@ export default function App() {
     }
   }, [isBlindMode, handleFinalizeBlindMode]);
 
-  const handleRecordSRSAnswerWithTelemetry = React.useCallback(
-    (record: UserAnswerRecord) => {
-      handleRecordSRSAnswer(record);
-      void trackTelemetryEvent(
-        'question_answered',
-        `Fixação Q#${record.question_id} (${record.is_correct ? 'acerto' : 'erro'})`
-      );
-    },
-    [handleRecordSRSAnswer]
-  );
-
   const handleRecordSimuladoWithTelemetry = React.useCallback(
     (result: SimuladoResult) => {
       handleRecordSimuladoResult(result);
@@ -716,9 +692,13 @@ export default function App() {
         window.setTimeout(() => {
           setZipImportBanner((curr) => (curr?.status === 'success' ? null : curr));
         }, 4500);
-      } catch (err: any) {
-        const msg = err?.message || 'Não foi possível importar o pacote .zip.';
-        recordAppHealthIssue('zip', `Falha ao abrir .zip compartilhado (${file.name})`, err?.stack || msg);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Não foi possível importar o pacote .zip.';
+        const detail = err instanceof Error && err.stack ? err.stack : msg;
+        recordAppHealthIssue('zip', `Falha ao abrir .zip compartilhado (${file.name})`, detail);
         if (!cancelled) {
           setZipImportBanner({ status: 'error', message: msg });
         }
@@ -773,8 +753,9 @@ export default function App() {
               if (file && (file.name.toLowerCase().endsWith('.zip') || file.type.includes('zip'))) {
                 await importSharedZipFile(file);
               }
-            } catch (err: any) {
-              recordAppHealthIssue('zip', 'Erro ao ler arquivo aberto via File Handler', err?.message || String(err));
+            } catch (err: unknown) {
+              const detail = err instanceof Error ? err.message : String(err);
+              recordAppHealthIssue('zip', 'Erro ao ler arquivo aberto via File Handler', detail);
             }
           }
         })();
@@ -891,8 +872,8 @@ export default function App() {
       loadGlobalAssistantPopover,
       loadSimuladoView,
       loadMistakeNotebookView,
+      loadMapPreviewView,
       loadMetricsDashboard,
-      loadSRSModeView,
       loadDatabaseManagerModal,
     ];
 
@@ -1119,22 +1100,26 @@ export default function App() {
 
   if (isReportRoute) {
     return (
-      <React.Suspense fallback={null}>
-        <SupportPortalPage
-          onBack={handleReturnFromReport}
-          theme={theme}
-          onThemeChange={(nextTheme) => {
-            setTheme(nextTheme);
-            applyThemeToDOM(nextTheme);
-            LocalStorageManager.savePreferences({ theme: nextTheme });
-          }}
-        />
-      </React.Suspense>
+      <>
+        <KeyboardFocusRing />
+        <React.Suspense fallback={null}>
+          <SupportPortalPage
+            onBack={handleReturnFromReport}
+            theme={theme}
+            onThemeChange={(nextTheme) => {
+              setTheme(nextTheme);
+              applyThemeToDOM(nextTheme);
+              LocalStorageManager.savePreferences({ theme: nextTheme });
+            }}
+          />
+        </React.Suspense>
+      </>
     );
   }
 
   return (
     <div className="fixed inset-0 h-[100dvh] w-full overflow-hidden flex flex-col">
+      <KeyboardFocusRing />
       {/* Top Minimalist Header */}
       <Header
         currentMode={currentMode}
@@ -1147,7 +1132,6 @@ export default function App() {
         onOpenAppInfo={() => setIsAppInfoOpen(true)}
         onOpenXPPerformance={() => setIsXPPerformanceOpen(true)}
         errorCount={validErrorCount}
-        srsDueCount={validSrsDueCount}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen(open => !open)}
         filters={filters}
@@ -1158,8 +1142,23 @@ export default function App() {
         userAccount={userAccount}
         onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
         isDevUser={isDevUser}
-        modeDragProgress={modeDragProgress}
+        modeDragChannel={modeDragChannel}
         onModeDragProgress={handleModeDragProgress}
+        isAIAssistantOpen={isGlobalAssistantOpen}
+        isAnyModalOpen={
+          isWelcomeOnboardingOpen ||
+          isInAppGuardVisible ||
+          isShortcutsOpen ||
+          isDatabaseManagerOpen ||
+          isAppInfoOpen ||
+          isXPPerformanceOpen ||
+          isUserAccountModalOpen ||
+          isBYOKModalOpen ||
+          isGlobalAssistantOpen ||
+          isAdminDebugOpen ||
+          isDebugVoiceOnboardingOpen ||
+          isPaused
+        }
         onOpenAIAssistant={() => {
           if (!hasAnyAIKey()) {
             setIsBYOKModalOpen(true);
@@ -1214,6 +1213,7 @@ export default function App() {
                 className="relative flex-1 min-h-0 w-full h-full overflow-hidden bg-canvas theme-bg-canvas"
               >
                 <div
+                  ref={carouselTrackRef}
                   className="flex items-stretch flex-nowrap h-full"
                   style={{
                     width: trackWidthStyle,
@@ -1229,6 +1229,8 @@ export default function App() {
                     ref={(el) => {
                       slideRefs.current[0] = el;
                     }}
+                    aria-hidden={currentMode !== 'practice'}
+                    inert={currentMode !== 'practice'}
                     className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4"
                     style={{
                       width: slideWidthStyle,
@@ -1310,37 +1312,26 @@ export default function App() {
                         </div>
                       ) : validCurrentQuestion ? (
                         <div className="space-y-3 w-full">
-                          {/* Compact Practice Blind Mode Status Banner (only shown when active or summary is visible) */}
-                          {(isBlindMode || blindSummaryBanner) && (
+                          {/* Compact Blind Mode Finalize / Result Bar (never shown redundantly at 0 marked) */}
+                          {((isBlindMode && Object.keys(blindAnswers).length > 0) || blindSummaryBanner) && (
                             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-border text-xs">
-                              {isBlindMode ? (
-                                <>
-                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent">
-                                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Modo Ocultar gabarito ativo</span>
+                              {isBlindMode && Object.keys(blindAnswers).length > 0 ? (
+                                <div className="flex items-center justify-between gap-2 w-full">
+                                  <span className="text-[11px] text-secondary font-medium tabular-nums">
+                                    {Object.keys(blindAnswers).length}{' '}
+                                    {Object.keys(blindAnswers).length === 1
+                                      ? 'questão marcada'
+                                      : 'questões marcadas'}
                                   </span>
-                                  <div className="flex items-center gap-2 ml-auto">
-                                    <span className="text-[11px] text-secondary font-medium tabular-nums">
-                                      {Object.keys(blindAnswers).length === 0
-                                        ? 'Marque suas escolhas para revelar ao final'
-                                        : `${Object.keys(blindAnswers).length} ${
-                                            Object.keys(blindAnswers).length === 1
-                                              ? 'questão marcada'
-                                              : 'questões marcadas'
-                                          }`}
-                                    </span>
-                                    {Object.keys(blindAnswers).length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={handleFinalizeBlindMode}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-btn-accent text-[11px] font-semibold cursor-pointer shadow-xs transition-opacity hover:opacity-95"
-                                      >
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>Finalizar e revelar gabarito</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </>
+                                  <button
+                                    type="button"
+                                    onClick={handleFinalizeBlindMode}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-btn-accent text-[11px] font-semibold cursor-pointer shadow-xs transition-opacity hover:opacity-95"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Finalizar e revelar gabarito</span>
+                                  </button>
+                                </div>
                               ) : blindSummaryBanner ? (
                                 <div className="flex items-center justify-between gap-2 w-full text-[11px] text-success font-semibold">
                                   <span>
@@ -1428,46 +1419,13 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* SLIDE 1: MODO SRS REPETIÇÃO ESPAÇADA */}
+                  {/* SLIDE 1: CADERNO DE ERROS AUTOMÁTICO */}
                   <div
                     ref={(el) => {
                       slideRefs.current[1] = el;
                     }}
-                    className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4"
-                    style={{
-                      width: slideWidthStyle,
-                      minWidth: slideWidthStyle,
-                      maxWidth: slideWidthStyle,
-                      flexShrink: 0,
-                      boxSizing: 'border-box',
-                      contentVisibility:
-                        currentMode === 'srs' || isDragging || isModeTransitioning
-                          ? 'visible'
-                          : 'auto',
-                    }}
-                  >
-                    <div className="max-w-7xl mx-auto w-full">
-                      {(shouldMountSecondarySlides || currentMode === 'srs') && (
-                        <React.Suspense fallback={null}>
-                          <SRSModeView
-                            questions={validQuestions}
-                            srsItems={srsItems}
-                            isPaused={isSRSTimerPaused}
-                            onSaveSRS={handleSaveSRSFromView}
-                            onRecordAnswer={handleRecordSRSAnswerWithTelemetry}
-                            streakDays={validStats.streak_days}
-                            onExit={() => handleSelectMode('practice')}
-                          />
-                        </React.Suspense>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* SLIDE 2: CADERNO DE ERROS AUTOMÁTICO */}
-                  <div
-                    ref={(el) => {
-                      slideRefs.current[2] = el;
-                    }}
+                    aria-hidden={currentMode !== 'error_notebook'}
+                    inert={currentMode !== 'error_notebook'}
                     className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-0 pt-0"
                     style={{
                       width: slideWidthStyle,
@@ -1520,9 +1478,40 @@ export default function App() {
                             isPaused={isErrorTimerPaused}
                             isPageSettled={
                               currentMode === 'error_notebook' &&
-                              !modeDragProgress?.isDragging &&
+                              !isDragging &&
                               !isModeTransitioning
                             }
+                          />
+                        </React.Suspense>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* SLIDE 2: MAPA DE ESTUDOS (PRÉVIA EM CONSTRUÇÃO) */}
+                  <div
+                    ref={(el) => {
+                      slideRefs.current[2] = el;
+                    }}
+                    aria-hidden={currentMode !== 'map'}
+                    inert={currentMode !== 'map'}
+                    className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4"
+                    style={{
+                      width: slideWidthStyle,
+                      minWidth: slideWidthStyle,
+                      maxWidth: slideWidthStyle,
+                      flexShrink: 0,
+                      boxSizing: 'border-box',
+                      contentVisibility:
+                        currentMode === 'map' || isDragging || isModeTransitioning
+                          ? 'visible'
+                          : 'auto',
+                    }}
+                  >
+                    <div className="max-w-7xl mx-auto w-full">
+                      {(shouldMountSecondarySlides || currentMode === 'map') && (
+                        <React.Suspense fallback={null}>
+                          <MapPreviewView
+                            onBackToPractice={() => handleSelectMode('practice')}
                           />
                         </React.Suspense>
                       )}
@@ -1534,6 +1523,8 @@ export default function App() {
                     ref={(el) => {
                       slideRefs.current[3] = el;
                     }}
+                    aria-hidden={currentMode !== 'simulado'}
+                    inert={currentMode !== 'simulado'}
                     className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4"
                     style={{
                       width: slideWidthStyle,
@@ -1568,6 +1559,8 @@ export default function App() {
                     ref={(el) => {
                       slideRefs.current[4] = el;
                     }}
+                    aria-hidden={currentMode !== 'metrics'}
+                    inert={currentMode !== 'metrics'}
                     className="shrink-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 bg-canvas theme-bg-canvas px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4"
                     style={{
                       width: slideWidthStyle,
@@ -1589,7 +1582,6 @@ export default function App() {
                             questions={validQuestions}
                             srsItems={srsItems}
                             answers={answers}
-                            onResetProgress={handleResetAllProgress}
                           />
                         </React.Suspense>
                       )}
@@ -1624,263 +1616,90 @@ export default function App() {
         })()}
       </main>
 
-      {/* Eager WelcomeOnboardingModal outside Suspense so lazy mounts never blink or remount it */}
-      <WelcomeOnboardingModal
-        isOpen={isWelcomeOnboardingOpen && !isInAppGuardVisible}
-        onClose={() => setIsWelcomeOnboardingOpen(false)}
-        profileId={userAccount.id}
+      <AppModalsLayer
+        userAccount={userAccount}
         theme={theme}
         onSelectTheme={handleToggleTheme}
-        dailyGoalXP={validStats.daily_goal_xp}
+        stats={validStats}
         onUpdateDailyGoalXP={handleUpdateDailyGoalXP}
-        foreignLanguage={selectedLanguageOption}
-        onSelectForeignLanguage={(lang) =>
-          handleUpdateUserAccount({ ...userAccount, foreign_language: lang })
-        }
-        databasesCount={databases.length}
-        totalQuestions={validQuestions.length}
-        onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
-        userAccount={userAccount}
-        onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
-      />
-
-      {/* Isolated Suspense boundary for GlobalAssistantPopover so its delayed mount never suspends modals */}
-      <React.Suspense fallback={null}>
-        {(shouldMountSecondarySlides || isGlobalAssistantOpen) && (
-          <GlobalAssistantPopover
-            isOpen={isGlobalAssistantOpen}
-            onClose={() => setIsGlobalAssistantOpen(false)}
-            onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
-            profileId={userAccount.id}
-            stats={validStats}
-            answers={answers}
-            questions={validQuestions}
-            currentQuestion={validCurrentQuestion}
-            unansweredTimes={unansweredTimes}
-            lastViewedQuestionId={lastViewedQuestionId}
-            pendingQuote={pendingStriveQuote}
-            onConsumePendingQuote={() => setPendingStriveQuote(null)}
-          />
-        )}
-      </React.Suspense>
-
-      {/* Lazy Modals wrapped in Suspense */}
-      <React.Suspense fallback={null}>
-        {isDatabaseManagerOpen && (
-          <DatabaseManagerModal
-            isOpen={isDatabaseManagerOpen}
-            onClose={() => setIsDatabaseManagerOpen(false)}
-            databases={databases}
-            activeDatabaseId={filters.database_id}
-            onSelectDatabase={handleSelectDatabase}
-            onAddDatabase={handleAddDatabaseWithLanguageOption}
-            onRenameDatabase={handleRenameDatabase}
-            onDeleteDatabase={handleDeleteDatabase}
-            onRestoreDefault={handleRestoreDefaultDatabases}
-            onRestoreBackupSuccess={() => {
-              setDatabases(LocalStorageManager.getDatabases());
-              setCurrentIndex(0);
-            }}
-          />
-        )}
-
-        {isShortcutsOpen && (
-          <KeyboardShortcutsModal
-            isOpen={isShortcutsOpen}
-            onClose={() => setIsShortcutsOpen(false)}
-          />
-        )}
-
-        {isAppInfoOpen && (
-          <AppInfoModal
-            isOpen={isAppInfoOpen}
-            onClose={() => setIsAppInfoOpen(false)}
-            totalQuestions={validQuestions.length}
-            currentMode={currentMode}
-            isDevUser={isDevUser}
-            onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
-            onOpenShortcuts={() => setIsShortcutsOpen(true)}
-            onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
-            onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
-            onAttemptOpenAdminDebug={handleAttemptOpenAdminDebug}
-            onNavigateToReport={handleNavigateToReport}
-            onOpenWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(true)}
-            onOpenKitchenSink={() => {
-              setIsAppInfoOpen(false);
-              handleSelectMode('kitchen_sink');
-            }}
-          />
-        )}
-
-        {isDebugVoiceOnboardingOpen && (
-          <VoiceOnboardingModal
-            isOpen={isDebugVoiceOnboardingOpen}
-            onClose={() => setIsDebugVoiceOnboardingOpen(false)}
-            onAuthorized={() => setIsDebugVoiceOnboardingOpen(false)}
-          />
-        )}
-
-        {isUserAccountModalOpen && (
-          <UserAccountModal
-            isOpen={isUserAccountModalOpen}
-            onClose={() => setIsUserAccountModalOpen(false)}
-            account={userAccount}
-            onUpdateAccount={handleUpdateUserAccount}
-            stats={validStats}
-            onNavigateToMetrics={() => handleSelectMode('metrics')}
-            onDatabasesUpdated={(mergedDbs) => setDatabases(mergedDbs)}
-            onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
-            onProfileChanged={reloadStudyProgress}
-          />
-        )}
-
-        {isXPPerformanceOpen && (
-          <XPPerformanceModal
-            isOpen={isXPPerformanceOpen}
-            onClose={() => setIsXPPerformanceOpen(false)}
-            stats={validStats}
-            onUpdateGoal={handleUpdateDailyGoalXP}
-          />
-        )}
-
-        {isBYOKModalOpen && (
-          <BYOKModal
-            isOpen={isBYOKModalOpen}
-            onClose={() => setIsBYOKModalOpen(false)}
-          />
-        )}
-
-        {isAdminDebugOpen && canOpenAdminDebug && (
-          <AdminDebugModal
-            isOpen={isAdminDebugOpen}
-            onClose={() => setIsAdminDebugOpen(false)}
-            userEmail={effectiveFirebaseEmail}
-            isDevEnvironment={isDevEnvironment}
-            activeProfileId={userAccount.id}
-            activeProfileName={userAccount.name}
-            onInvokeWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(true)}
-            onInvokeVoiceOnboarding={() => setIsDebugVoiceOnboardingOpen(true)}
-            onInvokeKitchenSink={() => handleSelectMode('kitchen_sink')}
-            onInvokeGoogleNudge={() => {
-              setShowGoogleNudge(true);
-              setForceGoogleNudgePreview(true);
-            }}
-            onInvokeReportPortal={handleNavigateToReport}
-            onResetCurrentProfileOnboardingFlags={() => {
-              resetWelcomeOnboardingDone(userAccount.id);
-              setVoiceOnboardingDone(false);
-            }}
-          />
-        )}
-      </React.Suspense>
-
-      {/* Discreet Non-Blocking Google Login Nudge (never shown during active Simulado, clear of voice mic button) */}
-      {(forceGoogleNudgePreview || (showGoogleNudge && !isSimuladoActive && userAccount.provider !== 'google')) && (
-        <div
-          role="status"
-          className="fixed bottom-24 lg:bottom-24 right-3 sm:right-5 z-30 max-w-xs sm:max-w-sm p-3.5 rounded-2xl bg-surface border border-border shadow-xl flex flex-col gap-2.5 animate-in fade-in duration-200"
-        >
-          <div className="space-y-1">
-            <div className="text-xs font-bold text-primary">
-              Salve seu progresso na nuvem
-            </div>
-            <p className="text-[11px] text-secondary leading-relaxed">
-              Conecte sua conta Google para sincronizar seus bancos, erros e ofensiva entre aparelhos.
-            </p>
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowGoogleNudge(false);
-                setForceGoogleNudgePreview(false);
-              }}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
-            >
-              Agora não
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowGoogleNudge(false);
-                setForceGoogleNudgePreview(false);
-                setIsUserAccountModalOpen(true);
-              }}
-              className="px-3 py-1.5 rounded-lg text-[11px] font-semibold theme-btn-accent cursor-pointer transition-opacity hover:opacity-90"
-            >
-              Conectar Google
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* PWA Shared / Opened .zip Status Toast */}
-      {zipImportBanner && (
-        <div
-          role="status"
-          className={`fixed bottom-20 lg:bottom-5 left-3 sm:left-5 z-30 max-w-xs sm:max-w-sm px-3.5 py-2.5 rounded-2xl border shadow-xl flex items-center justify-between gap-3 text-xs ${
-            zipImportBanner.status === 'error'
-              ? 'bg-danger-bg text-danger border-danger-border'
-              : zipImportBanner.status === 'success'
-              ? 'bg-success-bg text-success border-success-border'
-              : 'bg-surface text-primary border-border'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {zipImportBanner.status === 'loading' && (
-              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-accent" />
-            )}
-            <span className="font-medium truncate">{zipImportBanner.message}</span>
-          </div>
-          {zipImportBanner.status !== 'loading' && (
-            <button
-              type="button"
-              onClick={() => setZipImportBanner(null)}
-              className="text-[11px] font-bold opacity-80 hover:opacity-100 cursor-pointer shrink-0"
-            >
-              Fechar
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Silent Catalog Auto-Update Toast */}
-      {catalogUpdateToast && !zipImportBanner && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 lg:bottom-5 left-3 sm:left-5 z-30 max-w-xs sm:max-w-sm px-3.5 py-2.5 rounded-2xl border shadow-xl flex items-center justify-between gap-3 text-xs bg-surface/95 text-primary border-border animate-in fade-in slide-in-from-bottom-2 duration-150"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Check className="w-3.5 h-3.5 shrink-0 text-success" />
-            <span className="font-medium truncate">{catalogUpdateToast}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setCatalogUpdateToast(null)}
-            className="p-0.5 text-muted hover:text-primary cursor-pointer shrink-0"
-            aria-label="Fechar aviso"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating Selection Ask Strive Popover */}
-      <SelectionAskPopover
-        onAskStrive={(selectedText) => {
+        selectedLanguageOption={selectedLanguageOption}
+        onUpdateUserAccount={handleUpdateUserAccount}
+        databases={databases}
+        activeDatabaseId={filters.database_id}
+        questions={validQuestions}
+        answers={answers}
+        currentQuestion={validCurrentQuestion}
+        unansweredTimes={unansweredTimes}
+        lastViewedQuestionId={lastViewedQuestionId}
+        currentMode={currentMode}
+        isDevUser={isDevUser}
+        isDevEnvironment={isDevEnvironment}
+        effectiveFirebaseEmail={effectiveFirebaseEmail}
+        canOpenAdminDebug={canOpenAdminDebug}
+        shouldMountSecondarySlides={shouldMountSecondarySlides}
+        isSimuladoActive={isSimuladoActive}
+        isWelcomeOnboardingOpen={isWelcomeOnboardingOpen}
+        onCloseWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(false)}
+        onOpenWelcomeOnboarding={() => setIsWelcomeOnboardingOpen(true)}
+        isInAppGuardVisible={isInAppGuardVisible}
+        onInAppGuardVisibilityChange={setIsInAppGuardVisible}
+        isGlobalAssistantOpen={isGlobalAssistantOpen}
+        onCloseGlobalAssistant={() => setIsGlobalAssistantOpen(false)}
+        pendingStriveQuote={pendingStriveQuote}
+        onConsumePendingStriveQuote={() => setPendingStriveQuote(null)}
+        onAskStriveFromSelection={(selectedText) => {
           setPendingStriveQuote({ text: selectedText, timestamp: Date.now() });
           setIsGlobalAssistantOpen(true);
         }}
-      />
-
-      {/* In-App Browser (WebView) Guard */}
-      <InAppBrowserGuard onVisibilityChange={setIsInAppGuardVisible} />
-
-      {/* Full-Screen Blur Pause Overlay */}
-      <PauseOverlay
-        isOpen={isPaused}
-        onResume={() => setIsPaused(false)}
+        isDatabaseManagerOpen={isDatabaseManagerOpen}
+        onOpenDatabaseManager={() => setIsDatabaseManagerOpen(true)}
+        onCloseDatabaseManager={() => setIsDatabaseManagerOpen(false)}
+        isShortcutsOpen={isShortcutsOpen}
+        onOpenShortcuts={() => setIsShortcutsOpen(true)}
+        onCloseShortcuts={() => setIsShortcutsOpen(false)}
+        isAppInfoOpen={isAppInfoOpen}
+        onCloseAppInfo={() => setIsAppInfoOpen(false)}
+        isDebugVoiceOnboardingOpen={isDebugVoiceOnboardingOpen}
+        onOpenDebugVoiceOnboarding={() => setIsDebugVoiceOnboardingOpen(true)}
+        onCloseDebugVoiceOnboarding={() => setIsDebugVoiceOnboardingOpen(false)}
+        isUserAccountModalOpen={isUserAccountModalOpen}
+        onOpenUserAccountModal={() => setIsUserAccountModalOpen(true)}
+        onCloseUserAccountModal={() => setIsUserAccountModalOpen(false)}
+        isXPPerformanceOpen={isXPPerformanceOpen}
+        onCloseXPPerformance={() => setIsXPPerformanceOpen(false)}
+        isBYOKModalOpen={isBYOKModalOpen}
+        onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
+        onCloseBYOKModal={() => setIsBYOKModalOpen(false)}
+        isAdminDebugOpen={isAdminDebugOpen}
+        onCloseAdminDebug={() => setIsAdminDebugOpen(false)}
+        isPaused={isPaused}
+        onResumePause={() => setIsPaused(false)}
+        showGoogleNudge={showGoogleNudge}
+        forceGoogleNudgePreview={forceGoogleNudgePreview}
+        onDismissGoogleNudge={() => {
+          setShowGoogleNudge(false);
+          setForceGoogleNudgePreview(false);
+        }}
+        onInvokeGoogleNudge={() => {
+          setShowGoogleNudge(true);
+          setForceGoogleNudgePreview(true);
+        }}
+        zipImportBanner={zipImportBanner}
+        onDismissZipImportBanner={() => setZipImportBanner(null)}
+        catalogUpdateToast={catalogUpdateToast}
+        onDismissCatalogUpdateToast={() => setCatalogUpdateToast(null)}
+        onSelectDatabase={handleSelectDatabase}
+        onAddDatabase={handleAddDatabaseWithLanguageOption}
+        onRenameDatabase={handleRenameDatabase}
+        onDeleteDatabase={handleDeleteDatabase}
+        onRestoreDefaultDatabases={handleRestoreDefaultDatabases}
+        onDatabasesUpdated={(mergedDbs) => setDatabases(mergedDbs)}
+        onResetCurrentIndex={() => setCurrentIndex(0)}
+        onReloadStudyProgress={reloadStudyProgress}
+        onResetProgress={handleResetAllProgress}
+        onSelectMode={handleSelectMode}
+        onAttemptOpenAdminDebug={handleAttemptOpenAdminDebug}
+        onNavigateToReport={handleNavigateToReport}
       />
 
       {/* Mobile Floating Bottom Mode Switcher Bar (< lg / compact style, landscape-safe) */}
@@ -1889,16 +1708,23 @@ export default function App() {
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-transparent pointer-events-none pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(max-height:500px)]:pb-1.5 px-3 select-none flex justify-center"
       >
         <div
+          aria-hidden="true"
+          className="absolute bottom-0 inset-x-0 h-28 pointer-events-none"
+          style={{
+            background:
+              'linear-gradient(to top, var(--theme-canvas) 0%, var(--theme-canvas) 62%, transparent 100%)',
+          }}
+        />
+        <div
           onPointerDown={() => setShouldMountSecondarySlides(true)}
-          className="w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/95 border border-border [@media(max-height:500px)]:scale-[0.94] [@media(max-height:500px)]:origin-bottom"
+          className="relative z-10 w-full max-w-md pointer-events-auto rounded-2xl shadow-xl bg-surface/95 border border-border [@media(max-height:500px)]:scale-[0.94] [@media(max-height:500px)]:origin-bottom"
         >
           <DraggableModeSwitcher
             variant="bottom-bar"
             currentMode={currentMode}
             onSelectMode={handleSelectMode}
-            srsDueCount={validSrsDueCount}
             errorCount={validErrorCount}
-            dragProgress={modeDragProgress}
+            dragChannel={modeDragChannel}
             onDragProgress={handleModeDragProgress}
           />
         </div>

@@ -87,7 +87,7 @@ export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({
       activeId={theme}
       dragThreshold={3}
       title="Clique ou arraste para alternar o tema dinamicamente em tempo real"
-      containerClassName="relative flex items-center p-1 rounded-lg theme-card-subtle select-none touch-none shrink-0 overflow-hidden"
+      containerClassName="relative flex items-center p-1 rounded-lg theme-card-subtle select-none touch-none shrink-0"
       indicatorClassName="absolute rounded-lg bg-surface text-accent shadow-xs border border-border/70 pointer-events-none"
       buttonClassName={(isActive) =>
         `relative z-10 flex items-center justify-center p-1.5 rounded-lg text-xs cursor-pointer transition-all ${

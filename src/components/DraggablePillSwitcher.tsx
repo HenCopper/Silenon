@@ -1,5 +1,10 @@
-import React, { useRef } from 'react';
-import { useTrackSnapDrag } from '../hooks/usePointerDrag';
+import React, { useEffect, useRef } from 'react';
+import { useReducedMotion } from 'motion/react';
+import {
+  DragProgressChannel,
+  ExternalDragProgress,
+  useTrackSnapDrag,
+} from '../hooks/usePointerDrag';
 
 export interface PillSwitcherItem<T extends string = string> {
   id: T;
@@ -13,7 +18,8 @@ interface DraggablePillSwitcherProps<T extends string = string> {
   items: PillSwitcherItem<T>[];
   activeId: T;
   onSelect: (id: T, index: number) => void;
-  externalProgress?: { activeIndex: number; offsetFraction: number; isDragging: boolean } | null;
+  externalProgress?: ExternalDragProgress | null;
+  externalProgressChannel?: DragProgressChannel | null;
   dragThreshold?: number;
   onDragMove?: (info: {
     progress: number;
@@ -30,6 +36,8 @@ interface DraggablePillSwitcherProps<T extends string = string> {
   useFadeOpacity?: boolean;
   stopPointerDownPropagation?: boolean;
   title?: string;
+  role?: React.AriaRole;
+  ariaLabel?: string;
 }
 
 export function DraggablePillSwitcher<T extends string = string>({
@@ -37,6 +45,7 @@ export function DraggablePillSwitcher<T extends string = string>({
   activeId,
   onSelect,
   externalProgress,
+  externalProgressChannel,
   dragThreshold = 5,
   onDragMove,
   onDragEnd,
@@ -47,33 +56,82 @@ export function DraggablePillSwitcher<T extends string = string>({
   useFadeOpacity = false,
   stopPointerDownPropagation = false,
   title,
+  role,
+  ariaLabel,
 }: DraggablePillSwitcherProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const indicatorRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const opacityRafRef = useRef<number | null>(null);
+  const pendingProgressRef = useRef<number | null>(null);
+  const prefersReducedMotion = Boolean(useReducedMotion());
 
   const activeIndex = Math.max(
     0,
     items.findIndex((item) => item.id === activeId)
   );
 
+  const applyButtonOpacityDOM = (continuousIdx: number) => {
+    if (!useFadeOpacity) return;
+    for (let idx = 0; idx < items.length; idx++) {
+      const btn = buttonRefs.current[idx];
+      if (!btn) continue;
+      const dist = Math.abs(continuousIdx - idx);
+      btn.style.opacity = String(dist < 0.45 ? 1 : Math.max(0.65, 1 - dist * 0.35));
+    }
+  };
+
+  const resetButtonOpacityDOM = () => {
+    if (!useFadeOpacity) return;
+    if (opacityRafRef.current !== null) {
+      cancelAnimationFrame(opacityRafRef.current);
+      opacityRafRef.current = null;
+    }
+    pendingProgressRef.current = null;
+    for (let idx = 0; idx < items.length; idx++) {
+      const btn = buttonRefs.current[idx];
+      if (!btn) continue;
+      btn.style.opacity = '';
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (opacityRafRef.current !== null) {
+        cancelAnimationFrame(opacityRafRef.current);
+      }
+    };
+  }, []);
+
   const {
     isDragging,
-    dragProgress: dragP,
     pillGeometry,
     syncGeometry,
     handlePointerDown,
-    handlePointerMove,
     handlePointerUp,
     handlePointerCancel,
   } = useTrackSnapDrag({
     itemCount: items.length,
     activeIndex,
     containerRef,
+    indicatorRef,
     getItemElement: (idx) => buttonRefs.current[idx],
     dragThreshold,
     externalProgress,
+    externalProgressChannel,
     useContinuousInterpolation: true,
     onDragMove: (info) => {
+      if (useFadeOpacity) {
+        pendingProgressRef.current = info.progress;
+        if (opacityRafRef.current === null) {
+          opacityRafRef.current = requestAnimationFrame(() => {
+            opacityRafRef.current = null;
+            if (pendingProgressRef.current !== null) {
+              applyButtonOpacityDOM(pendingProgressRef.current);
+            }
+          });
+        }
+      }
       onDragMove?.({
         progress: info.progress,
         fromIndex: info.fromIndex,
@@ -91,6 +149,7 @@ export function DraggablePillSwitcher<T extends string = string>({
       }
     },
     onDragEnd: (hadDragged, finalIdx) => {
+      resetButtonOpacityDOM();
       onDragEnd?.(hadDragged, finalIdx);
     },
   });
@@ -110,26 +169,29 @@ export function DraggablePillSwitcher<T extends string = string>({
         }
         handlePointerDown(e);
       }}
-      onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
       className={containerClassName}
       style={containerStyle}
       title={title}
+      role={role}
+      aria-label={ariaLabel}
     >
       {/* DOM-Anchored Sliding Pill Indicator */}
       {pillGeometry && (
         <div
+          ref={indicatorRef}
+          aria-hidden="true"
           className={indicatorClassName}
           style={{
             transform: `translate3d(${pillGeometry.left}px, ${pillGeometry.top}px, 0)`,
             width: `${pillGeometry.width}px`,
             height: `${pillGeometry.height}px`,
             transition:
-              isDragging || externalProgress?.isDragging
+              isDragging || externalProgress?.isDragging || prefersReducedMotion
                 ? 'none'
                 : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s ease',
-            willChange: 'transform',
+            willChange: prefersReducedMotion ? 'auto' : 'transform',
             left: 0,
             top: 0,
           }}
@@ -137,14 +199,9 @@ export function DraggablePillSwitcher<T extends string = string>({
       )}
 
       {items.map((item, idx) => {
-        const continuousIdx =
-          isDragging && dragP !== null
-            ? dragP
-            : externalProgress && externalProgress.isDragging
-            ? externalProgress.activeIndex + externalProgress.offsetFraction
-            : activeIndex;
-        const dist = Math.abs(continuousIdx - idx);
+        const dist = Math.abs(activeIndex - idx);
         const isActive = dist < 0.45;
+        const isSelected = item.id === activeId;
 
         return (
           <button
@@ -153,6 +210,7 @@ export function DraggablePillSwitcher<T extends string = string>({
               buttonRefs.current[idx] = el;
             }}
             type="button"
+            aria-pressed={isSelected}
             aria-label={item.ariaLabel || item.label}
             title={item.title || item.label}
             onClick={(e) => {

@@ -1,13 +1,34 @@
 import { Question, QuestionDatabase, SRSItem, UserAnswerRecord, UserBookmark, SimuladoResult, UserStatistics, ThemeMode, UserAccount } from '../types/question';
-import { getTodayDateString } from './srsEngine';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
 import { getQuestionContentHash } from './duplicateEngine';
 import { deleteHeavyKv, getHeavyKv, setHeavyKv } from './heavyKvStorage';
 import { recordAppHealthIssue } from './debugMonitor';
+import {
+  MergeableStudyProgress,
+  mergeAnswersDeterministic,
+  mergeSimuladosDeterministic,
+  mergeStudyProgressDeterministic,
+} from './syncMerge';
+import {
+  ensureLegacyProgressMigrated as runLegacyProgressMigration,
+  getActiveProfileId as resolveActiveProfileId,
+  getLegacyOwnerProfileId as resolveLegacyOwnerProfileId,
+} from './legacyStorageMigration';
+import {
+  addProfileXP,
+  defaultStatistics,
+  readProfileStatistics,
+  setProfileDailyGoalXP,
+  writeProfileStatistics,
+} from './statsStorage';
+
+export { defaultStatistics };
 
 const STORAGE_KEYS = {
   DATABASES: 'memoriz_databases_v2',
   DATABASES_SYNC_SIGNAL: 'silenon_databases_sync_ts_v1',
+  ANSWERS_SYNC_SIGNAL: 'silenon_answers_sync_ts_v1',
+  SIMULADOS_SYNC_SIGNAL: 'silenon_simulados_sync_ts_v1',
   LEGACY_MIGRATION_DONE: 'silenon_legacy_progress_migrated_v1',
   ACTIVE_DB: 'memoriz_active_db_v2',
   ANSWERS: 'memoriz_answers_v1',
@@ -24,17 +45,15 @@ const STORAGE_KEYS = {
   UNANSWERED_TIMES: 'memoriz_unanswered_times_v1',
 };
 
-function parseIsoDateToUtcMs(dateStr?: string): number | null {
-  if (typeof dateStr !== 'string') return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const ms = Date.UTC(year, month - 1, day);
-  return Number.isFinite(ms) ? ms : null;
+function parseStoredJson<T>(raw: string, contextKey: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(`[Storage] Corrupted JSON for "${contextKey}":`, detail);
+    recordAppHealthIssue('storage', `JSON corrompido em "${contextKey}"`, detail);
+    return null;
+  }
 }
 
 export interface UserPreferences {
@@ -53,18 +72,6 @@ export const defaultPreferences: UserPreferences = {
   soundEffects: true,
 };
 
-export const defaultStatistics: UserStatistics = {
-  total_answered: 0,
-  total_correct: 0,
-  total_wrong: 0,
-  streak_days: 1,
-  last_study_date: getTodayDateString(),
-  xp_points: 0,
-  daily_goal_xp: 50,
-  today_xp: 0,
-  subject_stats: {},
-};
-
 export const defaultUserAccount: UserAccount = {
   id: 'user_main',
   name: 'Estudante',
@@ -81,11 +88,18 @@ export const defaultUserAccount: UserAccount = {
 };
 
 export class LocalStorageManager {
-  private static legacyProgressMigrationDone = false;
   private static databasesCache: QuestionDatabase[] | null = null;
   private static databasesHydratedFromIdb = false;
   private static databasesHydrationPromise: Promise<QuestionDatabase[]> | null = null;
-  private static pendingLegacyDbMigration = false;
+
+  private static answersCacheByKey = new Map<string, Record<number, UserAnswerRecord[]>>();
+  private static answersHydratedKeys = new Set<string>();
+  private static simuladosCacheByKey = new Map<string, SimuladoResult[]>();
+  private static simuladosHydratedKeys = new Set<string>();
+  private static historyHydrationPromises = new Map<
+    string,
+    Promise<{ answers: Record<number, UserAnswerRecord[]>; simulados: SimuladoResult[] }>
+  >();
 
   static isDatabasesSyncKey(key: string | null): boolean {
     return key === STORAGE_KEYS.DATABASES || key === STORAGE_KEYS.DATABASES_SYNC_SIGNAL;
@@ -102,6 +116,8 @@ export class LocalStorageManager {
       key.startsWith(`${STORAGE_KEYS.STRIKES}_`) ||
       key.startsWith(`${STORAGE_KEYS.UNANSWERED_TIMES}_`) ||
       key.startsWith(`${STORAGE_KEYS.LAST_QUESTION}_`) ||
+      key === STORAGE_KEYS.ANSWERS_SYNC_SIGNAL ||
+      key === STORAGE_KEYS.SIMULADOS_SYNC_SIGNAL ||
       key === STORAGE_KEYS.USER_ACCOUNT ||
       key === STORAGE_KEYS.USER_PROFILES ||
       key === STORAGE_KEYS.ACTIVE_DB
@@ -109,137 +125,15 @@ export class LocalStorageManager {
   }
 
   private static getLegacyOwnerProfileId(): string {
-    try {
-      const profilesData = localStorage.getItem(STORAGE_KEYS.USER_PROFILES);
-      if (profilesData) {
-        const parsed = JSON.parse(profilesData);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const initialLocal = parsed.find(
-            (p) => p?.id === 'user_main' || p?.id === 'local_default_user'
-          );
-          if (initialLocal?.id) return initialLocal.id;
-          if (parsed[0]?.id && typeof parsed[0].id === 'string') {
-            return parsed[0].id;
-          }
-        }
-      }
-      const accountData = localStorage.getItem(STORAGE_KEYS.USER_ACCOUNT);
-      if (accountData) {
-        const parsedAccount = JSON.parse(accountData);
-        if (parsedAccount?.id && typeof parsedAccount.id === 'string') {
-          return parsedAccount.id;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return defaultUserAccount.id;
+    return resolveLegacyOwnerProfileId(defaultUserAccount.id, STORAGE_KEYS);
   }
 
   private static getActiveProfileId(): string {
-    try {
-      const data = localStorage.getItem(STORAGE_KEYS.USER_ACCOUNT);
-      if (data) {
-        const parsed = JSON.parse(data);
-        if (parsed?.id && typeof parsed.id === 'string' && parsed.id.trim()) {
-          return parsed.id;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return defaultUserAccount.id;
+    return resolveActiveProfileId(defaultUserAccount.id, STORAGE_KEYS);
   }
 
   private static ensureLegacyProgressMigrated(explicitOwnerProfileId?: string): void {
-    if (this.legacyProgressMigrationDone) return;
-    try {
-      if (localStorage.getItem(STORAGE_KEYS.LEGACY_MIGRATION_DONE) === '1') {
-        this.legacyProgressMigrationDone = true;
-        return;
-      }
-
-      const targetProfileId = explicitOwnerProfileId || this.getLegacyOwnerProfileId();
-      const legacyBaseKeys = [
-        STORAGE_KEYS.ANSWERS,
-        STORAGE_KEYS.SRS,
-        STORAGE_KEYS.BOOKMARKS,
-        STORAGE_KEYS.SIMULADOS,
-        STORAGE_KEYS.STATS,
-        STORAGE_KEYS.STRIKES,
-        STORAGE_KEYS.UNANSWERED_TIMES,
-      ];
-
-      for (const baseKey of legacyBaseKeys) {
-        const legacyVal = localStorage.getItem(baseKey);
-        if (legacyVal !== null) {
-          const scopedKey = `${baseKey}_${targetProfileId}`;
-          if (localStorage.getItem(scopedKey) === null) {
-            localStorage.setItem(scopedKey, legacyVal);
-          }
-          localStorage.removeItem(baseKey);
-        }
-      }
-
-      const lastQuestionPrefix = `${STORAGE_KEYS.LAST_QUESTION}_`;
-      const knownProfileIds = new Set<string>([
-        targetProfileId,
-        defaultUserAccount.id,
-        'local_default_user',
-        this.getActiveProfileId(),
-      ]);
-
-      try {
-        const profilesData = localStorage.getItem(STORAGE_KEYS.USER_PROFILES);
-        if (profilesData) {
-          const parsed = JSON.parse(profilesData);
-          if (Array.isArray(parsed)) {
-            for (const p of parsed) {
-              if (p?.id && typeof p.id === 'string') {
-                knownProfileIds.add(p.id);
-              }
-            }
-          }
-        }
-      } catch {
-        // ignore
-      }
-
-      const matchingKeys: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(lastQuestionPrefix)) {
-          matchingKeys.push(key);
-        }
-      }
-
-      for (const key of matchingKeys) {
-        const suffix = key.slice(lastQuestionPrefix.length);
-        let alreadyScoped = false;
-        for (const pid of knownProfileIds) {
-          if (suffix.startsWith(`${pid}_`)) {
-            alreadyScoped = true;
-            break;
-          }
-        }
-        if (alreadyScoped) continue;
-
-        const val = localStorage.getItem(key);
-        if (val !== null) {
-          const targetKey = `${lastQuestionPrefix}${targetProfileId}_${suffix}`;
-          if (localStorage.getItem(targetKey) === null) {
-            localStorage.setItem(targetKey, val);
-          }
-          localStorage.removeItem(key);
-        }
-      }
-
-      this.legacyProgressMigrationDone = true;
-      localStorage.setItem(STORAGE_KEYS.LEGACY_MIGRATION_DONE, '1');
-    } catch (e) {
-      this.legacyProgressMigrationDone = true;
-      console.warn('Error migrating legacy progress keys', e);
-    }
+    runLegacyProgressMigration(explicitOwnerProfileId, defaultUserAccount.id, STORAGE_KEYS);
   }
 
   private static getProfileProgressKey(baseKey: string): string {
@@ -257,10 +151,8 @@ export class LocalStorageManager {
     try {
       this.ensureLegacyProgressMigrated(fromProfileId);
       const simpleKeys = [
-        STORAGE_KEYS.ANSWERS,
         STORAGE_KEYS.SRS,
         STORAGE_KEYS.BOOKMARKS,
-        STORAGE_KEYS.SIMULADOS,
         STORAGE_KEYS.STATS,
         STORAGE_KEYS.STRIKES,
         STORAGE_KEYS.UNANSWERED_TIMES,
@@ -272,6 +164,56 @@ export class LocalStorageManager {
         if (sourceVal !== null && localStorage.getItem(destKey) === null) {
           localStorage.setItem(destKey, sourceVal);
         }
+      }
+
+      // Copy heavy IndexedDB-backed ANSWERS if destination is empty
+      const sourceAnswersKey = `${STORAGE_KEYS.ANSWERS}_${fromProfileId}`;
+      const destAnswersKey = `${STORAGE_KEYS.ANSWERS}_${toProfileId}`;
+      const cachedSourceAnswers =
+        this.answersCacheByKey.get(sourceAnswersKey) ?? this.readLegacyAnswersSync(sourceAnswersKey);
+      const cachedDestAnswers =
+        this.answersCacheByKey.get(destAnswersKey) ?? this.readLegacyAnswersSync(destAnswersKey);
+      if (
+        cachedSourceAnswers &&
+        Object.keys(cachedSourceAnswers).length > 0 &&
+        (!cachedDestAnswers || Object.keys(cachedDestAnswers).length === 0)
+      ) {
+        this.persistAnswersForKey(destAnswersKey, { ...cachedSourceAnswers });
+      } else {
+        void Promise.all([
+          getHeavyKv<Record<number, UserAnswerRecord[]>>(sourceAnswersKey),
+          getHeavyKv<Record<number, UserAnswerRecord[]>>(destAnswersKey),
+        ]).then(([srcIdb, dstIdb]) => {
+          const hasSrc = Boolean(srcIdb && Object.keys(srcIdb).length > 0);
+          const hasDst = Boolean(dstIdb && Object.keys(dstIdb).length > 0);
+          if (hasSrc && !hasDst && srcIdb) {
+            this.persistAnswersForKey(destAnswersKey, { ...srcIdb });
+          }
+        });
+      }
+
+      // Copy heavy IndexedDB-backed SIMULADOS if destination is empty
+      const sourceSimuladosKey = `${STORAGE_KEYS.SIMULADOS}_${fromProfileId}`;
+      const destSimuladosKey = `${STORAGE_KEYS.SIMULADOS}_${toProfileId}`;
+      const cachedSourceSimulados =
+        this.simuladosCacheByKey.get(sourceSimuladosKey) ?? this.readLegacySimuladosSync(sourceSimuladosKey);
+      const cachedDestSimulados =
+        this.simuladosCacheByKey.get(destSimuladosKey) ?? this.readLegacySimuladosSync(destSimuladosKey);
+      if (
+        cachedSourceSimulados &&
+        cachedSourceSimulados.length > 0 &&
+        (!cachedDestSimulados || cachedDestSimulados.length === 0)
+      ) {
+        this.persistSimuladosForKey(destSimuladosKey, [...cachedSourceSimulados]);
+      } else {
+        void Promise.all([
+          getHeavyKv<SimuladoResult[]>(sourceSimuladosKey),
+          getHeavyKv<SimuladoResult[]>(destSimuladosKey),
+        ]).then(([srcIdb, dstIdb]) => {
+          if (Array.isArray(srcIdb) && srcIdb.length > 0 && (!Array.isArray(dstIdb) || dstIdb.length === 0)) {
+            this.persistSimuladosForKey(destSimuladosKey, [...srcIdb]);
+          }
+        });
       }
 
       const sourcePrefix = `${STORAGE_KEYS.LAST_QUESTION}_${fromProfileId}_`;
@@ -296,14 +238,252 @@ export class LocalStorageManager {
     }
   }
 
-  // Answers History
+  private static readLegacyAnswersSync(key: string): Record<number, UserAnswerRecord[]> | null {
+    let data: string | null = null;
+    try {
+      data = localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+    if (!data) return null;
+    const parsed = parseStoredJson<unknown>(data, key);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<number, UserAnswerRecord[]>)
+      : null;
+  }
+
+  private static readLegacySimuladosSync(key: string): SimuladoResult[] | null {
+    let data: string | null = null;
+    try {
+      data = localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+    if (!data) return null;
+    const parsed = parseStoredJson<unknown>(data, key);
+    return Array.isArray(parsed) ? (parsed as SimuladoResult[]) : null;
+  }
+
+  private static persistAnswersForKey(
+    key: string,
+    answers: Record<number, UserAnswerRecord[]>
+  ): void {
+    this.answersCacheByKey.set(key, answers);
+    this.answersHydratedKeys.add(key);
+
+    void setHeavyKv<Record<number, UserAnswerRecord[]>>(key, answers).then((savedToIdb) => {
+      if (savedToIdb) {
+        try {
+          if (localStorage.getItem(key) !== null) {
+            localStorage.removeItem(key);
+          }
+          localStorage.setItem(STORAGE_KEYS.ANSWERS_SYNC_SIGNAL, String(Date.now()));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      try {
+        localStorage.setItem(key, JSON.stringify(answers));
+        localStorage.setItem(STORAGE_KEYS.ANSWERS_SYNC_SIGNAL, String(Date.now()));
+      } catch (e) {
+        console.warn('LocalStorage fallback save error for answers', e);
+        recordAppHealthIssue('storage', 'Falha ao salvar lote de respostas no armazenamento local.');
+      }
+    });
+  }
+
+  private static persistSimuladosForKey(key: string, simulados: SimuladoResult[]): void {
+    this.simuladosCacheByKey.set(key, simulados);
+    this.simuladosHydratedKeys.add(key);
+
+    void setHeavyKv<SimuladoResult[]>(key, simulados).then((savedToIdb) => {
+      if (savedToIdb) {
+        try {
+          if (localStorage.getItem(key) !== null) {
+            localStorage.removeItem(key);
+          }
+          localStorage.setItem(STORAGE_KEYS.SIMULADOS_SYNC_SIGNAL, String(Date.now()));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      try {
+        localStorage.setItem(key, JSON.stringify(simulados));
+        localStorage.setItem(STORAGE_KEYS.SIMULADOS_SYNC_SIGNAL, String(Date.now()));
+      } catch (e) {
+        console.warn('LocalStorage fallback save error for simulados', e);
+        recordAppHealthIssue('storage', 'Falha ao salvar histórico de simulados no armazenamento local.');
+      }
+    });
+  }
+
+  /**
+   * Explicitly hydrates growing study history (ANSWERS and SIMULADOS) from IndexedDB,
+   * migrating any legacy localStorage payload and removing old localStorage keys only after confirmed IDB writes.
+   */
+  static async hydrateStudyHistoryFromIndexedDB(
+    forceRefresh = false
+  ): Promise<{ answers: Record<number, UserAnswerRecord[]>; simulados: SimuladoResult[] }> {
+    const answersKey = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+    const simuladosKey = this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS);
+    const cacheGroupKey = `${answersKey}::${simuladosKey}`;
+
+    if (
+      !forceRefresh &&
+      this.answersHydratedKeys.has(answersKey) &&
+      this.simuladosHydratedKeys.has(simuladosKey)
+    ) {
+      return {
+        answers: this.answersCacheByKey.get(answersKey) ?? {},
+        simulados: this.simuladosCacheByKey.get(simuladosKey) ?? [],
+      };
+    }
+
+    if (!forceRefresh) {
+      const inflight = this.historyHydrationPromises.get(cacheGroupKey);
+      if (inflight) return inflight;
+    }
+
+    const loadPromise = (async () => {
+      // 1. Hydrate & migrate ANSWERS
+      let resolvedAnswers: Record<number, UserAnswerRecord[]> = {};
+      const idbAnswers = await getHeavyKv<Record<number, UserAnswerRecord[]>>(answersKey);
+      const legacyAnswers = this.readLegacyAnswersSync(answersKey);
+      const inMemoryAnswers = this.answersCacheByKey.get(answersKey);
+
+      if (idbAnswers && typeof idbAnswers === 'object' && !Array.isArray(idbAnswers)) {
+        resolvedAnswers = legacyAnswers
+          ? mergeAnswersDeterministic(idbAnswers, legacyAnswers)
+          : idbAnswers;
+        if (!forceRefresh && inMemoryAnswers && Object.keys(inMemoryAnswers).length > 0) {
+          resolvedAnswers = mergeAnswersDeterministic(resolvedAnswers, inMemoryAnswers);
+        }
+        if (legacyAnswers) {
+          const saved = await setHeavyKv<Record<number, UserAnswerRecord[]>>(
+            answersKey,
+            resolvedAnswers
+          );
+          if (saved) {
+            try {
+              localStorage.removeItem(answersKey);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } else if (legacyAnswers) {
+        resolvedAnswers =
+          !forceRefresh && inMemoryAnswers && Object.keys(inMemoryAnswers).length > 0
+            ? mergeAnswersDeterministic(legacyAnswers, inMemoryAnswers)
+            : legacyAnswers;
+        const saved = await setHeavyKv<Record<number, UserAnswerRecord[]>>(
+          answersKey,
+          resolvedAnswers
+        );
+        if (saved) {
+          try {
+            localStorage.removeItem(answersKey);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (!forceRefresh && inMemoryAnswers) {
+        resolvedAnswers = inMemoryAnswers;
+      }
+
+      this.answersCacheByKey.set(answersKey, resolvedAnswers);
+      this.answersHydratedKeys.add(answersKey);
+
+      // 2. Hydrate & migrate SIMULADOS
+      let resolvedSimulados: SimuladoResult[] = [];
+      const idbSimulados = await getHeavyKv<SimuladoResult[]>(simuladosKey);
+      const legacySimulados = this.readLegacySimuladosSync(simuladosKey);
+      const inMemorySimulados = this.simuladosCacheByKey.get(simuladosKey);
+
+      if (Array.isArray(idbSimulados)) {
+        resolvedSimulados = legacySimulados
+          ? mergeSimuladosDeterministic(idbSimulados, legacySimulados)
+          : idbSimulados;
+        if (!forceRefresh && inMemorySimulados && inMemorySimulados.length > 0) {
+          resolvedSimulados = mergeSimuladosDeterministic(resolvedSimulados, inMemorySimulados);
+        }
+        if (legacySimulados) {
+          const saved = await setHeavyKv<SimuladoResult[]>(simuladosKey, resolvedSimulados);
+          if (saved) {
+            try {
+              localStorage.removeItem(simuladosKey);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } else if (legacySimulados) {
+        resolvedSimulados =
+          !forceRefresh && inMemorySimulados && inMemorySimulados.length > 0
+            ? mergeSimuladosDeterministic(legacySimulados, inMemorySimulados)
+            : legacySimulados;
+        const saved = await setHeavyKv<SimuladoResult[]>(simuladosKey, resolvedSimulados);
+        if (saved) {
+          try {
+            localStorage.removeItem(simuladosKey);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (!forceRefresh && inMemorySimulados) {
+        resolvedSimulados = inMemorySimulados;
+      }
+
+      this.simuladosCacheByKey.set(simuladosKey, resolvedSimulados);
+      this.simuladosHydratedKeys.add(simuladosKey);
+
+      return {
+        answers: resolvedAnswers,
+        simulados: resolvedSimulados,
+      };
+    })();
+
+    if (!forceRefresh) {
+      this.historyHydrationPromises.set(cacheGroupKey, loadPromise);
+    }
+
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.historyHydrationPromises.get(cacheGroupKey) === loadPromise) {
+        this.historyHydrationPromises.delete(cacheGroupKey);
+      }
+    }
+  }
+
+  // Answers History (IndexedDB backed via heavyKvStorage + synchronous memory cache)
   static getAnswers(): Record<number, UserAnswerRecord[]> {
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS));
-      return data ? JSON.parse(data) : {};
+      const key = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+      const cached = this.answersCacheByKey.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const legacy = this.readLegacyAnswersSync(key);
+      if (legacy) {
+        this.answersCacheByKey.set(key, legacy);
+        return legacy;
+      }
+      return {};
     } catch {
       return {};
     }
+  }
+
+  static setAnswers(answers: Record<number, UserAnswerRecord[]>): Record<number, UserAnswerRecord[]> {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+    const nextAnswers = { ...answers };
+    this.persistAnswersForKey(key, nextAnswers);
+    return nextAnswers;
   }
 
   static saveAnswer(record: UserAnswerRecord, twinQuestionIds?: number[]): Record<number, UserAnswerRecord[]> {
@@ -313,96 +493,81 @@ export class LocalStorageManager {
   static saveAnswersBatch(
     entries: Array<{ record: UserAnswerRecord; twinQuestionIds?: number[] }>
   ): Record<number, UserAnswerRecord[]> {
-    const answers = this.getAnswers();
-    if (!entries || entries.length === 0) return answers;
+    const current = this.getAnswers();
+    if (!entries || entries.length === 0) return current;
 
+    const answers: Record<number, UserAnswerRecord[]> = { ...current };
     for (const { record, twinQuestionIds } of entries) {
       const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [record.question_id];
       for (const qid of ids) {
-        if (!answers[qid]) {
-          answers[qid] = [];
-        }
-        answers[qid].push({
+        const existingList = Array.isArray(answers[qid]) ? [...answers[qid]] : [];
+        existingList.push({
           ...record,
           question_id: qid,
         });
+        answers[qid] = existingList;
       }
     }
 
-    try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(answers));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
-      recordAppHealthIssue('storage', 'Falha ao salvar lote de respostas no armazenamento local.');
-    }
+    const key = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+    this.persistAnswersForKey(key, answers);
     return answers;
   }
 
   static mergeAnswers(cloudAnswers: Record<number, UserAnswerRecord[]>): Record<number, UserAnswerRecord[]> {
     const localAnswers = this.getAnswers();
-    const merged: Record<number, UserAnswerRecord[]> = { ...localAnswers };
+    const merged = mergeAnswersDeterministic(localAnswers, cloudAnswers);
+    const key = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+    this.persistAnswersForKey(key, merged);
+    return merged;
+  }
 
-    const getRecordTimeMs = (rec: UserAnswerRecord): number => {
-      const legacyTsMs = (rec as UserAnswerRecord & { timestamp_ms?: unknown }).timestamp_ms;
-      if (typeof legacyTsMs === 'number' && Number.isFinite(legacyTsMs)) {
-        return legacyTsMs;
-      }
-      if (typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp)) {
-        return rec.timestamp;
-      }
-      if (typeof rec.timestamp === 'string') {
-        const parsed = Date.parse(rec.timestamp);
-        if (!Number.isNaN(parsed)) return parsed;
-      }
-      return 0;
+  static mergeProgress(remoteData: MergeableStudyProgress): {
+    stats?: UserStatistics;
+    srsItems: Record<number, SRSItem>;
+    answers: Record<number, UserAnswerRecord[]>;
+    bookmarks: Record<number, UserBookmark>;
+  } {
+    const localData: MergeableStudyProgress = {
+      stats: this.getStatistics(),
+      srsItems: this.getSRSItems(),
+      answers: this.getAnswers(),
+      bookmarks: this.getBookmarks(),
     };
+    const merged = mergeStudyProgressDeterministic(localData, remoteData);
 
-    const getRecordSignature = (rec: UserAnswerRecord): string => {
-      const ts = getRecordTimeMs(rec);
-      return `${ts}|${rec.selected_letter || ''}|${rec.is_correct ? '1' : '0'}|${rec.time_spent_seconds ?? ''}`;
-    };
-
-    for (const [rawQid, cloudList] of Object.entries(cloudAnswers || {})) {
-      const qid = Number(rawQid);
-      if (!Number.isFinite(qid) || !Array.isArray(cloudList) || cloudList.length === 0) continue;
-
-      const existingList = Array.isArray(merged[qid]) ? merged[qid] : [];
-      const seen = new Set<string>();
-      const combined: UserAnswerRecord[] = [];
-
-      for (const rec of [...cloudList, ...existingList]) {
-        if (!rec || typeof rec !== 'object') continue;
-        const normalizedRec: UserAnswerRecord = {
-          ...rec,
-          question_id: qid,
-        };
-        const sig = getRecordSignature(normalizedRec);
-        if (!seen.has(sig)) {
-          seen.add(sig);
-          combined.push(normalizedRec);
-        }
-      }
-
-      combined.sort((a, b) => getRecordTimeMs(a) - getRecordTimeMs(b));
-      merged[qid] = combined;
+    if (merged.stats) {
+      this.saveStatistics(merged.stats);
     }
-
+    this.setAnswers(merged.answers);
     try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(merged));
+      localStorage.setItem(
+        this.getProfileProgressKey(STORAGE_KEYS.SRS),
+        JSON.stringify(merged.srsItems)
+      );
+      localStorage.setItem(
+        this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS),
+        JSON.stringify(merged.bookmarks)
+      );
     } catch (e) {
-      console.warn('LocalStorage mergeAnswers save error', e);
+      console.warn('LocalStorage mergeProgress save error', e);
     }
+
     return merged;
   }
 
   // SRS Items
   static getSRSItems(): Record<number, SRSItem> {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.SRS);
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.SRS));
-      return data ? JSON.parse(data) : {};
+      data = localStorage.getItem(key);
     } catch {
       return {};
     }
+    if (!data) return {};
+    const parsed = parseStoredJson<Record<number, SRSItem>>(data, key);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   }
 
   static saveSRSItem(item: SRSItem, twinQuestionIds?: number[]): Record<number, SRSItem> {
@@ -437,12 +602,16 @@ export class LocalStorageManager {
 
   // Bookmarks
   static getBookmarks(): Record<number, UserBookmark> {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS);
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS));
-      return data ? JSON.parse(data) : {};
+      data = localStorage.getItem(key);
     } catch {
       return {};
     }
+    if (!data) return {};
+    const parsed = parseStoredJson<Record<number, UserBookmark>>(data, key);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   }
 
   static toggleBookmark(questionId: number, note = '', tags: string[] = [], twinQuestionIds?: number[]): Record<number, UserBookmark> {
@@ -474,6 +643,7 @@ export class LocalStorageManager {
   static updateBookmarkNote(questionId: number, note: string, twinQuestionIds?: number[]): Record<number, UserBookmark> {
     const bookmarks = this.getBookmarks();
     const ids = twinQuestionIds && twinQuestionIds.length > 0 ? twinQuestionIds : [questionId];
+    const now = Date.now();
 
     for (const qid of ids) {
       if (!bookmarks[qid]) {
@@ -481,10 +651,15 @@ export class LocalStorageManager {
           question_id: qid,
           note,
           tags: [],
-          created_at: Date.now(),
+          created_at: now,
+          updated_at: now,
         };
       } else {
-        bookmarks[qid].note = note;
+        bookmarks[qid] = {
+          ...bookmarks[qid],
+          note,
+          updated_at: now,
+        };
       }
     }
 
@@ -498,12 +673,16 @@ export class LocalStorageManager {
 
   // Option strikethroughs (temporary/persistent)
   static getOptionStrikes(): Record<number, string[]> {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.STRIKES);
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES));
-      return data ? JSON.parse(data) : {};
+      data = localStorage.getItem(key);
     } catch {
       return {};
     }
+    if (!data) return {};
+    const parsed = parseStoredJson<Record<number, string[]>>(data, key);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   }
 
   static toggleOptionStrike(questionId: number, letter: string, twinQuestionIds?: number[]): Record<number, string[]> {
@@ -540,131 +719,66 @@ export class LocalStorageManager {
     return strikes;
   }
 
-  // User Statistics & XP
+  // User Statistics & XP (delegated to statsStorage.ts)
   static getStatistics(profileId?: string): UserStatistics {
-    try {
-      let statsKey: string;
-      if (profileId) {
-        this.ensureLegacyProgressMigrated();
-        statsKey = `${STORAGE_KEYS.STATS}_${profileId}`;
-      } else {
-        statsKey = this.getProfileProgressKey(STORAGE_KEYS.STATS);
-      }
-      const data = localStorage.getItem(statsKey);
-      if (!data) {
-        return {
-          ...defaultStatistics,
-          last_study_date: getTodayDateString(),
-          subject_stats: {},
-        };
-      }
-      const stats: UserStatistics = JSON.parse(data);
-      
-      // Ensure daily_goal_xp and today_xp have valid numbers
-      if (!stats.daily_goal_xp || stats.daily_goal_xp <= 0) {
-        stats.daily_goal_xp = 50;
-      }
-      if (typeof stats.today_xp !== 'number') {
-        stats.today_xp = stats.xp_points || 0;
-      }
-      if (!stats.subject_stats || typeof stats.subject_stats !== 'object') {
-        stats.subject_stats = {};
-      }
-
-      // Check day rollover for streak (compare normalized YYYY-MM-DD in UTC without mixing local/UTC)
-      const today = getTodayDateString();
-      if (stats.last_study_date !== today) {
-        const lastUtc = parseIsoDateToUtcMs(stats.last_study_date);
-        const currUtc = parseIsoDateToUtcMs(today);
-        const diffDays =
-          lastUtc !== null && currUtc !== null
-            ? Math.round((currUtc - lastUtc) / (1000 * 3600 * 24))
-            : NaN;
-
-        if (Number.isFinite(diffDays)) {
-          if (diffDays === 1) {
-            // Continuous streak
-          } else if (diffDays > 1) {
-            // Streak broken
-            stats.streak_days = 1;
-          }
-        }
-        stats.today_xp = 0;
-      } else {
-        // If today is the study date and today_xp is 0 while xp_points > 0, heal it
-        if (stats.today_xp === 0 && stats.xp_points > 0) {
-          stats.today_xp = stats.xp_points;
-        }
-      }
-      return stats;
-    } catch {
-      return {
-        ...defaultStatistics,
-        last_study_date: getTodayDateString(),
-        subject_stats: {},
-      };
+    let statsKey: string;
+    if (profileId) {
+      this.ensureLegacyProgressMigrated();
+      statsKey = `${STORAGE_KEYS.STATS}_${profileId}`;
+    } else {
+      statsKey = this.getProfileProgressKey(STORAGE_KEYS.STATS);
     }
+    return readProfileStatistics(statsKey);
   }
 
   static saveStatistics(stats: UserStatistics): UserStatistics {
-    try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(stats));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
-    }
-    return stats;
+    return writeProfileStatistics(this.getProfileProgressKey(STORAGE_KEYS.STATS), stats);
   }
 
   static setDailyGoalXP(goal: number): UserStatistics {
-    const stats = this.getStatistics();
-    stats.daily_goal_xp = Math.max(10, Math.min(500, goal));
-    try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(stats));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
-    }
-    return stats;
+    return setProfileDailyGoalXP(this.getProfileProgressKey(STORAGE_KEYS.STATS), goal);
   }
 
   static addXP(points: number, isCorrect: boolean, subject: string): UserStatistics {
-    const stats = this.getStatistics();
-    const today = getTodayDateString();
-    
-    stats.last_study_date = today;
-    stats.total_answered += 1;
-    if (isCorrect) stats.total_correct += 1;
-    else stats.total_wrong += 1;
-
-    stats.xp_points += points;
-    stats.today_xp += points;
-
-    if (!stats.subject_stats[subject]) {
-      stats.subject_stats[subject] = { total: 0, correct: 0 };
-    }
-    stats.subject_stats[subject].total += 1;
-    if (isCorrect) stats.subject_stats[subject].correct += 1;
-
-    try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(stats));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
-    }
-    return stats;
+    return addProfileXP(
+      this.getProfileProgressKey(STORAGE_KEYS.STATS),
+      points,
+      isCorrect,
+      subject
+    );
   }
 
   // Preferences
   static getPreferences(): UserPreferences {
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.PREFS);
-      if (!data) return defaultPreferences;
-      const parsed = JSON.parse(data);
-      let theme: ThemeMode = parsed.theme || defaultPreferences.theme;
-      if ((theme as any) === 'sepia') theme = 'reading';
-      if ((theme as any) === 'amber') theme = 'night';
-      return { ...defaultPreferences, ...parsed, theme };
+      data = localStorage.getItem(STORAGE_KEYS.PREFS);
     } catch {
       return defaultPreferences;
     }
+    if (!data) return defaultPreferences;
+    const parsed = parseStoredJson<Omit<Partial<UserPreferences>, 'theme'> & { theme?: string }>(
+      data,
+      STORAGE_KEYS.PREFS
+    );
+    if (!parsed || typeof parsed !== 'object') return defaultPreferences;
+    const rawTheme = parsed.theme || defaultPreferences.theme;
+    let theme: ThemeMode;
+    if (rawTheme === 'sepia') {
+      theme = 'reading';
+    } else if (rawTheme === 'amber') {
+      theme = 'night';
+    } else if (
+      rawTheme === 'light' ||
+      rawTheme === 'dark' ||
+      rawTheme === 'reading' ||
+      rawTheme === 'night'
+    ) {
+      theme = rawTheme;
+    } else {
+      theme = defaultPreferences.theme;
+    }
+    return { ...defaultPreferences, ...parsed, theme };
   }
 
   static savePreferences(prefs: Partial<UserPreferences>) {
@@ -678,28 +792,11 @@ export class LocalStorageManager {
     }
   }
 
-  // Multiple Question Databases Management (IndexedDB backed + synchronous memory cache)
-  private static migrateLegacyDatabasesToIdb(parsed: QuestionDatabase[]): void {
-    if (this.pendingLegacyDbMigration) return;
-    this.pendingLegacyDbMigration = true;
-    void setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, parsed)
-      .then((ok) => {
-        if (ok) {
-          this.databasesHydratedFromIdb = true;
-          try {
-            localStorage.removeItem(STORAGE_KEYS.DATABASES);
-            localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
-          } catch {
-            // ignore
-          }
-        }
-      })
-      .finally(() => {
-        this.pendingLegacyDbMigration = false;
-      });
-  }
-
-  static async hydrateDatabasesFromIndexedDB(forceRefresh = false): Promise<QuestionDatabase[]> {
+  // Multiple Question Databases Management (IndexedDB backed + pure synchronous memory cache)
+  static async hydrateDatabasesFromIndexedDB(
+    forceRefresh = false,
+    defaultQuestions: Question[] = []
+  ): Promise<QuestionDatabase[]> {
     if (!forceRefresh && this.databasesHydratedFromIdb && this.databasesCache !== null) {
       return this.databasesCache;
     }
@@ -726,28 +823,83 @@ export class LocalStorageManager {
         // fallback below
       }
 
-      // Check if legacy localStorage payload exists and migrate it transparently
+      // Migrate legacy localStorage DATABASES payload explicitly during hydration
       try {
         const legacyRaw = localStorage.getItem(STORAGE_KEYS.DATABASES);
         if (legacyRaw) {
-          const parsed = JSON.parse(legacyRaw);
+          const parsed = parseStoredJson<unknown>(legacyRaw, STORAGE_KEYS.DATABASES);
           if (Array.isArray(parsed)) {
-            this.databasesCache = parsed;
-            const saved = await setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, parsed);
+            const typedDatabases = parsed as QuestionDatabase[];
+            this.databasesCache = typedDatabases;
+            const saved = await setHeavyKv<QuestionDatabase[]>(
+              STORAGE_KEYS.DATABASES,
+              typedDatabases
+            );
             this.databasesHydratedFromIdb = true;
             if (saved) {
               try {
                 localStorage.removeItem(STORAGE_KEYS.DATABASES);
                 localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
               } catch {
-                // ignore
+                // ignore storage signal restrictions
               }
             }
-            return parsed;
+            return typedDatabases;
           }
+        }
+      } catch (err: unknown) {
+        console.warn('[Storage] Legacy databases migration error:', err);
+      }
+
+      // Migrate legacy CUSTOM_BANK explicitly during hydration
+      try {
+        const legacyCustom = this.getCustomBank();
+        if (legacyCustom && legacyCustom.length > 0) {
+          const legacyDb: QuestionDatabase = {
+            id: 'custom_legacy',
+            name: 'Principal',
+            questions: legacyCustom.map((q) => ({
+              ...q,
+              database_id: 'custom_legacy',
+              database_name: 'Principal',
+            })),
+            created_at: Date.now(),
+            is_default: true,
+          };
+          const initialList = [legacyDb];
+          this.databasesCache = initialList;
+          const saved = await setHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES, initialList);
+          this.databasesHydratedFromIdb = true;
+          if (saved) {
+            try {
+              localStorage.removeItem(STORAGE_KEYS.CUSTOM_BANK);
+              localStorage.setItem(STORAGE_KEYS.DATABASES_SYNC_SIGNAL, String(Date.now()));
+            } catch {
+              // ignore
+            }
+          }
+          return initialList;
         }
       } catch {
         // ignore
+      }
+
+      // Persist explicit default questions if provided and no databases exist yet
+      if (defaultQuestions && defaultQuestions.length > 0) {
+        const defaultDb: QuestionDatabase = {
+          id: 'default_main',
+          name: 'Principal',
+          questions: defaultQuestions.map((q) => ({
+            ...q,
+            database_id: 'default_main',
+            database_name: 'Principal',
+          })),
+          created_at: Date.now(),
+          is_default: true,
+        };
+        const initialList = [defaultDb];
+        this.saveDatabases(initialList);
+        return initialList;
       }
 
       this.databasesHydratedFromIdb = true;
@@ -770,6 +922,10 @@ export class LocalStorageManager {
     }
   }
 
+  /**
+   * Pure synchronous getter for question databases (no write side effects).
+   * Migration and normalization persistence happen explicitly in hydrateDatabasesFromIndexedDB().
+   */
   static getDatabases(defaultQuestions: Question[] = []): QuestionDatabase[] {
     try {
       if (this.databasesCache !== null && (this.databasesCache.length > 0 || this.databasesHydratedFromIdb)) {
@@ -778,21 +934,20 @@ export class LocalStorageManager {
 
       const data = localStorage.getItem(STORAGE_KEYS.DATABASES);
       if (data) {
-        const parsed = JSON.parse(data);
+        const parsed = parseStoredJson<unknown>(data, STORAGE_KEYS.DATABASES);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          this.databasesCache = parsed;
-          this.migrateLegacyDatabasesToIdb(parsed);
-          return parsed;
+          const typedDatabases = parsed as QuestionDatabase[];
+          this.databasesCache = typedDatabases;
+          return typedDatabases;
         }
       }
 
-      // Check legacy custom bank
       const legacyCustom = this.getCustomBank();
       if (legacyCustom && legacyCustom.length > 0) {
         const legacyDb: QuestionDatabase = {
           id: 'custom_legacy',
           name: 'Principal',
-          questions: legacyCustom.map(q => ({
+          questions: legacyCustom.map((q) => ({
             ...q,
             database_id: 'custom_legacy',
             database_name: 'Principal',
@@ -800,12 +955,9 @@ export class LocalStorageManager {
           created_at: Date.now(),
           is_default: true,
         };
-        const initialList = [legacyDb];
-        this.saveDatabases(initialList);
-        return initialList;
+        return [legacyDb];
       }
 
-      // Initialize with default bank only when explicit default questions exist
       if (!defaultQuestions || defaultQuestions.length === 0) {
         return this.databasesCache ?? [];
       }
@@ -813,7 +965,7 @@ export class LocalStorageManager {
       const defaultDb: QuestionDatabase = {
         id: 'default_main',
         name: 'Principal',
-        questions: defaultQuestions.map(q => ({
+        questions: defaultQuestions.map((q) => ({
           ...q,
           database_id: 'default_main',
           database_name: 'Principal',
@@ -821,9 +973,7 @@ export class LocalStorageManager {
         created_at: Date.now(),
         is_default: true,
       };
-      const initialList = [defaultDb];
-      this.saveDatabases(initialList);
-      return initialList;
+      return [defaultDb];
     } catch {
       return this.databasesCache ?? [];
     }
@@ -1137,12 +1287,15 @@ export class LocalStorageManager {
 
   // Custom Bank (Legacy compatibility)
   static getCustomBank(): Question[] | null {
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.CUSTOM_BANK);
-      return data ? JSON.parse(data) : null;
+      data = localStorage.getItem(STORAGE_KEYS.CUSTOM_BANK);
     } catch {
       return null;
     }
+    if (!data) return null;
+    const parsed = parseStoredJson<unknown>(data, STORAGE_KEYS.CUSTOM_BANK);
+    return Array.isArray(parsed) ? (parsed as Question[]) : null;
   }
 
   static saveCustomBank(questions: Question[]) {
@@ -1153,25 +1306,38 @@ export class LocalStorageManager {
     }
   }
 
-  // Simulados
+  // Simulados (IndexedDB backed via heavyKvStorage + synchronous memory cache)
   static getSimulados(): SimuladoResult[] {
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS));
-      return data ? JSON.parse(data) : [];
+      const key = this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS);
+      const cached = this.simuladosCacheByKey.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const legacy = this.readLegacySimuladosSync(key);
+      if (legacy) {
+        this.simuladosCacheByKey.set(key, legacy);
+        return legacy;
+      }
+      return [];
     } catch {
       return [];
     }
   }
 
-  static saveSimulado(result: SimuladoResult) {
-    const list = this.getSimulados();
-    list.unshift(result);
-    try {
-      localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS), JSON.stringify(list));
-    } catch (e) {
-      console.warn('LocalStorage save error', e);
-    }
-    return list;
+  static setSimulados(list: SimuladoResult[]): SimuladoResult[] {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS);
+    const nextList = [...list];
+    this.persistSimuladosForKey(key, nextList);
+    return nextList;
+  }
+
+  static saveSimulado(result: SimuladoResult): SimuladoResult[] {
+    const current = this.getSimulados();
+    const nextList = [result, ...current];
+    const key = this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS);
+    this.persistSimuladosForKey(key, nextList);
+    return nextList;
   }
 
   static getFullBackupFilename(date: Date = new Date()): string {
@@ -1210,13 +1376,13 @@ export class LocalStorageManager {
       const data = JSON.parse(jsonString);
       if (data.databases && Array.isArray(data.databases) && data.databases.length > 0) {
         this.saveDatabases(data.databases);
-        if (data.answers) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(data.answers));
+        if (data.answers && typeof data.answers === 'object') this.setAnswers(data.answers);
         if (data.srs_items) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SRS), JSON.stringify(data.srs_items));
         if (data.bookmarks) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS), JSON.stringify(data.bookmarks));
         if (data.strikes) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES), JSON.stringify(data.strikes));
         if (data.unanswered_times) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES), JSON.stringify(data.unanswered_times));
         if (data.statistics) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(data.statistics));
-        if (data.simulados) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS), JSON.stringify(data.simulados));
+        if (Array.isArray(data.simulados)) this.setSimulados(data.simulados);
         if (data.preferences) localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(data.preferences));
 
         const allQ = this.getAllQuestions(data.databases);
@@ -1227,19 +1393,19 @@ export class LocalStorageManager {
           questions: allQ,
         };
       } else if (data.question_bank && Array.isArray(data.question_bank)) {
-        if (data.answers) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS), JSON.stringify(data.answers));
+        if (data.answers && typeof data.answers === 'object') this.setAnswers(data.answers);
         if (data.srs_items) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SRS), JSON.stringify(data.srs_items));
         if (data.bookmarks) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS), JSON.stringify(data.bookmarks));
         if (data.strikes) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES), JSON.stringify(data.strikes));
         if (data.unanswered_times) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES), JSON.stringify(data.unanswered_times));
         if (data.statistics) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.STATS), JSON.stringify(data.statistics));
-        if (data.simulados) localStorage.setItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS), JSON.stringify(data.simulados));
+        if (Array.isArray(data.simulados)) this.setSimulados(data.simulados);
         if (data.preferences) localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(data.preferences));
         
         const singleDb: QuestionDatabase = {
           id: 'imported_backup',
           name: 'Backup Importado',
-          questions: data.question_bank.map((q: any) => ({
+          questions: (data.question_bank as Question[]).map((q) => ({
             ...q,
             database_id: 'imported_backup',
             database_name: 'Backup Importado',
@@ -1259,7 +1425,7 @@ export class LocalStorageManager {
         const singleDb: QuestionDatabase = {
           id: dbId,
           name: 'Banco Importado',
-          questions: data.map((q: any, i: number) => ({
+          questions: (data as Question[]).map((q, i) => ({
             ...q,
             sequence_id: q.sequence_id || i + 1,
             database_id: dbId,
@@ -1283,13 +1449,29 @@ export class LocalStorageManager {
   }
 
   static resetAllProgress(): void {
-    localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.ANSWERS));
+    const answersKey = this.getProfileProgressKey(STORAGE_KEYS.ANSWERS);
+    const simuladosKey = this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS);
+    this.answersCacheByKey.set(answersKey, {});
+    this.answersHydratedKeys.add(answersKey);
+    this.simuladosCacheByKey.set(simuladosKey, []);
+    this.simuladosHydratedKeys.add(simuladosKey);
+    void deleteHeavyKv(answersKey);
+    void deleteHeavyKv(simuladosKey);
+
+    localStorage.removeItem(answersKey);
     localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.SRS));
     localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.BOOKMARKS));
     localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.STATS));
-    localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.SIMULADOS));
+    localStorage.removeItem(simuladosKey);
     localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.STRIKES));
     localStorage.removeItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES));
+    try {
+      const now = String(Date.now());
+      localStorage.setItem(STORAGE_KEYS.ANSWERS_SYNC_SIGNAL, now);
+      localStorage.setItem(STORAGE_KEYS.SIMULADOS_SYNC_SIGNAL, now);
+    } catch {
+      // ignore
+    }
   }
 
   // User Account & Multi-Profile System
@@ -1383,16 +1565,18 @@ export class LocalStorageManager {
   }
 
   static getUserProfiles(): UserAccount[] {
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.USER_PROFILES);
-      if (data) {
-        const parsed = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
+      data = localStorage.getItem(STORAGE_KEYS.USER_PROFILES);
     } catch {
-      // ignore
+      const current = this.getUserAccount();
+      return [current];
+    }
+    if (data) {
+      const parsed = parseStoredJson<unknown>(data, STORAGE_KEYS.USER_PROFILES);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as UserAccount[];
+      }
     }
     const current = this.getUserAccount();
     return [current];
@@ -1420,6 +1604,15 @@ export class LocalStorageManager {
         STORAGE_KEYS.STRIKES,
         STORAGE_KEYS.UNANSWERED_TIMES,
       ];
+      const answersKey = `${STORAGE_KEYS.ANSWERS}_${profileId}`;
+      const simuladosKey = `${STORAGE_KEYS.SIMULADOS}_${profileId}`;
+      this.answersCacheByKey.delete(answersKey);
+      this.answersHydratedKeys.delete(answersKey);
+      this.simuladosCacheByKey.delete(simuladosKey);
+      this.simuladosHydratedKeys.delete(simuladosKey);
+      void deleteHeavyKv(answersKey);
+      void deleteHeavyKv(simuladosKey);
+
       for (const baseKey of simpleKeys) {
         localStorage.removeItem(`${baseKey}_${profileId}`);
       }
@@ -1484,12 +1677,16 @@ export class LocalStorageManager {
   }
 
   static getUnansweredTimes(): Record<number, number> {
+    const key = this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES);
+    let data: string | null = null;
     try {
-      const data = localStorage.getItem(this.getProfileProgressKey(STORAGE_KEYS.UNANSWERED_TIMES));
-      return data ? JSON.parse(data) : {};
+      data = localStorage.getItem(key);
     } catch {
       return {};
     }
+    if (!data) return {};
+    const parsed = parseStoredJson<Record<number, number>>(data, key);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   }
 
   static saveUnansweredTime(questionId: number, seconds: number): void {

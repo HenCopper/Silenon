@@ -1,7 +1,9 @@
 import React from 'react';
-import { BrainCircuit, Repeat, AlertTriangle, Timer, BarChart3 } from 'lucide-react';
+import { BrainCircuit, AlertTriangle, Timer, BarChart3 } from 'lucide-react';
 import { StudyMode } from '../types/question';
 import { DraggablePillSwitcher, PillSwitcherItem } from './DraggablePillSwitcher';
+import { SilenonOutlineIcon } from './SilenonLogo';
+import type { DragProgressChannel } from '../hooks/usePointerDrag';
 
 export interface SwitcherTabItem {
   id: string;
@@ -13,9 +15,9 @@ export interface SwitcherTabItem {
 interface DraggableModeSwitcherProps {
   currentMode: StudyMode | string;
   onSelectMode: (mode: any) => void;
-  srsDueCount?: number;
   errorCount?: number;
   dragProgress?: { activeIndex: number; offsetFraction: number; isDragging: boolean } | null;
+  dragChannel?: DragProgressChannel | null;
   onDragProgress?: (dragProgress: { activeIndex: number; offsetFraction: number; isDragging: boolean }) => void;
   variant?: 'header' | 'bottom-bar';
   tabs?: SwitcherTabItem[];
@@ -29,8 +31,8 @@ interface ModeItem extends SwitcherTabItem {
 
 export const MODES: ModeItem[] = [
   { id: 'practice', label: 'Prática', icon: BrainCircuit },
-  { id: 'srs', label: 'Fixação', icon: Repeat },
   { id: 'error_notebook', label: 'Erros', icon: AlertTriangle },
+  { id: 'map', label: 'Mapa', icon: SilenonOutlineIcon },
   { id: 'simulado', label: 'Simulado', icon: Timer },
   { id: 'metrics', label: 'Evolução', icon: BarChart3 },
 ];
@@ -38,9 +40,9 @@ export const MODES: ModeItem[] = [
 export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({
   currentMode,
   onSelectMode,
-  srsDueCount = 0,
   errorCount = 0,
   dragProgress,
+  dragChannel,
   onDragProgress,
   variant = 'header',
   tabs,
@@ -63,21 +65,12 @@ export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({
             </span>
 
             {mode.badgeDot && (
-              <span className="absolute top-1.5 right-2 w-1.5 h-1.5 rounded-full bg-accent pointer-events-none z-20" />
-            )}
-
-            {mode.id === 'srs' && srsDueCount > 0 && (
-              <span
-                className="absolute top-[0.125rem] right-[0.25rem] sm:right-[0.375rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-full bg-accent text-accent-contrast shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
-                title={`${srsDueCount} questões para fixação pendente`}
-              >
-                {srsDueCount > 99 ? '99+' : srsDueCount}
-              </span>
+              <span className="absolute top-1.5 right-2 w-1.5 h-1.5 rounded-pill bg-accent pointer-events-none z-20" />
             )}
 
             {mode.id === 'error_notebook' && errorCount > 0 && (
               <span
-                className="absolute top-[0.125rem] right-[0.25rem] sm:right-[0.375rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-full bg-danger-bg text-danger border border-danger-border shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
+                className="absolute top-[0.125rem] right-[0.25rem] sm:right-[0.375rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-pill bg-danger-bg text-danger border border-danger-border shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
                 title={`${errorCount} questões no caderno de erros`}
               >
                 {errorCount > 99 ? '99+' : errorCount}
@@ -90,21 +83,12 @@ export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({
             <span className="truncate">{mode.label}</span>
 
             {mode.badgeDot && (
-              <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0 pointer-events-none" />
-            )}
-
-            {mode.id === 'srs' && srsDueCount > 0 && (
-              <span
-                className="absolute -top-[0.35rem] right-[0.125rem] sm:right-[0.25rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-full bg-accent text-accent-contrast shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
-                title={`${srsDueCount} questões para fixação pendente`}
-              >
-                {srsDueCount > 99 ? '99+' : srsDueCount}
-              </span>
+              <span className="w-1.5 h-1.5 rounded-pill bg-accent shrink-0 pointer-events-none" />
             )}
 
             {mode.id === 'error_notebook' && errorCount > 0 && (
               <span
-                className="absolute -top-[0.35rem] right-[0.125rem] sm:right-[0.25rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-full bg-danger-bg text-danger border border-danger-border shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
+                className="absolute -top-[0.35rem] right-[0.125rem] sm:right-[0.25rem] px-[0.3rem] py-[0.1rem] text-[0.625rem] sm:text-[0.6875rem] font-bold rounded-pill bg-danger-bg text-danger border border-danger-border shadow-2xs leading-none pointer-events-none z-20 min-w-[1.125rem] h-[1.125rem] flex items-center justify-center tabular-nums"
                 title={`${errorCount} questões no caderno de erros`}
               >
                 {errorCount > 99 ? '99+' : errorCount}
@@ -120,25 +104,24 @@ export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({
       items={pillItems}
       activeId={String(currentMode)}
       externalProgress={dragProgress}
+      externalProgressChannel={dragChannel}
       dragThreshold={5}
       stopPointerDownPropagation={true}
       useFadeOpacity={true}
       title={title}
       containerClassName={`relative flex items-center w-full select-none touch-none ${
-        isBottomBar ? 'p-0.5 rounded-2xl theme-card-subtle' : 'p-1 rounded-xl theme-card-subtle'
+        isBottomBar ? 'p-0.5 rounded-card theme-card-subtle' : 'p-1 rounded-card theme-card-subtle'
       }`}
       containerStyle={{ boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.05)' }}
-      indicatorClassName={`absolute bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none ${
-        isBottomBar ? 'rounded-xl' : 'rounded-lg'
-      }`}
+      indicatorClassName="absolute bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none rounded-control"
       buttonClassName={(isActive) =>
         isBottomBar
-          ? `relative z-10 flex-1 w-0 basis-0 min-w-0 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-colors whitespace-nowrap cursor-pointer select-none ${
+          ? `relative z-10 flex-1 w-0 basis-0 min-w-0 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-control transition-colors whitespace-nowrap cursor-pointer select-none ${
               isActive
                 ? 'text-primary theme-text-primary font-bold'
                 : 'text-secondary theme-text-secondary hover:text-primary'
             }`
-          : `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-1.5 px-1 sm:px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer select-none ${
+          : `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-1.5 px-1 sm:px-1.5 text-[11px] sm:text-xs font-semibold rounded-control transition-colors whitespace-nowrap cursor-pointer select-none ${
               isActive
                 ? 'text-primary theme-text-primary font-bold'
                 : 'text-secondary theme-text-secondary hover:text-primary'

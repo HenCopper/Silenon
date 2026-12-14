@@ -80,6 +80,12 @@
   --color-warning-border: var(--theme-warning-border);
   --color-warning-text: var(--theme-warning-text);
   --color-warning-contrast: var(--theme-warning-contrast);
+
+  /* Border Radius Hierarchy */
+  --radius-modal: 1.25rem;
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+  --radius-pill: 9999px;
 }
 
 /* =========================================================================
@@ -93,6 +99,12 @@ html[data-theme="light"],
   --font-serif: 'Merriweather', Georgia, serif;
   --font-mono: 'JetBrains Mono', monospace;
 
+  /* Border Radius Hierarchy Tokens (modal 20px > card 16px > control 10px > pill) */
+  --radius-modal: 1.25rem;
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+  --radius-pill: 9999px;
+
   /* Fixed Brand Mark Tokens (Silenon) */
   --silenon-mark-bg: #080b12;
   --silenon-mark-fg: #ffffff;
@@ -101,6 +113,7 @@ html[data-theme="light"],
   /* Surfaces (Gelo Alpino) */
   --theme-bg: #e9eff5;
   --theme-app-bg: #e9eff5;
+  --theme-canvas: var(--theme-app-bg);
   --theme-surface: #f7fafe;
   --theme-surface-subtle: #dde6f0;
   --theme-surface-inset: #dde6f0;
@@ -171,6 +184,7 @@ html[data-theme="sepia"],
   /* Surfaces */
   --theme-bg: #e5d8bf;
   --theme-app-bg: #e5d8bf;
+  --theme-canvas: var(--theme-app-bg);
   --theme-surface: #f0e6d2;
   --theme-surface-subtle: #dacab0;
   --theme-surface-inset: #dacab0;
@@ -236,6 +250,7 @@ html[data-theme="amber"],
   /* Surfaces */
   --theme-bg: #100a07;
   --theme-app-bg: #100a07;
+  --theme-canvas: var(--theme-app-bg);
   --theme-surface: #1c140e;
   --theme-surface-subtle: #2a2016;
   --theme-surface-inset: #2a2016;
@@ -308,6 +323,7 @@ html[data-theme="dark"],
   /* Surfaces */
   --theme-bg: #0c0e12;
   --theme-app-bg: #0c0e12;
+  --theme-canvas: var(--theme-app-bg);
   --theme-surface: #14181f;
   --theme-surface-subtle: #1c222b;
   --theme-surface-inset: #1c222b;
@@ -400,6 +416,69 @@ body, #root {
   }
 }
 
+:focus-visible {
+  outline: 2px solid var(--theme-accent);
+  outline-offset: 2px;
+}
+
+body.has-living-focus-ring :focus-visible,
+body.has-living-focus-ring .theme-input:focus-visible {
+  outline: none !important;
+}
+
+.living-focus-ring-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.living-focus-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width, height, border-radius, opacity;
+}
+
+.living-focus-ring-inner {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: inherit;
+  border: 2px solid var(--theme-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-accent) 18%, transparent);
+}
+
+@keyframes living-focus-ring-settle {
+  0% {
+    transform: scale(1.03);
+  }
+  60% {
+    transform: scale(0.992);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.living-focus-ring-inner.living-focus-ring-settling {
+  animation: living-focus-ring-settle 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .living-focus-ring {
+    transition: none !important;
+    will-change: auto;
+  }
+
+  .living-focus-ring-inner.living-focus-ring-settling {
+    animation: none !important;
+  }
+}
+
 /* =========================================================================
    ZERO-CONFIGURATION SEMANTIC COMPONENT CLASSES
    Use these classes directly on new or modified elements.
@@ -470,7 +549,13 @@ html[data-theme="amber"] .theme-backdrop-vignette,
 }
 .theme-input:focus {
   border-color: var(--theme-accent) !important;
+}
+.theme-input:focus:not(:focus-visible) {
   outline: none !important;
+}
+.theme-input:focus-visible {
+  outline: 2px solid var(--theme-accent) !important;
+  outline-offset: 1px;
 }
 
 .theme-btn-accent {
@@ -522,12 +607,12 @@ html[data-theme="amber"] .theme-backdrop-vignette,
 }
 
 .theme-option-default {
-  background-color: var(--theme-surface) !important;
-  border: 1px solid var(--theme-border) !important;
+  background-color: var(--theme-surface-subtle) !important;
+  border: 1.5px solid transparent !important;
   color: var(--theme-text-primary) !important;
 }
 .theme-option-default:hover {
-  border-color: var(--theme-border-hover) !important;
+  background-color: var(--theme-surface-hover) !important;
 }
 
 .theme-option-selected {

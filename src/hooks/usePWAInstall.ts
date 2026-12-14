@@ -10,6 +10,17 @@ interface WindowWithPWAPrompt extends Window {
   __pwaAppInstalled?: boolean;
 }
 
+interface RelatedApplication {
+  platform?: string;
+  url?: string;
+  id?: string;
+  version?: string;
+}
+
+interface NavigatorWithRelatedApps extends Navigator {
+  getInstalledRelatedApps?: () => Promise<RelatedApplication[]>;
+}
+
 function getEarlyDeferredPrompt(): BeforeInstallPromptEvent | null {
   if (typeof window === 'undefined') return null;
   return (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt || null;
@@ -35,10 +46,27 @@ export function usePWAInstall() {
   const [effectiveType, setEffectiveType] = useState<string>('');
 
   useEffect(() => {
+    let cancelled = false;
     setIsInstalled(getInitialInstalledState());
     const currentEarlyPrompt = getEarlyDeferredPrompt();
     if (currentEarlyPrompt) {
       setDeferredPrompt(currentEarlyPrompt);
+    }
+
+    const navWithRelatedApps =
+      typeof navigator !== 'undefined' ? (navigator as NavigatorWithRelatedApps) : null;
+    if (navWithRelatedApps && typeof navWithRelatedApps.getInstalledRelatedApps === 'function') {
+      void (async () => {
+        try {
+          const relatedApps = await navWithRelatedApps.getInstalledRelatedApps?.();
+          if (!cancelled && Array.isArray(relatedApps) && relatedApps.length > 0) {
+            (window as WindowWithPWAPrompt).__pwaAppInstalled = true;
+            setIsInstalled(true);
+          }
+        } catch {
+          // Silently ignore restricted or unsupported contexts
+        }
+      })();
     }
 
     // Online / Offline state tracking
@@ -80,6 +108,7 @@ export function usePWAInstall() {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('online', updateOnline);
       window.removeEventListener('offline', updateOnline);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);

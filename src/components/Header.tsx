@@ -10,7 +10,8 @@ import { StudyMode, UserStatistics, FilterState, ThemeMode, UserAccount } from '
 import { SilenonLogo } from './SilenonLogo';
 import { DraggableModeSwitcher } from './DraggableModeSwitcher';
 import { DraggableThemeSwitcher } from './DraggableThemeSwitcher';
-import { GeminiIcon } from './icons/BrandIcons';
+import { StriveIcon } from './icons/BrandIcons';
+import type { DragProgressChannel } from '../hooks/usePointerDrag';
 
 const MENU_DISCOVERY_STORAGE_KEY = 'silenon_menu_discovery_opens_v1';
 const MENU_DISCOVERY_TARGET_OPENS = 2;
@@ -52,7 +53,6 @@ interface HeaderProps {
   onOpenAppInfo?: () => void;
   onOpenXPPerformance?: () => void;
   errorCount: number;
-  srsDueCount: number;
   filters?: FilterState;
   currentQuestionIndex?: number;
   totalQuestions?: number;
@@ -63,8 +63,11 @@ interface HeaderProps {
   isDevUser?: boolean;
   onOpenKitchenSink?: () => void;
   modeDragProgress?: { activeIndex: number; offsetFraction: number; isDragging: boolean } | null;
+  modeDragChannel?: DragProgressChannel | null;
   onModeDragProgress?: (dragProgress: { activeIndex: number; offsetFraction: number; isDragging: boolean }) => void;
   onOpenAIAssistant?: () => void;
+  isAIAssistantOpen?: boolean;
+  isAnyModalOpen?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -77,14 +80,16 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onOpenXPPerformance,
   errorCount = 0,
-  srsDueCount,
   filters,
   isPaused = false,
   onTogglePause,
   onOpenKitchenSink,
   modeDragProgress,
+  modeDragChannel,
   onModeDragProgress,
   onOpenAIAssistant,
+  isAIAssistantOpen = false,
+  isAnyModalOpen = false,
 }) => {
   const [, setIsFullscreen] = useState(false);
   const [hintPhase, setHintPhase] = useState<MenuHintPhase>('hidden');
@@ -95,6 +100,8 @@ export const Header: React.FC<HeaderProps> = ({
   const prevSidebarOpenRef = useRef<boolean>(isSidebarOpen);
   const isSidebarOpenRef = useRef<boolean>(isSidebarOpen);
   isSidebarOpenRef.current = isSidebarOpen;
+  const isAnyModalOpenRef = useRef<boolean>(isAnyModalOpen);
+  isAnyModalOpenRef.current = isAnyModalOpen;
 
   const isAnimatingRef = useRef<boolean>(false);
   const hintTimersRef = useRef<number[]>([]);
@@ -137,9 +144,9 @@ export const Header: React.FC<HeaderProps> = ({
     }
   }, [isSidebarOpen, isDiscoveryLearned]);
 
-  // Activity-gated spring hint scheduler (3 reps, 30s-50s cooldown, suppressed on options / reduced-motion / open menu)
+  // Activity-gated spring hint scheduler (3 reps, 30s-50s cooldown, suppressed on options / reduced-motion / open menu or modal)
   useEffect(() => {
-    if (typeof window === 'undefined' || isDiscoveryLearned) {
+    if (typeof window === 'undefined' || isDiscoveryLearned || isAnyModalOpen) {
       clearHintTimers();
       setHintPhase('hidden');
       return;
@@ -155,7 +162,14 @@ export const Header: React.FC<HeaderProps> = ({
       }
     };
 
-    if (prefersReducedMotion()) {
+    const hasOpenModalDialog = () => {
+      if (isAnyModalOpenRef.current) return true;
+      if (typeof document === 'undefined') return false;
+      return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+    };
+
+    if (prefersReducedMotion() || hasOpenModalDialog()) {
+      clearHintTimers();
       setHintPhase('hidden');
       return;
     }
@@ -171,11 +185,25 @@ export const Header: React.FC<HeaderProps> = ({
     };
 
     const runThreeRepCycle = () => {
-      if (isAnimatingRef.current || isSidebarOpenRef.current || prefersReducedMotion()) return;
+      if (
+        isAnimatingRef.current ||
+        isSidebarOpenRef.current ||
+        hasOpenModalDialog() ||
+        prefersReducedMotion()
+      ) {
+        return;
+      }
       isAnimatingRef.current = true;
 
       const schedule = (delayMs: number, fn: () => void) => {
-        const id = window.setTimeout(fn, delayMs);
+        const id = window.setTimeout(() => {
+          if (isSidebarOpenRef.current || hasOpenModalDialog()) {
+            clearHintTimers();
+            setHintPhase('hidden');
+            return;
+          }
+          fn();
+        }, delayMs);
         hintTimersRef.current.push(id);
       };
 
@@ -196,10 +224,15 @@ export const Header: React.FC<HeaderProps> = ({
     };
 
     const handleScrollActivity = () => {
+      if (hasOpenModalDialog()) return;
       lastValidActivityAtRef.current = Date.now();
     };
 
     const handlePointerOrContextActivity = (e: Event) => {
+      if (hasOpenModalDialog()) {
+        stopActiveCycle();
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
@@ -227,6 +260,10 @@ export const Header: React.FC<HeaderProps> = ({
     });
 
     const intervalId = window.setInterval(() => {
+      if (hasOpenModalDialog()) {
+        stopActiveCycle();
+        return;
+      }
       if (isAnimatingRef.current || isSidebarOpenRef.current || prefersReducedMotion()) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
@@ -253,7 +290,7 @@ export const Header: React.FC<HeaderProps> = ({
       window.removeEventListener('contextmenu', handlePointerOrContextActivity, { capture: true });
       clearHintTimers();
     };
-  }, [isDiscoveryLearned]);
+  }, [isDiscoveryLearned, isAnyModalOpen]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -271,10 +308,10 @@ export const Header: React.FC<HeaderProps> = ({
     switch (currentMode) {
       case 'practice':
         return 'Prática de Questões';
-      case 'srs':
-        return 'Fixação de Conteúdo';
       case 'error_notebook':
         return 'Caderno de Erros';
+      case 'map':
+        return 'Mapa de Estudos';
       case 'simulado':
         return 'Modo Simulado';
       case 'metrics':
@@ -295,7 +332,7 @@ export const Header: React.FC<HeaderProps> = ({
         }
         handleToggleFullscreen();
       }}
-      className="sticky top-0 z-40 shrink-0 w-full min-w-full pt-[env(safe-area-inset-top)] bg-canvas border-b border-border select-none"
+      className="sticky top-0 z-40 shrink-0 w-full min-w-full pt-[env(safe-area-inset-top)] bg-canvas select-none"
       style={{ boxSizing: 'border-box' }}
       title="Dê dois cliques em qualquer espaço livre da barra superior para alternar tela cheia"
     >
@@ -309,7 +346,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onToggleSidebar}
               aria-expanded={isSidebarOpen}
-              className="flex items-center gap-1.5 sm:gap-2 px-1.5 py-1 -ml-1 -my-1 rounded-lg hover:bg-surface-hover transition-colors cursor-pointer group text-left min-w-0"
+              className="flex items-center px-1.5 py-1 -ml-1 -my-1 rounded-control hover:bg-surface-hover transition-colors cursor-pointer group text-left min-w-0"
               title="Menu Lateral (Ctrl+B)"
               aria-label="Menu Lateral"
             >
@@ -319,7 +356,7 @@ export const Header: React.FC<HeaderProps> = ({
                 animate={{
                   width: isHintVisible ? 10 : 0,
                   opacity: hintPhase === 'chevron' ? 1 : hintPhase === 'bar' ? 0.72 : 0,
-                  marginRight: isHintVisible ? 1 : 0,
+                  marginRight: isHintVisible ? 6 : 0,
                 }}
                 transition={{
                   type: 'spring',
@@ -356,7 +393,7 @@ export const Header: React.FC<HeaderProps> = ({
               </motion.span>
 
               <SilenonLogo size={28} />
-              <span className="hidden min-[380px]:inline text-base sm:text-lg font-bold tracking-tight text-primary theme-text-primary group-hover:text-accent transition-colors truncate">
+              <span className="hidden min-[380px]:inline ml-1.5 sm:ml-2 text-base sm:text-lg font-bold tracking-tight text-primary theme-text-primary group-hover:text-accent transition-colors truncate">
                 Silenon
               </span>
             </button>
@@ -367,7 +404,7 @@ export const Header: React.FC<HeaderProps> = ({
                 {getModeTitle()}
               </span>
               {filters && filters.subject !== 'all' && (
-                <span className="px-2 py-0.5 rounded-lg bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border text-[11px] font-medium">
+                <span className="px-2.5 py-0.5 rounded-pill bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border text-[11px] font-medium">
                   {filters.subject}
                 </span>
               )}
@@ -381,9 +418,9 @@ export const Header: React.FC<HeaderProps> = ({
                 variant="header"
                 currentMode={currentMode}
                 onSelectMode={onSelectMode}
-                srsDueCount={srsDueCount}
                 errorCount={errorCount}
                 dragProgress={modeDragProgress}
+                dragChannel={modeDragChannel}
                 onDragProgress={onModeDragProgress}
               />
             </div>
@@ -396,7 +433,7 @@ export const Header: React.FC<HeaderProps> = ({
               id="header-xp-panel-btn"
               type="button"
               onClick={onOpenXPPerformance}
-              className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg font-medium shrink-0 xp-header-pill border hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-2xs"
+              className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-pill font-medium shrink-0 xp-header-pill border hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-2xs"
               title="Clique para ver seu Painel de Desempenho e Metas"
             >
               <div className="flex items-center gap-1 font-semibold">
@@ -416,11 +453,16 @@ export const Header: React.FC<HeaderProps> = ({
                 id="header-ai-assistant-btn"
                 type="button"
                 onClick={onOpenAIAssistant}
-                className="p-2 rounded-lg hover:bg-surface-hover transition-colors border border-transparent hover:border-border cursor-pointer shrink-0"
+                aria-pressed={isAIAssistantOpen}
+                className={`inline-flex items-center justify-center h-9 px-2.5 rounded-control transition-colors border cursor-pointer shrink-0 ${
+                  isAIAssistantOpen
+                    ? 'bg-accent-subtle text-accent border-accent-subtle-border shadow-2xs'
+                    : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-transparent'
+                }`}
                 title="Abrir Assistente de Estudos"
                 aria-label="Abrir Assistente de Estudos"
               >
-                <GeminiIcon className="w-4 h-4" />
+                <StriveIcon className="w-4 h-4" />
               </button>
             )}
 
@@ -435,14 +477,16 @@ export const Header: React.FC<HeaderProps> = ({
             {onTogglePause && (
               <button
                 id="header-toggle-pause-btn"
+                type="button"
                 onClick={onTogglePause}
-                className={`p-2 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                  !isPaused 
-                    ? 'theme-badge-accent font-semibold shadow-xs' 
-                    : 'bg-surface-subtle text-muted hover:text-primary border border-border'
+                aria-pressed={isPaused}
+                className={`inline-flex items-center justify-center h-9 w-9 rounded-control transition-colors border shrink-0 cursor-pointer ${
+                  isPaused
+                    ? 'bg-accent-subtle text-accent border-accent-subtle-border font-semibold shadow-2xs'
+                    : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-transparent'
                 }`}
                 title={isPaused ? "Retomar estudo (Espaço)" : "Pausar estudo (Espaço)"}
-                aria-label="Pausar estudo"
+                aria-label={isPaused ? "Retomar estudo" : "Pausar estudo"}
               >
                 {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
               </button>
@@ -450,6 +494,14 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       </div>
+      <div
+        aria-hidden="true"
+        className="absolute top-full inset-x-0 h-8 pointer-events-none"
+        style={{
+          background:
+            'linear-gradient(to bottom, var(--theme-canvas) 0%, transparent 100%)',
+        }}
+      />
     </header>
   );
 };

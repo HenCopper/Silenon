@@ -1,16 +1,19 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
+import {
+  createDragProgressChannel,
+  DragProgressChannel,
+  ExternalDragProgress,
+} from './usePointerDrag';
 
-export interface CarouselDragProgress {
-  activeIndex: number;
-  offsetFraction: number;
-  isDragging: boolean;
-}
+export type CarouselDragProgress = ExternalDragProgress;
+export type CarouselDragChannel = DragProgressChannel;
 
 export interface UseHorizontalCarouselOptions {
   itemCount: number;
   activeIndex: number;
   onIndexChange?: (newIndex: number) => void;
   onBeforeIndexChange?: (currentIndex: number) => void;
+  onTrackDragUpdate?: (continuousPos: number, isDragging: boolean) => void;
   transitionDurationMs?: number;
   enableContentSwipe?: boolean;
   swipeThresholdPx?: number;
@@ -21,14 +24,15 @@ export interface UseHorizontalCarouselOptions {
 
 export interface UseHorizontalCarouselReturn {
   activeIndex: number;
-  dragProgress: CarouselDragProgress | null;
-  setDragProgress: React.Dispatch<React.SetStateAction<CarouselDragProgress | null>>;
+  dragChannel: CarouselDragChannel;
   handleDragProgress: (nextProgress: CarouselDragProgress) => void;
+  resetDragProgress: () => void;
   selectIndex: (newIndex: number) => void;
   isTransitioning: boolean;
   setIsTransitioning: React.Dispatch<React.SetStateAction<boolean>>;
   isDragging: boolean;
   carouselContainerRef: React.RefObject<HTMLDivElement | null>;
+  carouselTrackRef: React.RefObject<HTMLDivElement | null>;
   containerWidth: number;
   continuousPos: number;
   pixelOffset: number;
@@ -76,7 +80,8 @@ function hasHorizontalScrollAncestor(
   boundary: HTMLElement | null
 ): boolean {
   const startEl = getTargetElement(target);
-  let node: HTMLElement | null = startEl instanceof HTMLElement ? startEl : startEl?.parentElement ?? null;
+  let node: HTMLElement | null =
+    startEl instanceof HTMLElement ? startEl : startEl?.parentElement ?? null;
   while (node && node !== boundary) {
     if (node.scrollWidth > node.clientWidth + 1) {
       const style = window.getComputedStyle(node);
@@ -100,6 +105,7 @@ export function useHorizontalCarousel({
   activeIndex,
   onIndexChange,
   onBeforeIndexChange,
+  onTrackDragUpdate,
   transitionDurationMs = 320,
   enableContentSwipe = true,
   swipeThresholdPx = 8,
@@ -110,19 +116,26 @@ export function useHorizontalCarousel({
   const maxIndex = Math.max(0, itemCount - 1);
   const safeActiveIndex = Math.max(0, Math.min(maxIndex, activeIndex));
 
-  const [dragProgress, setDragProgress] = useState<CarouselDragProgress | null>(null);
   const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
   const [containerWidth, setContainerWidth] = useState<number>(0);
 
   const carouselContainerRef = useRef<HTMLDivElement>(null);
+  const carouselTrackRef = useRef<HTMLDivElement>(null);
+  const dragChannelRef = useRef<CarouselDragChannel | null>(null);
+  if (!dragChannelRef.current) {
+    dragChannelRef.current = createDragProgressChannel();
+  }
+  const dragChannel = dragChannelRef.current;
+
   const activeIndexRef = useRef<number>(safeActiveIndex);
   activeIndexRef.current = safeActiveIndex;
 
   const isDraggingRef = useRef<boolean>(false);
-  isDraggingRef.current = !!dragProgress?.isDragging;
-
   const containerWidthRef = useRef<number>(containerWidth);
   containerWidthRef.current = containerWidth;
+
+  const pendingPosRef = useRef<number | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   const onIndexChangeRef = useRef(onIndexChange);
   onIndexChangeRef.current = onIndexChange;
@@ -130,18 +143,65 @@ export function useHorizontalCarousel({
   const onBeforeIndexChangeRef = useRef(onBeforeIndexChange);
   onBeforeIndexChangeRef.current = onBeforeIndexChange;
 
+  const onTrackDragUpdateRef = useRef(onTrackDragUpdate);
+  onTrackDragUpdateRef.current = onTrackDragUpdate;
+
   const swipeStateRef = useRef<SwipeGestureState | null>(null);
+
+  const cancelPendingTrackRaf = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pendingPosRef.current = null;
+  }, []);
+
+  const applyTrackPositionDOM = useCallback((pos: number, dragging: boolean) => {
+    const track = carouselTrackRef.current;
+    const width = containerWidthRef.current;
+    if (track && width > 0) {
+      track.style.transition = dragging ? 'none' : '';
+      track.style.willChange = dragging ? 'transform' : '';
+      track.style.transform = `translate3d(${-Math.round(pos * width)}px, 0, 0)`;
+    }
+    onTrackDragUpdateRef.current?.(pos, dragging);
+  }, []);
+
+  const scheduleTrackUpdate = useCallback(
+    (pos: number) => {
+      pendingPosRef.current = pos;
+      if (rafIdRef.current === null) {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          if (pendingPosRef.current !== null && isDraggingRef.current) {
+            applyTrackPositionDOM(pendingPosRef.current, true);
+          }
+        });
+      }
+    },
+    [applyTrackPositionDOM]
+  );
+
+  const resetDragProgress = useCallback(() => {
+    cancelPendingTrackRaf();
+    const wasDragging = isDraggingRef.current;
+    isDraggingRef.current = false;
+    if (wasDragging) {
+      dragChannel.publish(null);
+      applyTrackPositionDOM(activeIndexRef.current, false);
+    }
+  }, [cancelPendingTrackRaf, dragChannel, applyTrackPositionDOM]);
 
   const selectIndex = useCallback(
     (newIndex: number) => {
-      setDragProgress(null);
+      resetDragProgress();
       const clamped = Math.max(0, Math.min(maxIndex, newIndex));
       if (clamped === activeIndexRef.current) return;
       onBeforeIndexChangeRef.current?.(activeIndexRef.current);
       setIsTransitioning(true);
       onIndexChangeRef.current?.(clamped);
     },
-    [maxIndex]
+    [maxIndex, resetDragProgress]
   );
 
   useEffect(() => {
@@ -152,16 +212,35 @@ export function useHorizontalCarousel({
     return () => window.clearTimeout(timer);
   }, [isTransitioning, safeActiveIndex, transitionDurationMs]);
 
-  const handleDragProgress = useCallback((nextProgress: CarouselDragProgress) => {
-    if (nextProgress.isDragging) {
-      if (!isDraggingRef.current) {
-        onBeforeIndexChangeRef.current?.(activeIndexRef.current);
+  useEffect(() => {
+    return () => {
+      cancelPendingTrackRaf();
+    };
+  }, [cancelPendingTrackRaf]);
+
+  const handleDragProgress = useCallback(
+    (nextProgress: CarouselDragProgress) => {
+      if (nextProgress.isDragging) {
+        if (!isDraggingRef.current) {
+          isDraggingRef.current = true;
+          onBeforeIndexChangeRef.current?.(activeIndexRef.current);
+        }
+        const pos = Math.max(
+          0,
+          Math.min(maxIndex, nextProgress.activeIndex + nextProgress.offsetFraction)
+        );
+        dragChannel.publish(nextProgress);
+        scheduleTrackUpdate(pos);
+      } else {
+        cancelPendingTrackRaf();
+        isDraggingRef.current = false;
+        dragChannel.publish(null);
+        const snapPos = Math.max(0, Math.min(maxIndex, nextProgress.activeIndex));
+        applyTrackPositionDOM(snapPos, false);
       }
-      setDragProgress(nextProgress);
-    } else {
-      setDragProgress(null);
-    }
-  }, []);
+    },
+    [maxIndex, dragChannel, scheduleTrackUpdate, cancelPendingTrackRaf, applyTrackPositionDOM]
+  );
 
   // Synchronous initial width measurement before paint
   useLayoutEffect(() => {
@@ -220,7 +299,11 @@ export function useHorizontalCarousel({
       if (state.lockedAxis !== 'x') return;
 
       if (cancelled) {
-        setDragProgress(null);
+        handleDragProgress({
+          activeIndex: activeIndexRef.current,
+          offsetFraction: 0,
+          isDragging: false,
+        });
         return;
       }
 
@@ -243,13 +326,18 @@ export function useHorizontalCarousel({
         }
       }
 
-      setDragProgress(null);
+      handleDragProgress({
+        activeIndex: targetIndex,
+        offsetFraction: 0,
+        isDragging: false,
+      });
+
       if (targetIndex !== activeIndexRef.current) {
         setIsTransitioning(true);
         onIndexChangeRef.current?.(targetIndex);
       }
     },
-    [maxIndex, snapDistanceRatio, snapVelocityThreshold]
+    [maxIndex, snapDistanceRatio, snapVelocityThreshold, handleDragProgress]
   );
 
   const handleContentPointerDown = useCallback(
@@ -294,7 +382,6 @@ export function useHorizontalCarousel({
         }
         if (Math.abs(dx) >= swipeThresholdPx && Math.abs(dx) > Math.abs(dy) * 1.15) {
           state.lockedAxis = 'x';
-          onBeforeIndexChangeRef.current?.(state.startIndex);
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {
@@ -323,14 +410,14 @@ export function useHorizontalCarousel({
         const clampedPos = Math.max(0, Math.min(maxIndex, state.startIndex + rawOffsetFraction));
         const clampedOffsetFraction = clampedPos - state.startIndex;
 
-        setDragProgress({
+        handleDragProgress({
           activeIndex: state.startIndex,
           offsetFraction: clampedOffsetFraction,
           isDragging: true,
         });
       }
     },
-    [maxIndex, swipeThresholdPx]
+    [maxIndex, swipeThresholdPx, handleDragProgress]
   );
 
   const handleContentPointerUp = useCallback(
@@ -395,11 +482,7 @@ export function useHorizontalCarousel({
     };
   }, [enableContentSwipe, finishSwipeGesture]);
 
-  const continuousPos = dragProgress?.isDragging
-    ? Math.max(0, Math.min(maxIndex, dragProgress.activeIndex + dragProgress.offsetFraction))
-    : safeActiveIndex;
-
-  const isDragging = !!dragProgress?.isDragging;
+  const continuousPos = safeActiveIndex;
   const pixelOffset = containerWidth > 0 ? -Math.round(continuousPos * containerWidth) : 0;
   const slideWidthStyle = containerWidth > 0 ? `${containerWidth}px` : '100%';
   const trackWidthStyle =
@@ -409,14 +492,15 @@ export function useHorizontalCarousel({
 
   return {
     activeIndex: safeActiveIndex,
-    dragProgress,
-    setDragProgress,
+    dragChannel,
     handleDragProgress,
+    resetDragProgress,
     selectIndex,
     isTransitioning,
     setIsTransitioning,
-    isDragging,
+    isDragging: false,
     carouselContainerRef,
+    carouselTrackRef,
     containerWidth,
     continuousPos,
     pixelOffset,

@@ -69,10 +69,10 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
   });
 
   return (
-    <div className="relative overflow-hidden rounded-lg select-none">
+    <div className="relative overflow-hidden rounded-card select-none">
       {/* Camada de fundo de exclusão (revelada durante o arrasto) */}
       <div
-        className={`absolute inset-0 bg-danger-bg border border-danger-border rounded-lg flex items-center px-4 transition-opacity duration-150 ${
+        className={`absolute inset-0 bg-danger-bg border border-danger-border rounded-card flex items-center px-4 transition-opacity duration-150 ${
           Math.abs(dragOffset) > 6 ? 'opacity-100' : 'opacity-0 pointer-events-none'
         } ${
           dragOffset < 0 ? 'justify-end' : 'justify-start'
@@ -94,7 +94,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
           transform: `translateX(${dragOffset}px)`,
           transition: isDragging ? 'none' : 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
         }}
-        className={`relative p-3 rounded-lg border transition-colors touch-pan-y ${
+        className={`relative p-3 rounded-card border transition-colors touch-pan-y ${
           isActive
             ? 'bg-accent-subtle border-accent/40'
             : 'bg-surface border-border hover:border-border-strong'
@@ -114,19 +114,19 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                     if (e.key === 'Enter') onSaveRename(db.id);
                     if (e.key === 'Escape') onCancelRename();
                   }}
-                  className="px-2 py-1 theme-input rounded-lg text-xs text-primary flex-1"
+                  className="px-2 py-1 theme-input rounded-control text-xs text-primary flex-1"
                   autoFocus
                 />
                 <button
                   onClick={() => onSaveRename(db.id)}
-                  className="p-1 text-success hover:bg-success-bg rounded-lg cursor-pointer"
+                  className="p-1 text-success hover:bg-success-bg rounded-control cursor-pointer"
                   title="Salvar nome"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={onCancelRename}
-                  className="p-1 text-muted hover:bg-surface-subtle rounded-lg cursor-pointer"
+                  className="p-1 text-muted hover:bg-surface-subtle rounded-control cursor-pointer"
                   title="Cancelar"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -139,7 +139,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                     {db.name}
                   </span>
                   {db.is_default && (
-                    <span className="px-1.5 py-0.2 rounded-lg text-[9px] font-medium bg-surface-subtle text-muted border border-border">
+                    <span className="px-2 py-0.5 rounded-pill text-[9px] font-medium bg-surface-subtle text-muted border border-border">
                       Padrão
                     </span>
                   )}
@@ -154,12 +154,13 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
 
           {/* Botões de Ação por Banco */}
           {!isEditing && (
-            <div className="flex items-center justify-end gap-2 shrink-0 ml-auto">
+            <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 ml-auto">
               <button
                 type="button"
                 onClick={() => onStartRename(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-lg transition-colors cursor-pointer"
+                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
                 title="Renomear caderno"
+                aria-label={`Renomear caderno ${db.name}`}
               >
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
@@ -167,13 +168,24 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
               <button
                 type="button"
                 onClick={() => onExport(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-lg transition-colors cursor-pointer"
+                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
                 title="Baixar este caderno"
+                aria-label={`Baixar caderno ${db.name}`}
               >
                 <Download className="w-3.5 h-3.5" />
               </button>
 
-              {/* Interruptor Vivo no lugar da lixeira (alinhado à extrema direita) */}
+              <button
+                type="button"
+                onClick={() => onTriggerDelete(db)}
+                className="p-1.5 text-muted hover:text-danger hover:bg-danger-bg rounded-control transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-danger"
+                title="Excluir caderno"
+                aria-label={`Excluir caderno ${db.name}`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Interruptor Vivo alinhado à extrema direita */}
               <LiveSwitch
                 id={`switch-db-${db.id}`}
                 checked={isActive}

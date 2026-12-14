@@ -382,7 +382,7 @@ export async function mergeProfileThinkingCache(
                     ? base.commonTraps
                     : local.commonTraps,
                 sourceModel: base.sourceModel || local.sourceModel,
-                updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+                updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0) || Date.now(),
               },
               local
             );
@@ -425,7 +425,7 @@ export async function mergeProfileThinkingCache(
               ? base.commonTraps
               : local?.commonTraps || [],
           sourceModel: base.sourceModel || local?.sourceModel || 'openai/gpt-oss-120b',
-          updatedAt: Math.max(local?.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+          updatedAt: Math.max(local?.updatedAt || 0, remote.updatedAt || 0) || Date.now(),
         },
         local
       );

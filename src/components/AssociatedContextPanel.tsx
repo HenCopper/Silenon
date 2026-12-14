@@ -46,38 +46,53 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
   return (
     <div className="w-full h-auto flex flex-col theme-card border border-border rounded-xl overflow-hidden shadow-xs">
       {/* Header Bar with Reading Controls */}
-      <div className="px-4 py-2.5 bg-surface-subtle border-b border-border flex items-center justify-between gap-2 shrink-0">
+      <div className="px-4 py-2 bg-surface-subtle border-b border-border flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-muted" />
+          <FileText className="w-4 h-4 text-muted" aria-hidden="true" />
           <span className="text-xs font-semibold tracking-wide text-secondary theme-text-secondary uppercase">
             Texto de Apoio
           </span>
         </div>
 
         {/* Font & Zoom Controls */}
-        <div className="flex items-center gap-1 bg-surface px-2 py-0.5 rounded-lg border border-border">
+        <div className="flex items-center gap-1 bg-surface p-0.5 rounded-control border border-border">
           <button
+            type="button"
             onClick={() => setFontFamily(f => (f === 'serif' ? 'sans' : 'serif'))}
-            className="px-1.5 py-0.5 text-xs font-medium rounded-lg text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
+            className="min-w-[36px] min-h-[36px] px-2 inline-flex items-center justify-center text-xs font-medium rounded-control text-secondary theme-text-secondary hover:bg-surface-hover transition-colors cursor-pointer"
             title="Alternar fonte Serif / Sans"
+            aria-label={
+              fontFamily === 'serif'
+                ? 'Alternar fonte do texto de apoio para Sans'
+                : 'Alternar fonte do texto de apoio para Serif'
+            }
           >
             {fontFamily === 'serif' ? 'Serif' : 'Sans'}
           </button>
-          <div className="w-[1px] h-3 bg-border" />
+          <div className="w-[1px] h-4 bg-border" aria-hidden="true" />
           <button
+            type="button"
             onClick={() => setFontSize(s => Math.max(12, s - 1))}
-            className="p-1 text-muted hover:text-primary transition-colors cursor-pointer"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
             title="Diminuir fonte (A-)"
+            aria-label="Diminuir tamanho da fonte"
           >
-            <ZoomOut className="w-3 h-3" />
+            <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
-          <span className="text-[11px] font-mono text-secondary theme-text-secondary w-4 text-center">{fontSize}</span>
-          <button
-            onClick={() => setFontSize(s => Math.min(24, s + 1))}
-            className="p-1 text-muted hover:text-primary transition-colors cursor-pointer"
-            title="Aumentar fonte (A+)"
+          <span
+            className="text-[11px] font-mono text-secondary theme-text-secondary w-5 text-center"
+            aria-label={`Tamanho atual da fonte: ${fontSize} pixels`}
           >
-            <ZoomIn className="w-3 h-3" />
+            {fontSize}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFontSize(s => Math.min(24, s + 1))}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+            title="Aumentar fonte (A+)"
+            aria-label="Aumentar tamanho da fonte"
+          >
+            <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -98,16 +113,17 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
                   href={cleanUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-1 -ml-1 rounded-lg text-accent hover:text-accent-hover hover:bg-accent-subtle transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center"
+                  className="p-1 -ml-1 rounded-control text-accent hover:text-accent-hover hover:bg-accent-subtle transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center"
                   title="Abrir link original da fonte em nova aba"
+                  aria-label="Abrir link original da fonte em nova aba"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
                 <span className="select-text text-muted theme-text-muted">Fonte: {context.source}</span>
               </div>
             ) : (
               <div className="inline-flex items-center gap-1.5">
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span className="select-text text-muted theme-text-muted">Fonte: {context.source}</span>
               </div>
             )}

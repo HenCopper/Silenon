@@ -165,6 +165,7 @@ export interface UserBookmark {
   note: string;
   tags: string[];
   created_at: number;
+  updated_at?: number;
 }
 
 export interface SimuladoConfig {
@@ -210,7 +211,7 @@ export interface FilterState {
   isRegexSearch?: boolean;
 }
 
-export type StudyMode = 'practice' | 'srs' | 'error_notebook' | 'simulado' | 'metrics' | 'database' | 'kitchen_sink';
+export type StudyMode = 'practice' | 'error_notebook' | 'map' | 'simulado' | 'metrics' | 'database' | 'kitchen_sink';
 
 export type ThemeMode = 'light' | 'reading' | 'night' | 'dark';
 

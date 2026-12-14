@@ -68,7 +68,7 @@
     },
     "UserSyncData": {
       "title": "UserSyncData",
-      "description": "Synchronized study progress and stats for cross-device persistence",
+      "description": "Synchronized study progress, partitioned progress/database chunks, encrypted key vault, and stats for cross-device persistence",
       "type": "object",
       "properties": {
         "userId": {
@@ -82,15 +82,64 @@
         },
         "srsItemsJson": {
           "type": "string",
-          "description": "Serialized SRS state data for accurate restore"
+          "description": "Serialized SRS state data for accurate restore",
+          "maxLength": 900000
         },
         "answersJson": {
           "type": "string",
-          "description": "Serialized user answers history"
+          "description": "Serialized user answers history",
+          "maxLength": 900000
         },
         "bookmarksJson": {
           "type": "string",
-          "description": "Serialized question bookmarks"
+          "description": "Serialized question bookmarks",
+          "maxLength": 900000
+        },
+        "dbId": {
+          "type": "string",
+          "description": "Original question database identifier",
+          "maxLength": 128
+        },
+        "safeId": {
+          "type": "string",
+          "description": "Firestore-safe identifier for chunked database documents",
+          "maxLength": 128
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based index of a partitioned progress or database chunk"
+        },
+        "totalChunks": {
+          "type": "number",
+          "description": "Total number of chunks in a partitioned progress or database payload"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Serialized chunk slice for partitioned progress or database documents",
+          "maxLength": 900000
+        },
+        "databaseIds": {
+          "type": "array",
+          "description": "Ordered list of safe database identifiers stored in cloud sync"
+        },
+        "chunkCounts": {
+          "type": "object",
+          "description": "Map of safe database identifier to total chunk count"
+        },
+        "saltB64": {
+          "type": "string",
+          "description": "Base64 salt for encrypted BYOK key vault",
+          "maxLength": 512
+        },
+        "ivB64": {
+          "type": "string",
+          "description": "Base64 initialization vector for encrypted BYOK key vault",
+          "maxLength": 512
+        },
+        "cipherB64": {
+          "type": "string",
+          "description": "Base64 ciphertext for encrypted BYOK key vault",
+          "maxLength": 900000
         },
         "lastSyncedAt": {
           "type": "string",

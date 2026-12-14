@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FilterState, Question, SRSItem, UserBookmark } from '../../types/question';
-import { FastSearchEngine, normalizeText } from '../searchEngine';
+import {
+  FastSearchEngine,
+  isUnsafeRegexPattern,
+  MAX_REGEX_PATTERN_LENGTH,
+  normalizeText,
+} from '../searchEngine';
 
 const DEFAULT_FILTERS: FilterState = {
   database_id: 'all',
@@ -139,6 +144,14 @@ describe('FastSearchEngine', () => {
       engine.filter({ ...DEFAULT_FILTERS, searchQuery: '/acelera[cç][aã]o/i' }, {}, {}, {})
     ).toEqual([1]);
 
+    // Regex search with /g or /y flag must match all matching questions without stateful lastIndex false negatives
+    expect(
+      engine.filter({ ...DEFAULT_FILTERS, searchQuery: '/biologia/gi' }, {}, {}, {})
+    ).toEqual([0, 2]);
+    expect(
+      engine.filter({ ...DEFAULT_FILTERS, searchQuery: '/inep/gy' }, {}, {}, {})
+    ).toEqual([0, 1]);
+
     // Invalid regex safely returns empty list
     expect(
       engine.filter(
@@ -218,5 +231,46 @@ describe('FastSearchEngine', () => {
       bookmarked: 1,
       srs_due: 0,
     });
+  });
+
+  it('blocks abusive ReDoS regex patterns and oversized regex queries safely', () => {
+    const engine = new FastSearchEngine(pool);
+
+    expect(isUnsafeRegexPattern('(a+)+$')).toBe(true);
+    expect(isUnsafeRegexPattern('([a-z]*)*')).toBe(true);
+    expect(isUnsafeRegexPattern('(\\w+)\\1')).toBe(true);
+    expect(isUnsafeRegexPattern('a{100,}')).toBe(true);
+    expect(isUnsafeRegexPattern('a'.repeat(MAX_REGEX_PATTERN_LENGTH + 1))).toBe(true);
+
+    // Safe regexes remain allowed
+    expect(isUnsafeRegexPattern('acelera[cç][aã]o')).toBe(false);
+    expect(isUnsafeRegexPattern('^.*biologia.*$')).toBe(false);
+
+    // Engine returns empty list on unsafe regexes without catastrophic backtracking
+    expect(
+      engine.filter(
+        { ...DEFAULT_FILTERS, searchQuery: '(a+)+$', isRegexSearch: true },
+        {},
+        {},
+        {}
+      )
+    ).toEqual([]);
+    expect(
+      engine.filter(
+        { ...DEFAULT_FILTERS, searchQuery: '/([a-z]+)+$/i' },
+        {},
+        {},
+        {}
+      )
+    ).toEqual([]);
+
+    // Plain text query over max length does not throw
+    const veryLongQuery = 'fotossintese '.repeat(30);
+    expect(() =>
+      engine.filter({ ...DEFAULT_FILTERS, searchQuery: veryLongQuery }, {}, {}, {})
+    ).not.toThrow();
+    expect(
+      engine.filter({ ...DEFAULT_FILTERS, searchQuery: veryLongQuery }, {}, {}, {})
+    ).toEqual([0]);
   });
 });

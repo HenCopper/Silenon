@@ -26,6 +26,26 @@ import {
   Question,
 } from '../types/question';
 import { EncryptedVaultBlob } from './cryptoVault';
+import { recordAppHealthIssue } from './debugMonitor';
+import {
+  MergeableStudyProgress,
+  mergeAnswersDeterministic,
+  mergeBookmarksDeterministic,
+  mergeCloudDatabasesWithLocal,
+  mergeSRSItemsDeterministic,
+  mergeStatisticsDeterministic,
+  mergeStudyProgressDeterministic,
+} from './syncMerge';
+
+export {
+  mergeAnswersDeterministic,
+  mergeBookmarksDeterministic,
+  mergeCloudDatabasesWithLocal,
+  mergeSRSItemsDeterministic,
+  mergeStatisticsDeterministic,
+  mergeStudyProgressDeterministic,
+};
+export type { MergeableStudyProgress };
 
 // 1. Initialize Firebase App and Services
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
@@ -132,6 +152,10 @@ export async function signOutReal(): Promise<void> {
 }
 
 // 6. Firestore Synchronization Helpers
+const MAX_PROGRESS_SINGLE_DOC_CHARS = 650_000;
+const MAX_PROGRESS_CHUNK_CHARS = 650_000;
+const MAX_BATCH_WRITE_OPS = 500;
+
 export interface SyncedCloudData {
   account: Partial<UserAccount>;
   stats?: UserStatistics;
@@ -141,8 +165,230 @@ export interface SyncedCloudData {
   lastSyncedAt?: string;
 }
 
+interface PartitionedProgressPayload {
+  stats?: UserStatistics;
+  srsItems?: Record<number, SRSItem>;
+  answers?: Record<number, UserAnswerRecord[]>;
+  bookmarks?: Record<number, UserBookmark>;
+}
+
+interface LoadedProgressSnapshot {
+  progress: MergeableStudyProgress;
+  lastSyncedAt?: string;
+  previousChunkCount: number;
+  hasLegacyProgressDoc: boolean;
+}
+
+interface LegacySyncProgressDoc {
+  userId?: string;
+  stats?: UserStatistics;
+  srsItemsJson?: string;
+  answersJson?: string;
+  bookmarksJson?: string;
+  lastSyncedAt?: string;
+}
+
+interface ProgressIndexDoc {
+  userId?: string;
+  lastSyncedAt?: string;
+  totalChunks?: number;
+  stats?: UserStatistics;
+}
+
+interface ProgressChunkDoc {
+  userId?: string;
+  lastSyncedAt?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+  payload?: string;
+}
+
+interface DatabasesIndexDoc {
+  userId?: string;
+  lastSyncedAt?: string;
+  databaseIds?: unknown[];
+  chunkCounts?: Record<string, number>;
+}
+
+interface DatabaseChunkDoc {
+  userId?: string;
+  lastSyncedAt?: string;
+  dbId?: string;
+  safeId?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+  payload?: string;
+}
+
+interface EncryptedKeysRawDoc {
+  userId?: unknown;
+  lastSyncedAt?: unknown;
+  saltB64?: unknown;
+  ivB64?: unknown;
+  cipherB64?: unknown;
+}
+
+function parseCloudJson<T extends object>(raw: string, fieldLabel: string): T | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as T;
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[Firebase] Malformed JSON in ${fieldLabel}:`, err);
+    recordAppHealthIssue('storage', `JSON corrompido na nuvem (${fieldLabel}): ${msg}`);
+  }
+  return undefined;
+}
+
+function parseLegacyProgressDoc(syncData: LegacySyncProgressDoc): MergeableStudyProgress {
+  const srsItems =
+    typeof syncData.srsItemsJson === 'string' && syncData.srsItemsJson
+      ? parseCloudJson<Record<number, SRSItem>>(syncData.srsItemsJson, 'sync/progress.srsItemsJson')
+      : undefined;
+
+  const answers =
+    typeof syncData.answersJson === 'string' && syncData.answersJson
+      ? parseCloudJson<Record<number, UserAnswerRecord[]>>(syncData.answersJson, 'sync/progress.answersJson')
+      : undefined;
+
+  const bookmarks =
+    typeof syncData.bookmarksJson === 'string' && syncData.bookmarksJson
+      ? parseCloudJson<Record<number, UserBookmark>>(syncData.bookmarksJson, 'sync/progress.bookmarksJson')
+      : undefined;
+
+  const stats =
+    syncData.stats && typeof syncData.stats === 'object'
+      ? syncData.stats
+      : undefined;
+
+  return {
+    stats,
+    srsItems,
+    answers,
+    bookmarks,
+  };
+}
+
+async function loadProgressSnapshotFromFirestore(
+  userId: string
+): Promise<LoadedProgressSnapshot | null> {
+  const indexDocPath = `users/${userId}/sync/progress_index`;
+  const legacyDocPath = `users/${userId}/sync/progress`;
+
+  let indexData: ProgressIndexDoc | null = null;
+  let legacyData: LegacySyncProgressDoc | null = null;
+
+  const [indexResult, legacyResult] = await Promise.all([
+    getDoc(doc(db, 'users', userId, 'sync', 'progress_index')).catch((error: unknown) => {
+      handleFirestoreError(error, OperationType.GET, indexDocPath);
+    }),
+    getDoc(doc(db, 'users', userId, 'sync', 'progress')).catch((error: unknown) => {
+      handleFirestoreError(error, OperationType.GET, legacyDocPath);
+    }),
+  ]);
+
+  if (indexResult && indexResult.exists()) {
+    indexData = indexResult.data() as ProgressIndexDoc;
+  }
+  if (legacyResult && legacyResult.exists()) {
+    legacyData = legacyResult.data() as LegacySyncProgressDoc;
+  }
+
+  if (!indexData && !legacyData) {
+    return null;
+  }
+
+  let partitionedProgress: MergeableStudyProgress | null = null;
+  let previousChunkCount = 0;
+
+  if (indexData) {
+    const totalChunks = Number(indexData.totalChunks);
+    if (Number.isInteger(totalChunks) && totalChunks > 0) {
+      previousChunkCount = totalChunks;
+      const chunkSnaps = await Promise.all(
+        Array.from({ length: totalChunks }, (_, chunkIdx) => {
+          const chunkDocId = `progress_chunk_${chunkIdx}`;
+          const chunkPath = `users/${userId}/sync/${chunkDocId}`;
+          return getDoc(doc(db, 'users', userId, 'sync', chunkDocId)).catch((error) => {
+            handleFirestoreError(error, OperationType.GET, chunkPath);
+          });
+        })
+      );
+
+      const rawChunks: string[] = [];
+      let allChunksPresent = true;
+      for (const snap of chunkSnaps) {
+        if (!snap || !snap.exists()) {
+          allChunksPresent = false;
+          break;
+        }
+        const chunkData = snap.data() as ProgressChunkDoc;
+        rawChunks.push(typeof chunkData.payload === 'string' ? chunkData.payload : '');
+      }
+
+      if (allChunksPresent && rawChunks.length === totalChunks) {
+        try {
+          const parsed = JSON.parse(rawChunks.join('')) as PartitionedProgressPayload;
+          partitionedProgress = {
+            stats:
+              parsed?.stats && typeof parsed.stats === 'object'
+                ? parsed.stats
+                : indexData.stats && typeof indexData.stats === 'object'
+                  ? indexData.stats
+                  : undefined,
+            srsItems:
+              parsed?.srsItems && typeof parsed.srsItems === 'object'
+                ? parsed.srsItems
+                : undefined,
+            answers:
+              parsed?.answers && typeof parsed.answers === 'object'
+                ? parsed.answers
+                : undefined,
+            bookmarks:
+              parsed?.bookmarks && typeof parsed.bookmarks === 'object'
+                ? parsed.bookmarks
+                : undefined,
+          };
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn('[Firebase] Failed to reconstruct partitioned progress payload:', err);
+          recordAppHealthIssue('storage', `Falha ao reconstruir progresso particionado na nuvem: ${msg}`);
+        }
+      }
+    }
+  }
+
+  const legacyProgress = legacyData ? parseLegacyProgressDoc(legacyData) : null;
+
+  let resolvedProgress: MergeableStudyProgress;
+  if (partitionedProgress && legacyProgress) {
+    resolvedProgress = mergeStudyProgressDeterministic(partitionedProgress, legacyProgress);
+  } else if (partitionedProgress) {
+    resolvedProgress = partitionedProgress;
+  } else if (legacyProgress) {
+    resolvedProgress = legacyProgress;
+  } else {
+    resolvedProgress = {};
+  }
+
+  const indexTs = typeof indexData?.lastSyncedAt === 'string' ? indexData.lastSyncedAt : '';
+  const legacyTs = typeof legacyData?.lastSyncedAt === 'string' ? legacyData.lastSyncedAt : '';
+  const lastSyncedAt = indexTs >= legacyTs ? indexTs || legacyTs || undefined : legacyTs || undefined;
+
+  return {
+    progress: resolvedProgress,
+    lastSyncedAt,
+    previousChunkCount,
+    hasLegacyProgressDoc: Boolean(legacyData),
+  };
+}
+
 /**
- * Saves or updates the user profile and study progress in Firestore
+ * Saves or updates the user profile and study progress in Firestore.
+ * Deterministically merges with remote progress before writing and automatically partitions
+ * large payloads (> 650,000 chars) into progress_chunk_<n> + progress_index to avoid the 1 MiB doc limit.
  */
 export async function syncUserDataToFirestore(
   user: FirebaseUser,
@@ -153,10 +399,20 @@ export async function syncUserDataToFirestore(
     answers?: Record<number, UserAnswerRecord[]>;
     bookmarks?: Record<number, UserBookmark>;
   }
-): Promise<{ success: boolean; lastSyncedAt: string }> {
+): Promise<{
+  success: boolean;
+  lastSyncedAt: string;
+  mergedProgress?: {
+    stats?: UserStatistics;
+    srsItems: Record<number, SRSItem>;
+    answers: Record<number, UserAnswerRecord[]>;
+    bookmarks: Record<number, UserBookmark>;
+  };
+}> {
   const userId = user.uid;
   const userDocPath = `users/${userId}`;
   const syncDocPath = `users/${userId}/sync/progress`;
+  const progressIndexPath = `users/${userId}/sync/progress_index`;
   const timestamp = new Date().toISOString();
 
   // 1. Prepare profile payload conforming strictly to UserProfile schema in blueprint
@@ -181,37 +437,166 @@ export async function syncUserDataToFirestore(
     handleFirestoreError(error, OperationType.WRITE, userDocPath);
   }
 
-  // 2. Save study data progress to subcollection if provided
-  if (studyData) {
-    const syncPayload = {
-      userId,
-      stats: studyData.stats || null,
-      srsItemsJson: studyData.srsItems ? JSON.stringify(studyData.srsItems) : '{}',
-      answersJson: studyData.answers ? JSON.stringify(studyData.answers) : '{}',
-      bookmarksJson: studyData.bookmarks ? JSON.stringify(studyData.bookmarks) : '{}',
-      lastSyncedAt: timestamp,
-    };
+  let mergedProgressResult:
+    | {
+        stats?: UserStatistics;
+        srsItems: Record<number, SRSItem>;
+        answers: Record<number, UserAnswerRecord[]>;
+        bookmarks: Record<number, UserBookmark>;
+      }
+    | undefined;
 
+  // 2. Save study data progress to subcollection with deterministic merge and safe partitioning
+  if (studyData) {
+    let remoteSnapshot: LoadedProgressSnapshot | null = null;
     try {
-      await setDoc(doc(db, 'users', userId, 'sync', 'progress'), syncPayload, { merge: true });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, syncDocPath);
+      remoteSnapshot = await loadProgressSnapshotFromFirestore(userId);
+    } catch (err: unknown) {
+      // Non-fatal if remote progress doesn't exist yet or could not be read
+      console.warn('[Firebase] Could not read remote progress snapshot before merge:', err);
+      remoteSnapshot = null;
+    }
+
+    const merged = remoteSnapshot
+      ? mergeStudyProgressDeterministic(studyData, remoteSnapshot.progress)
+      : mergeStudyProgressDeterministic(studyData, {});
+    mergedProgressResult = merged;
+
+    const srsItemsJson = JSON.stringify(merged.srsItems || {});
+    const answersJson = JSON.stringify(merged.answers || {});
+    const bookmarksJson = JSON.stringify(merged.bookmarks || {});
+    const statsJsonLen = merged.stats ? JSON.stringify(merged.stats).length : 0;
+    const estimatedSingleDocChars =
+      srsItemsJson.length + answersJson.length + bookmarksJson.length + statsJsonLen;
+
+    const previousChunkCount = remoteSnapshot?.previousChunkCount || 0;
+    const hasLegacyProgressDoc = Boolean(remoteSnapshot?.hasLegacyProgressDoc);
+
+    if (estimatedSingleDocChars <= MAX_PROGRESS_SINGLE_DOC_CHARS) {
+      const syncPayload: Record<string, unknown> = {
+        userId,
+        srsItemsJson,
+        answersJson,
+        bookmarksJson,
+        lastSyncedAt: timestamp,
+        ...(merged.stats ? { stats: merged.stats } : {}),
+      };
+
+      try {
+        await setDoc(doc(db, 'users', userId, 'sync', 'progress'), syncPayload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, syncDocPath);
+      }
+
+      // Clean up previous partitioned docs if progress shrank back into single-doc threshold
+      if (previousChunkCount > 0) {
+        const cleanupDocIds = [
+          'progress_index',
+          ...Array.from({ length: previousChunkCount }, (_, idx) => `progress_chunk_${idx}`),
+        ];
+        for (let i = 0; i < cleanupDocIds.length; i += MAX_BATCH_WRITE_OPS) {
+          const slice = cleanupDocIds.slice(i, i + MAX_BATCH_WRITE_OPS);
+          const batch = writeBatch(db);
+          for (const docId of slice) {
+            batch.delete(doc(db, 'users', userId, 'sync', docId));
+          }
+          try {
+            await batch.commit();
+          } catch (cleanupErr: unknown) {
+            console.warn('[Firebase] Non-fatal error cleaning up previous partitioned progress docs:', cleanupErr);
+          }
+        }
+      }
+    } else {
+      const envelope: PartitionedProgressPayload = {
+        ...(merged.stats ? { stats: merged.stats } : {}),
+        srsItems: merged.srsItems,
+        answers: merged.answers,
+        bookmarks: merged.bookmarks,
+      };
+      const serialized = JSON.stringify(envelope);
+      const totalChunks = Math.max(1, Math.ceil(serialized.length / MAX_PROGRESS_CHUNK_CHARS));
+
+      const writeOps: Array<{ docId: string; data: Record<string, unknown> }> = [];
+      for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        writeOps.push({
+          docId: `progress_chunk_${chunkIdx}`,
+          data: {
+            userId,
+            lastSyncedAt: timestamp,
+            chunkIndex: chunkIdx,
+            totalChunks,
+            payload: serialized.slice(
+              chunkIdx * MAX_PROGRESS_CHUNK_CHARS,
+              (chunkIdx + 1) * MAX_PROGRESS_CHUNK_CHARS
+            ),
+          },
+        });
+      }
+
+      writeOps.push({
+        docId: 'progress_index',
+        data: {
+          userId,
+          lastSyncedAt: timestamp,
+          totalChunks,
+          ...(merged.stats ? { stats: merged.stats } : {}),
+        },
+      });
+
+      for (let i = 0; i < writeOps.length; i += MAX_BATCH_WRITE_OPS) {
+        const slice = writeOps.slice(i, i + MAX_BATCH_WRITE_OPS);
+        const batch = writeBatch(db);
+        for (const op of slice) {
+          batch.set(doc(db, 'users', userId, 'sync', op.docId), op.data);
+        }
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, progressIndexPath);
+        }
+      }
+
+      // Clean up stale extra chunks and legacy single-doc progress after partitioned commit succeeds
+      const deleteDocIds: string[] = [];
+      for (let idx = totalChunks; idx < previousChunkCount; idx++) {
+        deleteDocIds.push(`progress_chunk_${idx}`);
+      }
+      if (hasLegacyProgressDoc) {
+        deleteDocIds.push('progress');
+      }
+
+      for (let i = 0; i < deleteDocIds.length; i += MAX_BATCH_WRITE_OPS) {
+        const slice = deleteDocIds.slice(i, i + MAX_BATCH_WRITE_OPS);
+        const batch = writeBatch(db);
+        for (const docId of slice) {
+          batch.delete(doc(db, 'users', userId, 'sync', docId));
+        }
+        try {
+          await batch.commit();
+        } catch (cleanupErr: unknown) {
+          console.warn('[Firebase] Non-fatal error cleaning up stale progress chunks:', cleanupErr);
+        }
+      }
     }
   }
 
-  return { success: true, lastSyncedAt: timestamp };
+  return {
+    success: true,
+    lastSyncedAt: timestamp,
+    ...(mergedProgressResult ? { mergedProgress: mergedProgressResult } : {}),
+  };
 }
 
 /**
- * Loads cloud data from Firestore for the given user ID
+ * Loads cloud data from Firestore for the given user ID,
+ * transparently supporting both the partitioned format (progress_index + progress_chunk_<n>)
+ * and the legacy single-document format (sync/progress).
  */
 export async function loadUserDataFromFirestore(userId: string): Promise<SyncedCloudData | null> {
   const userDocPath = `users/${userId}`;
-  const syncDocPath = `users/${userId}/sync/progress`;
 
   let profileData: Partial<UserAccount> | null = null;
-  let syncData: any = null;
-
   try {
     const profileSnap = await getDoc(doc(db, 'users', userId));
     if (profileSnap.exists()) {
@@ -221,52 +606,19 @@ export async function loadUserDataFromFirestore(userId: string): Promise<SyncedC
     handleFirestoreError(error, OperationType.GET, userDocPath);
   }
 
-  try {
-    const syncSnap = await getDoc(doc(db, 'users', userId, 'sync', 'progress'));
-    if (syncSnap.exists()) {
-      syncData = syncSnap.data();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, syncDocPath);
-  }
+  const progressSnapshot = await loadProgressSnapshotFromFirestore(userId);
 
-  if (!profileData && !syncData) {
+  if (!profileData && !progressSnapshot) {
     return null;
-  }
-
-  let srsItems: Record<number, SRSItem> | undefined;
-  let answers: Record<number, UserAnswerRecord[]> | undefined;
-  let bookmarks: Record<number, UserBookmark> | undefined;
-
-  if (syncData?.srsItemsJson) {
-    try {
-      srsItems = JSON.parse(syncData.srsItemsJson);
-    } catch {
-      // ignore
-    }
-  }
-  if (syncData?.answersJson) {
-    try {
-      answers = JSON.parse(syncData.answersJson);
-    } catch {
-      // ignore
-    }
-  }
-  if (syncData?.bookmarksJson) {
-    try {
-      bookmarks = JSON.parse(syncData.bookmarksJson);
-    } catch {
-      // ignore
-    }
   }
 
   return {
     account: profileData || {},
-    stats: syncData?.stats || undefined,
-    srsItems,
-    answers,
-    bookmarks,
-    lastSyncedAt: syncData?.lastSyncedAt || profileData?.lastLoginAt,
+    stats: progressSnapshot?.progress.stats,
+    srsItems: progressSnapshot?.progress.srsItems,
+    answers: progressSnapshot?.progress.answers,
+    bookmarks: progressSnapshot?.progress.bookmarks,
+    lastSyncedAt: progressSnapshot?.lastSyncedAt || profileData?.lastLoginAt,
   };
 }
 
@@ -339,16 +691,16 @@ export async function syncDatabasesToFirestore(
   try {
     const prevSnap = await getDoc(doc(db, 'users', userId, 'sync', 'databases_index'));
     if (prevSnap.exists()) {
-      const prevData = prevSnap.data();
+      const prevData = prevSnap.data() as DatabasesIndexDoc;
       if (Array.isArray(prevData?.databaseIds)) {
-        previousDatabaseIds = prevData.databaseIds.filter((id: unknown) => typeof id === 'string');
+        previousDatabaseIds = prevData.databaseIds.filter((id: unknown): id is string => typeof id === 'string');
       }
       if (prevData?.chunkCounts && typeof prevData.chunkCounts === 'object') {
-        previousChunkCounts = prevData.chunkCounts as Record<string, number>;
+        previousChunkCounts = prevData.chunkCounts;
       }
     }
-  } catch {
-    // Non-fatal if index doesn't exist yet
+  } catch (err: unknown) {
+    console.warn('[Firebase] Could not read previous databases_index before sync:', err);
   }
 
   const databaseIds: string[] = [];
@@ -391,7 +743,7 @@ export async function syncDatabasesToFirestore(
         data: {
           userId,
           lastSyncedAt: timestamp,
-          dbId: database.id,
+          dbId: String(database.id || safeId).slice(0, 128),
           safeId,
           chunkIndex: chunkIdx,
           totalChunks,
@@ -456,8 +808,8 @@ export async function syncDatabasesToFirestore(
     }
     try {
       await batch.commit();
-    } catch {
-      // Ignore stale cleanup errors
+    } catch (cleanupErr: unknown) {
+      console.warn('[Firebase] Non-fatal error cleaning up stale database chunks:', cleanupErr);
     }
   }
 
@@ -468,34 +820,33 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
   if (!userId) return [];
 
   const indexDocPath = `users/${userId}/sync/databases_index`;
-  let indexData: any = null;
+  let indexData: DatabasesIndexDoc | null = null;
 
   try {
     const indexSnap = await getDoc(doc(db, 'users', userId, 'sync', 'databases_index'));
     if (!indexSnap.exists()) {
       return [];
     }
-    indexData = indexSnap.data();
-  } catch (error) {
+    indexData = indexSnap.data() as DatabasesIndexDoc;
+  } catch (error: unknown) {
     handleFirestoreError(error, OperationType.GET, indexDocPath);
   }
 
   const safeIds: string[] = Array.isArray(indexData?.databaseIds)
-    ? indexData.databaseIds.filter((id: unknown) => typeof id === 'string' && id.length > 0)
+    ? indexData.databaseIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
     : [];
 
   if (safeIds.length === 0) {
     return [];
   }
 
-  const fetchChunkData = async (chunkDocId: string) => {
+  const fetchChunkData = async (chunkDocId: string): Promise<DatabaseChunkDoc | null> => {
     const chunkDocPath = `users/${userId}/sync/${chunkDocId}`;
     try {
       const snap = await getDoc(doc(db, 'users', userId, 'sync', chunkDocId));
-      return snap.exists() ? snap.data() : null;
-    } catch (error) {
+      return snap.exists() ? (snap.data() as DatabaseChunkDoc) : null;
+    } catch (error: unknown) {
       handleFirestoreError(error, OperationType.GET, chunkDocPath);
-      return null;
     }
   };
 
@@ -517,7 +868,7 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
 
         const declaredTotal = Math.max(
           indexedChunkCount,
-          Number(firstChunkData?.totalChunks || indexedChunkCount)
+          Number(firstChunkData.totalChunks || indexedChunkCount)
         );
         chunks = chunkPayloads.map((data) => String(data?.payload || ''));
 
@@ -528,15 +879,15 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
             )
           );
           for (const extra of extraChunks) {
-            if (extra) chunks.push(String(extra?.payload || ''));
+            if (extra) chunks.push(String(extra.payload || ''));
           }
         }
       } else {
         const firstChunkData = await fetchChunkData(`db_${cleanSafeId}_0`);
         if (!firstChunkData) return null;
 
-        const totalChunks = Math.max(1, Number(firstChunkData?.totalChunks || 1));
-        chunks = [String(firstChunkData?.payload || '')];
+        const totalChunks = Math.max(1, Number(firstChunkData.totalChunks || 1));
+        chunks = [String(firstChunkData.payload || '')];
 
         if (totalChunks > 1) {
           const remainingChunks = await Promise.all(
@@ -545,7 +896,7 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
             )
           );
           for (const chunkData of remainingChunks) {
-            if (chunkData) chunks.push(String(chunkData?.payload || ''));
+            if (chunkData) chunks.push(String(chunkData.payload || ''));
           }
         }
       }
@@ -556,58 +907,16 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
         if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.questions)) {
           return parsed;
         }
-      } catch (err) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[Firebase] Falha ao reconstruir banco ${cleanSafeId}:`, err);
+        recordAppHealthIssue('storage', `Falha ao reconstruir banco na nuvem (${cleanSafeId}): ${msg}`);
       }
       return null;
     })
   );
 
   return results.filter((item): item is QuestionDatabase => item !== null);
-}
-
-export function mergeCloudDatabasesWithLocal(
-  localDatabases: QuestionDatabase[],
-  cloudDatabases: QuestionDatabase[]
-): QuestionDatabase[] {
-  if (!Array.isArray(cloudDatabases) || cloudDatabases.length === 0) {
-    return localDatabases;
-  }
-
-  const merged = [...localDatabases];
-  const byId = new Map<string, number>();
-  const byNormalizedSignature = new Map<string, number>();
-
-  merged.forEach((dbItem, index) => {
-    byId.set(dbItem.id, index);
-    const sig = `${(dbItem.name || '').trim().toLowerCase()}::${dbItem.questions?.length || 0}`;
-    byNormalizedSignature.set(sig, index);
-  });
-
-  for (const cloudDb of cloudDatabases) {
-    if (!cloudDb || !Array.isArray(cloudDb.questions) || cloudDb.questions.length === 0) continue;
-
-    const existingIdxById = byId.get(cloudDb.id);
-    if (existingIdxById !== undefined) {
-      // Keep default_main questions intact if local already has it, but update custom DB if cloud has more questions or newer name
-      const existing = merged[existingIdxById];
-      if (!existing.is_default && cloudDb.questions.length >= existing.questions.length) {
-        merged[existingIdxById] = cloudDb;
-      }
-      continue;
-    }
-
-    const sig = `${(cloudDb.name || '').trim().toLowerCase()}::${cloudDb.questions.length}`;
-    if (byNormalizedSignature.has(sig)) {
-      continue;
-    }
-
-    byId.set(cloudDb.id, merged.length);
-    byNormalizedSignature.set(sig, merged.length);
-    merged.push(cloudDb);
-  }
-
-  return merged;
 }
 
 // 8. Encrypted AI Keys Vault in Firestore (users/{userId}/sync/encrypted_keys)
@@ -653,11 +962,11 @@ export async function loadEncryptedKeysFromFirestore(
   try {
     const snap = await getDoc(doc(db, 'users', userId, 'sync', 'encrypted_keys'));
     if (!snap.exists()) return null;
-    const data = snap.data();
+    const data = snap.data() as EncryptedKeysRawDoc;
     if (
-      typeof data?.saltB64 === 'string' &&
-      typeof data?.ivB64 === 'string' &&
-      typeof data?.cipherB64 === 'string'
+      typeof data.saltB64 === 'string' &&
+      typeof data.ivB64 === 'string' &&
+      typeof data.cipherB64 === 'string'
     ) {
       return {
         userId: String(data.userId || userId),

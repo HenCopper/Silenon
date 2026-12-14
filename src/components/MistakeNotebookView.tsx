@@ -123,11 +123,11 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
     return (
       <div className="max-w-4xl mx-auto space-y-4 pt-3 sm:pt-4 pb-2 px-4 animate-in fade-in duration-200">
         {/* In-Session Header Bar */}
-        <div className="bg-surface border border-danger-border/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+        <div className="bg-surface border border-danger-border/50 rounded-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
           <div className="flex items-center gap-2.5">
             <button
               onClick={handleExitSession}
-              className="p-1.5 rounded-lg theme-btn-secondary hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer"
+              className="p-1.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer"
               title="Voltar à lista do Caderno de Erros"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -139,11 +139,11 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
                   <AlertTriangle className="w-3.5 h-3.5" />
                   Caderno de Erros
                 </span>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-lg bg-surface-subtle border border-border text-primary font-semibold">
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-control bg-surface-subtle text-primary font-semibold">
                   {safeIndex + 1} de {activeSessionList.length}
                 </span>
                 {isNowCorrect && (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-success-bg text-success border border-success-border flex items-center gap-1">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-control bg-success-bg text-success border border-success-border flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" />
                     Corrigida!
                   </span>
@@ -159,7 +159,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
             <button
               disabled={safeIndex <= 0}
               onClick={() => setActiveSessionIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : prev))}
-              className="p-2 rounded-lg border border-border bg-surface text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
+              className="p-2 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
               title="Questão com erro anterior"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -172,7 +172,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
                   prev !== null && prev < activeSessionList.length - 1 ? prev + 1 : prev
                 )
               }
-              className="p-2 rounded-lg border border-border bg-surface text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
+              className="p-2 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
               title="Próxima questão com erro"
             >
               <ChevronRight className="w-4 h-4" />
@@ -180,7 +180,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
 
             <button
               onClick={handleExitSession}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg theme-btn-secondary hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer"
             >
               Lista de Erros
             </button>
@@ -260,7 +260,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
           </div>
           <button
             onClick={onExit}
-            className="px-4 py-2 theme-btn-accent font-medium rounded-lg text-xs sm:text-sm transition-colors cursor-pointer"
+            className="px-4 py-2 theme-btn-accent font-medium rounded-control text-xs sm:text-sm transition-colors cursor-pointer"
           >
             Ir para Prática de Questões
           </button>
@@ -272,9 +272,9 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
   return (
     <div className="relative max-w-4xl mx-auto space-y-4 pt-3 sm:pt-4 pb-2 px-4">
       {/* Header Banner - Note: decorative icons are completely disabled during active questions so as not to distract study */}
-      <div className="bg-surface border border-danger-border rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="bg-surface border border-accent-subtle-border rounded-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-danger text-danger-contrast flex items-center justify-center shadow-xs shrink-0">
+          <div className="w-10 h-10 rounded-control bg-accent-subtle text-accent border border-accent-subtle-border flex items-center justify-center shadow-xs shrink-0">
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div>
@@ -282,7 +282,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
               Caderno de Erros
             </h2>
             <p className="text-xs text-secondary theme-text-secondary mt-0.5">
-              {errorQuestions.length} questões com erro para fixação e re-estudo.
+              {errorQuestions.length} questões com erro para revisão e re-estudo.
             </p>
           </div>
         </div>
@@ -291,7 +291,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
           <button
             id="zerar-erros-sequencia-btn"
             onClick={() => handleStartSession(0)}
-            className="px-4 py-2.5 bg-danger hover:opacity-90 text-danger-contrast font-semibold text-xs rounded-lg transition-colors flex items-center justify-center gap-2 self-start sm:self-center cursor-pointer shadow-xs"
+            className="px-4 py-2.5 theme-btn-accent font-semibold text-xs rounded-control transition-colors flex items-center justify-center gap-2 self-start sm:self-center cursor-pointer shadow-xs"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span>Zerar Erros em Sequência</span>
@@ -304,10 +304,10 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           <button
             onClick={() => setSelectedSubject('all')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
+            className={`px-3 py-1 rounded-control text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
               selectedSubject === 'all'
-                ? 'bg-accent text-accent-contrast border-transparent font-semibold shadow-xs'
-                : 'bg-surface text-secondary theme-text-secondary border-border hover:bg-surface-hover'
+                ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
+                : 'bg-surface text-secondary theme-text-secondary hover:bg-surface-hover'
             }`}
           >
             Todos ({errorQuestions.length})
@@ -318,10 +318,10 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
               <button
                 key={s}
                 onClick={() => setSelectedSubject(s)}
-                className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer ${
+                className={`px-3 py-1 rounded-control text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   selectedSubject === s
-                    ? 'bg-accent text-accent-contrast border-transparent font-semibold shadow-xs'
-                    : 'bg-surface text-secondary theme-text-secondary border-border hover:bg-surface-hover'
+                    ? 'bg-accent text-accent-contrast font-semibold shadow-xs'
+                    : 'bg-surface text-secondary theme-text-secondary hover:bg-surface-hover'
                 }`}
               >
                 {s} ({count})
@@ -338,11 +338,11 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
           return (
             <div
               key={q.sequence_id}
-              className="theme-card border border-border rounded-xl p-5 transition-colors space-y-2.5"
+              className="theme-card rounded-card p-5 transition-colors space-y-2.5 shadow-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 bg-surface-subtle text-primary theme-text-primary border border-border font-mono font-semibold rounded-lg">
+                  <span className="px-2 py-0.5 bg-surface-subtle text-primary theme-text-primary font-mono font-semibold rounded-control">
                     #{q.sequence_id}
                   </span>
                   <span className="font-semibold text-primary theme-text-primary">{q.metadata.subject}</span>
@@ -350,12 +350,12 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-danger font-medium text-xs bg-danger-bg px-2.5 py-1 rounded-lg border border-danger-border">
+                  <span className="text-danger font-medium text-xs bg-danger-bg px-2.5 py-1 rounded-control">
                     Sua marcação anterior: <span className="font-mono font-bold">{ans?.selected_letter || '—'}</span>
                   </span>
                   <button
                     onClick={() => handleStartSession(idx)}
-                    className="flex items-center gap-1 px-3 py-1 theme-btn-accent font-medium rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
+                    className="flex items-center gap-1 px-3 py-1 theme-btn-accent font-medium rounded-control text-xs transition-colors shadow-xs cursor-pointer"
                   >
                     <span>Resolver</span>
                     <ArrowRight className="w-3 h-3" />

@@ -280,7 +280,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
           <a
             href={returnHref}
             onClick={handleBackToApp}
-            className="px-3 py-2 rounded-xl bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-semibold"
+            className="px-3 py-2 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-semibold"
             title="Retornar exatamente para onde você estava no Silenon"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-accent" />
@@ -292,7 +292,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
             <button
               type="button"
               onClick={() => setIsThemeMenuOpen((prev) => !prev)}
-              className="p-2.5 rounded-xl bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-medium"
+              className="p-2.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-medium"
               title="Alternar tema visual"
               aria-label="Configurações de tema"
             >
@@ -301,7 +301,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
             </button>
 
             {isThemeMenuOpen && (
-              <div className="absolute right-0 mt-2 w-44 rounded-xl bg-surface border border-border shadow-xl p-1.5 z-50 space-y-1">
+              <div className="absolute right-0 mt-2 w-44 rounded-card bg-surface border border-border shadow-xl p-1.5 z-50 space-y-1">
                 {THEME_OPTIONS.map((opt) => {
                   const isActive = theme === opt.id;
                   return (
@@ -309,7 +309,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => handleSelectTheme(opt.id)}
-                      className={`w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      className={`w-full px-3 py-2 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-accent text-accent-contrast font-semibold'
                           : 'text-secondary hover:text-primary hover:bg-surface-hover'
@@ -332,7 +332,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
       {/* Central Content Area */}
       <div className="flex-1 flex items-center justify-center py-6 px-4">
         <main className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl mx-auto">
-          <div className="theme-card rounded-2xl border border-border bg-surface p-6 sm:p-8 shadow-lg space-y-6">
+          <div className="theme-card rounded-card border border-border bg-surface p-6 sm:p-8 shadow-lg space-y-6">
           {!activeAction ? (
             <>
               <div className="text-center space-y-1.5 max-w-xl mx-auto">
@@ -349,7 +349,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectAction('rating')}
-                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
                   <div className={WATERMARK_WRAPPER}>
                     <Star className={WATERMARK_ICON} />
@@ -367,7 +367,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectAction('bug')}
-                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
                   <div className={WATERMARK_WRAPPER}>
                     <Bug className={WATERMARK_ICON} />
@@ -385,7 +385,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectAction('contact')}
-                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-xl border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
+                  className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
                   <div className={WATERMARK_WRAPPER}>
                     <MessageSquare className={WATERMARK_ICON} />
@@ -407,7 +407,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   href={OFFICIAL_INSTAGRAM_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="py-2.5 px-5 rounded-xl border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="py-2.5 px-5 rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <span>Rede Social Oficial (@silenon.app)</span>
                   <ExternalLink className="w-3.5 h-3.5 text-accent" />
@@ -446,7 +446,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSelectAction(null)}
-                    className="mt-2 px-4 py-2 rounded-xl theme-btn-accent text-xs font-semibold cursor-pointer"
+                    className="mt-2 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold cursor-pointer"
                   >
                     Voltar ao início
                   </button>
@@ -464,7 +464,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                             key={star}
                             type="button"
                             onClick={() => setRating(star)}
-                            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                            className={`p-2 rounded-control border transition-all cursor-pointer ${
                               star <= rating
                                 ? 'bg-accent-subtle border-accent text-accent scale-105'
                                 : 'bg-surface-subtle border-border text-muted hover:text-secondary'
@@ -494,7 +494,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                             ? 'Ex: Questão 42, imagem ou ZIP'
                             : 'Ex: Sugestão, dúvida ou parceria'
                         }
-                        className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
+                        className="w-full px-3 py-2 text-xs sm:text-sm rounded-control theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
                       />
                     </div>
                   )}
@@ -518,7 +518,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                           ? 'Descreva o que aconteceu e como reproduzir o problema...'
                           : 'Escreva sua mensagem para o desenvolvedor...'
                       }
-                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent resize-y"
+                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-control theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent resize-y"
                     />
                   </div>
 
@@ -531,12 +531,12 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                       value={contactInfo}
                       onChange={(e) => setContactInfo(e.target.value)}
                       placeholder="Ex: seu@email.com ou (11) 99999-9999"
-                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
+                      className="w-full px-3 py-2 text-xs sm:text-sm rounded-control theme-input bg-surface-subtle border border-border text-primary focus:outline-hidden focus:border-accent"
                     />
                   </div>
 
                   {submitError && (
-                    <div className="p-3 rounded-xl bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
+                    <div className="p-3 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <span>{submitError}</span>
                     </div>
@@ -545,7 +545,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full py-2.5 px-4 rounded-xl theme-btn-accent text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    className="w-full py-2.5 px-4 rounded-control theme-btn-accent text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     {isSubmitting ? (
                       <>
@@ -565,7 +565,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
           )}
           </div>
           {/* Technical Build Info */}
-          <div className="mt-4 p-3.5 rounded-xl border border-border bg-surface flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="mt-4 p-3.5 rounded-card border border-border bg-surface flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-[11px] font-medium text-muted theme-text-muted">
                 Assinatura de Build:
@@ -577,7 +577,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 {APP_BUILD_ID}
               </span>
             </div>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border shrink-0">
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-pill bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border shrink-0">
               v{APP_VERSION}
             </span>
           </div>

@@ -4,13 +4,38 @@ interface IconProps {
   className?: string;
 }
 
+/**
+ * Strive brand outline icon: 4-point Gemini star in thin outline matching Lucide icons.
+ */
+export const StriveIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    xmlns="http://www.w3.org/2000/svg"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={`shrink-0 ${className}`}
+    aria-hidden="true"
+  >
+    <path d="M12 2.5C12.7 7.3 16.7 11.3 21.5 12C16.7 12.7 12.7 16.7 12 21.5C11.3 16.7 7.3 12.7 2.5 12C7.3 11.3 11.3 7.3 12 2.5Z" />
+  </svg>
+);
+
+/**
+ * Inline 4-point Gemini sparkle icon (100% offline, zero external assets).
+ */
 export const GeminiIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
-  <img
-    src="/assets/aistudio/google-gemini-icon_cda2df66.svg"
-    alt="Google Gemini"
+  <svg
+    viewBox="0 0 24 24"
+    xmlns="http://www.w3.org/2000/svg"
+    fill="currentColor"
     className={className}
     aria-hidden="true"
-  />
+  >
+    <path d="M12 2C12.7 7.1 16.9 11.3 22 12C16.9 12.7 12.7 16.9 12 22C11.3 16.9 7.1 12.7 2 12C7.1 11.3 11.3 7.1 12 2Z" />
+  </svg>
 );
 
 export const GroqIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (

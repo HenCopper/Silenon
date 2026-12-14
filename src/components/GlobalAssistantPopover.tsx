@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Question, UserAnswerRecord, UserStatistics } from '../types/question';
-import { GeminiIcon } from './icons/BrandIcons';
+import { StriveIcon } from './icons/BrandIcons';
 import { DraggableModeSwitcher, SwitcherTabItem } from './DraggableModeSwitcher';
 import {
   getAccumulatedTokens,
@@ -1709,7 +1709,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                 onClose();
               }
             }}
-            className="fixed inset-0 z-50 w-screen h-[100dvh] flex flex-col bg-canvas overflow-hidden"
+            className="fixed inset-0 z-50 w-full h-[100dvh] flex flex-col bg-canvas overflow-hidden"
           >
             {/* Smart Header with Mobile Drag-to-Close & Reused DraggableModeSwitcher */}
             <header
@@ -1718,17 +1718,16 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                   dragControls.start(e);
                 }
               }}
-              className="w-full bg-surface border-b border-border shrink-0 shadow-2xs touch-none select-none cursor-grab active:cursor-grabbing overflow-y-auto"
-              style={{ scrollbarGutter: 'stable' }}
+              className="relative z-20 w-full bg-surface shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
             >
               <div className="max-w-4xl mx-auto w-full px-4 pt-2 pb-2.5 space-y-2">
                 {/* Subtle drag handle indicator on mobile */}
-                <div className="w-10 h-1 rounded-full bg-border mx-auto sm:hidden" />
+                <div className="w-10 h-1 rounded-pill bg-border mx-auto sm:hidden" />
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-surface border border-border flex items-center justify-center shrink-0 shadow-2xs">
-                      <GeminiIcon className="w-4 h-4" />
+                    <div className="w-8 h-8 rounded-control bg-surface border border-border text-primary flex items-center justify-center shrink-0 shadow-2xs">
+                      <StriveIcon className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <h2 className="text-sm sm:text-base font-bold text-primary theme-text-primary truncate">
@@ -1746,20 +1745,20 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                     {activeTab === 'chat' && chatMessages.length > 0 && (
                       <div data-clear-chat-area="true" className="flex items-center gap-1">
                         {isConfirmingClearChat ? (
-                          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-elevated border border-border text-xs">
+                          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-control bg-surface-elevated border border-border text-xs">
                             <span className="text-secondary text-[11px]">Apagar tudo?</span>
                             <button
                               type="button"
                               onClick={handleClearAllChat}
                               disabled={isSendingChat}
-                              className="px-2 py-0.5 rounded-md bg-danger-bg text-danger hover:opacity-90 font-semibold text-[11px] transition-opacity cursor-pointer disabled:opacity-40"
+                              className="px-2 py-0.5 rounded-control bg-danger-bg text-danger hover:opacity-90 font-semibold text-[11px] transition-opacity cursor-pointer disabled:opacity-40"
                             >
                               Confirmar
                             </button>
                             <button
                               type="button"
                               onClick={() => setIsConfirmingClearChat(false)}
-                              className="px-1.5 py-0.5 rounded-md text-muted hover:text-primary text-[11px] transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 rounded-control text-muted hover:text-primary text-[11px] transition-colors cursor-pointer"
                             >
                               Cancelar
                             </button>
@@ -1771,7 +1770,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             disabled={isSendingChat}
                             title="Apagar histórico do chat"
                             aria-label="Limpar chat"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-danger border border-border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-danger border border-border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Limpar chat</span>
@@ -1786,7 +1785,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         onClose();
                         onOpenBYOKModal();
                       }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer"
                       aria-label="Chaves de acesso gratuitas (Google e Groq)"
                     >
                       <KeyRound className="w-3.5 h-3.5 text-accent" />
@@ -1796,7 +1795,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                      className="p-1.5 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                       aria-label="Fechar"
                     >
                       <X className="w-4 h-4" />
@@ -1813,11 +1812,19 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                   />
                 </div>
               </div>
+              <div
+                aria-hidden="true"
+                className="absolute top-full inset-x-0 h-8 pointer-events-none"
+                style={{
+                  background:
+                    'linear-gradient(to bottom, var(--theme-surface) 0%, transparent 100%)',
+                }}
+              />
             </header>
 
             {/* Error Banner */}
             {errorBanner && (
-              <div className="w-full bg-danger-bg border-b border-border text-danger text-xs px-4 py-2 shrink-0">
+              <div className="relative z-30 w-full bg-danger-bg border-b border-border text-danger text-xs px-4 py-2 shrink-0">
                 <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -1845,7 +1852,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                 className="relative flex-1 flex flex-col min-h-0 overflow-hidden"
               >
                 {isDraggingFiles && (
-                  <div className="absolute inset-3 z-40 rounded-2xl bg-surface/90 border-2 border-dashed border-accent text-primary flex flex-col items-center justify-center gap-2 pointer-events-none select-none shadow-sm">
+                  <div className="absolute inset-3 z-40 rounded-card bg-surface/90 border-2 border-dashed border-accent text-primary flex flex-col items-center justify-center gap-2 pointer-events-none select-none shadow-sm">
                     <Paperclip className="w-6 h-6 text-accent" />
                     <span className="text-xs sm:text-sm font-semibold text-primary">
                       Solte a imagem ou arquivo aqui para anexar
@@ -1858,7 +1865,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                   className="flex-1 overflow-y-auto"
                   style={{ scrollbarGutter: 'stable' }}
                 >
-                  <div className="max-w-4xl mx-auto w-full px-4 py-4 sm:py-6 space-y-4">
+                  <div className="max-w-4xl mx-auto w-full px-4 pt-6 sm:pt-8 pb-28 sm:pb-32 space-y-4">
                     {hiddenEarlierMessagesCount > 0 && (
                       <div className="flex justify-center">
                         <button
@@ -1867,14 +1874,14 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             skipNextAutoScrollRef.current = true;
                             setVisibleChatCount((prev) => prev + 30);
                           }}
-                          className="px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer shadow-2xs"
+                          className="px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium transition-colors cursor-pointer shadow-2xs"
                         >
                           Carregar anteriores ({hiddenEarlierMessagesCount})
                         </button>
                       </div>
                     )}
                     {chatMessages.length === 0 ? (
-                      <div className="w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] p-5 sm:p-6 rounded-2xl bg-surface border border-border space-y-3.5 shadow-xs">
+                      <div className="w-full max-w-2xl p-5 sm:p-6 rounded-card bg-surface border border-border space-y-3.5 shadow-xs">
                         <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-primary">
                           <span>Bem-vindo ao Modo Strive!</span>
                         </div>
@@ -1887,7 +1894,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                               key={idx}
                               type="button"
                               onClick={() => handleSendChatMessage(undefined, suggestion)}
-                              className="text-left text-xs px-3 py-2 rounded-xl bg-surface-subtle hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
+                              className="text-left text-xs px-3 py-2 rounded-control bg-surface-subtle hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
                             >
                               “{suggestion}”
                             </button>
@@ -1922,7 +1929,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                       displayedChatMessages[displayedChatMessages.length - 1]?.role !==
                         'assistant' && (
                         <div className="flex flex-col items-start w-full">
-                          <div className="w-[calc(100%-6rem)] sm:w-[calc(100%-7rem)] rounded-2xl p-4 bg-surface border border-border shadow-xs flex items-center gap-2.5 text-xs text-secondary">
+                          <div className="w-fit max-w-[85%] rounded-card p-4 bg-surface border border-border shadow-xs flex items-center gap-2.5 text-xs text-secondary">
                             <Loader2 className="w-4 h-4 animate-spin text-accent shrink-0" />
                             <span className="font-mono font-medium text-primary">
                               {liveStatusWithModel}
@@ -1935,8 +1942,17 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                   </div>
                 </div>
 
-                {/* Barra de Envio Fixa no Rodapé Alinhada sob max-w-4xl mx-auto w-full px-4 */}
-                <div className="relative w-full shrink-0">
+                {/* Barra de Envio Flutuante no Rodapé com Fade Forte */}
+                <div className="absolute bottom-0 inset-x-0 z-20 pointer-events-none">
+                  <div
+                    aria-hidden="true"
+                    className="absolute bottom-0 inset-x-0 h-24 pointer-events-none"
+                    style={{
+                      background:
+                        'linear-gradient(to top, var(--theme-surface) 0%, var(--theme-surface) 65%, transparent 100%)',
+                    }}
+                  />
+
                   <StriveQuotaPopover
                     isOpen={isLiquidPopoverOpen}
                     menuRef={liquidPopoverMenuRef}
@@ -1948,14 +1964,11 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                     onToggleHighModels={handleToggleHighModels}
                   />
 
-                  <footer
-                    className="w-full bg-surface border-t border-border shrink-0 shadow-xs overflow-y-auto"
-                    style={{ scrollbarGutter: 'stable' }}
-                  >
+                  <footer className="relative z-10 w-full bg-transparent pointer-events-none">
                     <div className="max-w-4xl mx-auto w-full px-4">
                       {/* Live Status Bar Above Input (Always showing active model name) */}
                       {liveStatusWithModel && (
-                        <div className="pt-2 pb-1 flex items-center gap-2 text-[11px] font-mono text-accent">
+                        <div className="pt-2 pb-1 flex items-center gap-2 text-[11px] font-mono text-accent pointer-events-auto">
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
                           <span>{liveStatusWithModel}</span>
                         </div>
@@ -1963,10 +1976,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
                       {/* Compact Quote Citation Chip (Gemini / AI-Search style) */}
                       {quotedSelection && (
-                        <div className="pt-2.5 pb-0.5 flex items-center">
+                        <div className="pt-2 pb-0.5 flex items-center pointer-events-auto">
                           <div
                             title={quotedSelection}
-                            className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-surface-subtle border border-border text-xs text-secondary max-w-full shadow-2xs"
+                            className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-pill bg-surface-subtle border border-border text-xs text-secondary max-w-full shadow-2xs"
                           >
                             <span
                               className="text-accent font-semibold shrink-0 leading-none"
@@ -1980,7 +1993,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             <button
                               type="button"
                               onClick={() => setQuotedSelection(null)}
-                              className="p-0.5 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
+                              className="p-0.5 rounded-pill hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
                               aria-label="Remover citação selecionada"
                               title="Remover trecho citado"
                             >
@@ -1992,17 +2005,17 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
 
                       {/* Compact Preview Chips for Pending Image/Audio Attachments */}
                       {pendingAttachments.length > 0 && (
-                        <div className="pt-2.5 pb-0.5 flex flex-wrap items-center gap-2">
+                        <div className="pt-2 pb-0.5 flex flex-wrap items-center gap-2 pointer-events-auto">
                           {pendingAttachments.map((att) => (
                             <div
                               key={att.id}
-                              className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-xl bg-surface-subtle border border-border text-xs text-primary max-w-[220px]"
+                              className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-pill bg-surface-subtle border border-border text-xs text-primary max-w-[220px]"
                             >
                               {att.previewUrl ? (
                                   <img
                                     src={att.previewUrl}
                                     alt={att.name}
-                                    className="w-6 h-6 rounded-lg object-cover border border-border shrink-0"
+                                    className="w-6 h-6 rounded-control object-cover border border-border shrink-0"
                                   />
                                 ) : (
                                   <Volume2 className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -2013,7 +2026,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveAttachment(att.id)}
-                                  className="p-0.5 rounded-lg hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
+                                  className="p-0.5 rounded-pill hover:bg-surface-hover text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
                                   aria-label={`Remover ${att.name}`}
                                 >
                                   <X className="w-3 h-3" />
@@ -2023,10 +2036,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           </div>
                         )}
 
-                      {/* Chat Input Bar Aligned with 2-line auto-scrolling textarea and uniform h-[52px] controls */}
+                      {/* Chat Input Bar with proportional 36x36 action buttons and compact Send button */}
                       <form
                         onSubmit={(e) => handleSendChatMessage(e)}
-                        className="py-3 flex items-stretch gap-2 w-full"
+                        className="py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-end gap-1.5 sm:gap-2 w-full pointer-events-auto"
                       >
                         <input
                           ref={fileInputRef}
@@ -2040,7 +2053,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                         <button
                           type="button"
                           onClick={handleToggleVoiceInput}
-                          className={`w-[52px] h-[52px] rounded-xl border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
+                          className={`w-9 h-9 rounded-control border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
                             isListeningVoice
                               ? 'bg-danger text-danger-contrast border-transparent animate-pulse'
                               : 'bg-surface hover:bg-surface-hover text-secondary border-border'
@@ -2050,19 +2063,19 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           }
                         >
                           {isListeningVoice ? (
-                            <MicOff className="w-4 h-4" />
+                            <MicOff className="w-3.5 h-3.5" />
                           ) : (
-                            <Mic className="w-4 h-4" />
+                            <Mic className="w-3.5 h-3.5" />
                           )}
                         </button>
 
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="w-[52px] h-[52px] rounded-xl border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                          className="w-9 h-9 rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary transition-colors cursor-pointer shrink-0 flex items-center justify-center"
                           aria-label="Anexar imagem ou arquivo de áudio"
                         >
-                          <Paperclip className="w-4 h-4" />
+                          <Paperclip className="w-3.5 h-3.5" />
                         </button>
 
                         {/* Compact Square <ChevronsUp /> Button with Fluid Fill & Popover */}
@@ -2070,7 +2083,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                           <button
                             type="button"
                             onClick={() => setIsLiquidPopoverOpen((prev) => !prev)}
-                            className={`w-[52px] h-[52px] rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-center ${
+                            className={`w-9 h-9 rounded-control border transition-all cursor-pointer relative overflow-hidden flex items-center justify-center ${
                               isHighModelEffective
                                 ? 'border-accent text-accent shadow-2xs bg-surface'
                                 : 'bg-surface hover:bg-surface-hover text-secondary border-border'
@@ -2100,13 +2113,13 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                                 </motion.svg>
                               )}
                             </div>
-                            <ChevronsUp className="w-4 h-4 relative z-10" />
+                            <ChevronsUp className="w-3.5 h-3.5 relative z-10" />
                           </button>
                         </div>
 
                         <textarea
                           ref={chatInputRef}
-                          rows={2}
+                          rows={1}
                           value={inputText}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -2121,7 +2134,7 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             }
                           }}
                           placeholder="Tire dúvidas sobre suas questões ou peça um plano de estudo..."
-                          className="flex-1 min-w-0 min-h-[52px] max-h-[52px] px-3.5 py-2 text-xs sm:text-sm rounded-xl theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-relaxed overflow-y-auto"
+                          className="flex-1 min-w-0 min-h-[40px] max-h-[88px] px-3 py-2 text-xs sm:text-sm rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent resize-none leading-snug overflow-y-auto"
                         />
 
                         <button
@@ -2130,10 +2143,10 @@ export const GlobalAssistantPopover: React.FC<GlobalAssistantPopoverProps> = ({
                             isSendingChat ||
                             (!inputText.trim() && !quotedSelection && pendingAttachments.length === 0)
                           }
-                          className="w-[5.5rem] sm:w-[6.5rem] h-[52px] inline-flex items-center justify-center gap-1.5 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 shrink-0"
+                          className="h-9 px-3.5 inline-flex items-center justify-center gap-1.5 rounded-control theme-btn-accent text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 shrink-0"
                         >
                           {isSendingChat ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <Send className="w-3.5 h-3.5" />
                           )}

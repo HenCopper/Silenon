@@ -30,11 +30,16 @@ export class OttoWhiteboardErrorBoundary extends React.Component<
       if (typeof document === 'undefined') return null;
       return createPortal(
         <div className="fixed inset-0 z-[52] flex items-center justify-center bg-bg/90 p-4 select-none">
-          <div className="max-w-sm w-full rounded-2xl border border-border bg-surface p-5 shadow-2xl space-y-3 text-center">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="otto-whiteboard-error-title"
+            className="max-w-sm w-full rounded-2xl border border-border bg-surface p-5 shadow-2xl space-y-3 text-center"
+          >
             <div className="mx-auto w-10 h-10 rounded-xl bg-danger-bg border border-danger-border text-danger flex items-center justify-center">
               <AlertCircle className="w-5 h-5" />
             </div>
-            <h3 className="text-sm font-bold text-primary">
+            <h3 id="otto-whiteboard-error-title" className="text-sm font-bold text-primary">
               Não foi possível exibir a Lousa ao Vivo
             </h3>
             <p className="text-xs text-secondary leading-relaxed">
@@ -47,7 +52,7 @@ export class OttoWhiteboardErrorBoundary extends React.Component<
                 this.setState({ hasError: false });
                 this.props.onClose();
               }}
-              className="w-full py-2 px-4 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer"
+              className="w-full py-2 px-4 rounded-xl theme-btn-accent text-xs font-semibold transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
             >
               Fechar lousa
             </button>
