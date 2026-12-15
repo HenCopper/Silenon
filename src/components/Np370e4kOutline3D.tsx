@@ -135,6 +135,19 @@ interface ProjectedLaptopScene {
   codeViewportQuadPoints: string;
   headerQuadPoints: string;
   headerBorderLine: readonly [Vec2, Vec2] | null;
+  keyboardTargets: ProjectedKeyboardTargets;
+}
+
+export interface NormalizedPoint2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface ProjectedKeyboardTargets {
+  readonly left: NormalizedPoint2D;
+  readonly right: NormalizedPoint2D;
+  readonly viewBoxWidth: number;
+  readonly viewBoxHeight: number;
 }
 
 export interface ScreenQuad2D {
@@ -328,6 +341,15 @@ export function computeProjectedScreenQuad(options?: {
     screenQuad: scene.screenQuad,
     screenQuadPoints: scene.screenQuadPoints,
   };
+}
+
+export function projectLaptopKeyboardTargets(
+  azimuthDeg = 30,
+  elevationDeg = 20,
+  lidAngleDeg = 106,
+  showTable = true
+): ProjectedKeyboardTargets {
+  return projectLaptopScene(azimuthDeg, elevationDeg, lidAngleDeg, showTable).keyboardTargets;
 }
 
 const vSub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -1258,6 +1280,25 @@ function projectLaptopScene(
     ];
   };
 
+  const projectNormalized = (p: Vec3): NormalizedPoint2D => {
+    const r = cam.projectRaw(p);
+    const px = viewBoxWidth * 0.5 + (r[0] - midX) * scale;
+    const py = viewBoxHeight * 0.5 - (r[1] - midY) * scale;
+    return {
+      x: Number((px / viewBoxWidth).toFixed(5)),
+      y: Number((py / viewBoxHeight).toFixed(5)),
+    };
+  };
+
+  // True 3D points on the top surface of the QWERTY / home-row keys (above tabletop & palmrest)
+  const yKeyTop = DIM.Y_DECK + yOffset + 1.37;
+  const keyboardTargets: ProjectedKeyboardTargets = {
+    left: projectNormalized([-62, yKeyTop, -22]),
+    right: projectNormalized([26, yKeyTop, -20]),
+    viewBoxWidth,
+    viewBoxHeight,
+  };
+
   const projectConvexSolid = (solid: ConvexSolid): ProjectedSolidPaths => {
     const p2 = solid.verts.map(proj);
     const vis = solid.faces.map((f) => cam.isFacing(f.center, f.normal));
@@ -1886,6 +1927,7 @@ function projectLaptopScene(
     codeViewportQuadPoints,
     headerQuadPoints,
     headerBorderLine,
+    keyboardTargets,
   };
 }
 

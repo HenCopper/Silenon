@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import { ProtagonistAction, ProtagonistAvatar } from './characters/ProtagonistAvatar';
-import { Np370e4kOutline3D } from './Np370e4kOutline3D';
+import {
+  NormalizedPoint2D,
+  Np370e4kOutline3D,
+  projectLaptopKeyboardTargets,
+} from './Np370e4kOutline3D';
 import {
   compileCodeSnippetTimeline,
   evaluateCodeSnippetFrame,
@@ -14,6 +18,41 @@ export interface MapPreviewViewProps {
 }
 
 const FRAME_UPDATE_INTERVAL_MS = 45;
+const LAPTOP_AZIMUTH_DEG = 38;
+const LAPTOP_ELEVATION_DEG = 20;
+const LAPTOP_LID_ANGLE_DEG = 106;
+
+// Exact stage ratios matching the aspect-[1200/1240] container, w-[46%] laptop (right-0 bottom-0),
+// and w-[74%] Otto (left-[2%] bottom-[0.2%]) with 0..120 x 0..166 SVG viewBox.
+const STAGE_ASPECT_HEIGHT = 1240 / 1200;
+const LAPTOP_WIDTH_RATIO = 0.46;
+const LAPTOP_LEFT_RATIO = 1 - LAPTOP_WIDTH_RATIO;
+const OTTO_WIDTH_RATIO = 0.74;
+const OTTO_LEFT_RATIO = 0.02;
+const OTTO_BOTTOM_OFFSET_RATIO = 0.002;
+const OTTO_VIEWBOX_W = 120;
+const OTTO_VIEWBOX_H = 166;
+
+function mapLaptopPointToOttoViewBox(
+  point: NormalizedPoint2D,
+  laptopViewBoxWidth: number,
+  laptopViewBoxHeight: number
+): { x: number; y: number } {
+  const laptopHeightRatio = LAPTOP_WIDTH_RATIO * (laptopViewBoxHeight / laptopViewBoxWidth);
+  const laptopTopRatio = STAGE_ASPECT_HEIGHT - laptopHeightRatio;
+
+  const ottoHeightRatio = OTTO_WIDTH_RATIO * (OTTO_VIEWBOX_H / OTTO_VIEWBOX_W);
+  const ottoBottomRatio = STAGE_ASPECT_HEIGHT * (1 - OTTO_BOTTOM_OFFSET_RATIO);
+  const ottoTopRatio = ottoBottomRatio - ottoHeightRatio;
+
+  const stageX = LAPTOP_LEFT_RATIO + point.x * LAPTOP_WIDTH_RATIO;
+  const stageY = laptopTopRatio + point.y * laptopHeightRatio;
+
+  return {
+    x: Number((((stageX - OTTO_LEFT_RATIO) / OTTO_WIDTH_RATIO) * OTTO_VIEWBOX_W).toFixed(2)),
+    y: Number((((stageY - ottoTopRatio) / ottoHeightRatio) * OTTO_VIEWBOX_H).toFixed(2)),
+  };
+}
 
 export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice }) => {
   const prefersReducedMotion = Boolean(useReducedMotion());
@@ -68,6 +107,27 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
   const ottoArmsMode: 'typing' | 'resting' = isTyping ? 'typing' : 'resting';
   const ottoHipBendDeg = isTyping ? 4 : 0;
 
+  const typingHandTargets = useMemo(() => {
+    const projected = projectLaptopKeyboardTargets(
+      LAPTOP_AZIMUTH_DEG,
+      LAPTOP_ELEVATION_DEG,
+      LAPTOP_LID_ANGLE_DEG,
+      true
+    );
+    return {
+      left: mapLaptopPointToOttoViewBox(
+        projected.left,
+        projected.viewBoxWidth,
+        projected.viewBoxHeight
+      ),
+      right: mapLaptopPointToOttoViewBox(
+        projected.right,
+        projected.viewBoxWidth,
+        projected.viewBoxHeight
+      ),
+    };
+  }, []);
+
   return (
     <section
       aria-labelledby="map-preview-heading"
@@ -93,9 +153,9 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
               cursorColIndex={screenFrame.cursorColIndex}
               prefersReducedMotion={prefersReducedMotion}
               showTable={true}
-              azimuthDeg={30}
-              elevationDeg={20}
-              lidAngleDeg={106}
+              azimuthDeg={LAPTOP_AZIMUTH_DEG}
+              elevationDeg={LAPTOP_ELEVATION_DEG}
+              lidAngleDeg={LAPTOP_LID_ANGLE_DEG}
               ariaLabel={`Notebook sobre mesa redonda exibindo o codigo do dia: ${activeSnippet.title}`}
             />
           </div>
@@ -113,6 +173,7 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
               action={ottoAction}
               armsMode={ottoArmsMode}
               hipBendDeg={ottoHipBendDeg}
+              typingHandTargets={typingHandTargets}
               className="w-full h-auto block"
             />
           </div>

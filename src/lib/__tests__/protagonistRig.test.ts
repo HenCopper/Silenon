@@ -5,6 +5,7 @@ import {
   buildTypingCurvedArmSpec,
   computeLimbEndpoint,
   getProtagonistRigAnimation,
+  inverseRotatePointAroundPivot,
   MAX_TYPING_HAND_MICRO_AMPLITUDE,
   PROTAGONIST_ACTIONS,
   PROTAGONIST_ANATOMICAL_LIMITS,
@@ -16,6 +17,7 @@ import {
   ProtagonistArmsMode,
   solveLimbAngleFromTarget,
 } from '../../components/characters/protagonistAnimations';
+import { projectLaptopKeyboardTargets } from '../../components/Np370e4kOutline3D';
 
 const ARMS_MODES: readonly ProtagonistArmsMode[] = ['default', 'typing', 'resting'] as const;
 
@@ -173,5 +175,58 @@ describe('Protagonist rigid SVG rig & continuous curved typing arms', () => {
     expect(source).toContain('translate(${legRPivot.x - BODY_PIVOT.x}, ${legRPivot.y - BODY_PIVOT.y})');
     expect(source).toContain('translate(${scarfPivot.x - HIP_PIVOT.x}, ${scarfPivot.y - HIP_PIVOT.y})');
     expect(source).toContain('translate(${headPivot.x - HIP_PIVOT.x}, ${headPivot.y - HIP_PIVOT.y})');
+  });
+
+  it('lands both curved arms accurately on custom 3D-projected keyboard targets with smooth crescent arcs and <= 1.2 micro-motion', () => {
+    const projected = projectLaptopKeyboardTargets(38, 20, 106, true);
+    expect(projected.left.x).toBeGreaterThan(0);
+    expect(projected.left.x).toBeLessThan(1);
+    expect(projected.left.y).toBeGreaterThan(0);
+    expect(projected.left.y).toBeLessThan(1);
+    expect(projected.right.x).toBeGreaterThan(projected.left.x);
+    expect(projected.right.x).toBeLessThan(1);
+    expect(projected.right.y).toBeGreaterThan(0);
+    expect(projected.right.y).toBeLessThan(1);
+
+    const customLeft = { x: 112.37, y: 77.72 };
+    const customRight = { x: 123.24, y: 79.98 };
+    const armL = buildTypingCurvedArmSpec('arm-l', customLeft);
+    const armR = buildTypingCurvedArmSpec('arm-r', customRight);
+
+    expect(armL.hand).toEqual(customLeft);
+    expect(armR.hand).toEqual(customRight);
+
+    for (const [spec, target] of [
+      [armL, customLeft],
+      [armR, customRight],
+    ] as const) {
+      expect(spec.basePath).toMatch(/^M 0 0 Q -?\d+(\.\d+)? -?\d+(\.\d+)? -?\d+(\.\d+)? -?\d+(\.\d+)?$/);
+      expect(spec.basePath).not.toContain('L');
+      expect(spec.maxTapAmplitude).toBeGreaterThan(0);
+      expect(spec.maxTapAmplitude).toBeLessThanOrEqual(MAX_TYPING_HAND_MICRO_AMPLITUDE);
+
+      // Control point stays between shoulder and hand horizontally and forms a gentle downward crescent
+      expect(spec.control.x).toBeGreaterThan(spec.shoulder.x);
+      expect(spec.control.x).toBeLessThan(spec.hand.x);
+      expect(spec.control.y).toBeGreaterThan(spec.shoulder.y);
+      expect(spec.control.y).toBeGreaterThan(spec.hand.y);
+
+      // Every micro-tap keyframe stays within <= 1.2 SVG units of the exact custom target
+      for (const kfHand of spec.keyframeHands) {
+        const dist = Math.hypot(kfHand.x - target.x, kfHand.y - target.y);
+        expect(dist).toBeLessThanOrEqual(MAX_TYPING_HAND_MICRO_AMPLITUDE + 0.02);
+      }
+    }
+
+    // Hip-bend inverse compensation round-trips accurately back to the exact viewBox target
+    const hipPivot = { x: 60, y: 118 };
+    const hipBendDeg = 4;
+    const compensated = inverseRotatePointAroundPivot(customRight, hipPivot, hipBendDeg);
+    const rad = (hipBendDeg * Math.PI) / 180;
+    const dx = compensated.x - hipPivot.x;
+    const dy = compensated.y - hipPivot.y;
+    const finalX = hipPivot.x + dx * Math.cos(rad) - dy * Math.sin(rad);
+    const finalY = hipPivot.y + dx * Math.sin(rad) + dy * Math.cos(rad);
+    expect(Math.hypot(finalX - customRight.x, finalY - customRight.y)).toBeLessThan(0.05);
   });
 });

@@ -422,6 +422,17 @@ export default function App() {
     isSimuladoTimerPaused,
   } = useModals({ currentMode });
 
+  const canPauseMode =
+    currentMode === 'practice' ||
+    currentMode === 'error_notebook' ||
+    currentMode === 'simulado';
+
+  React.useEffect(() => {
+    if (!canPauseMode) {
+      setIsPaused(false);
+    }
+  }, [canPauseMode, setIsPaused]);
+
   useGlobalShortcuts({
     currentMode,
     onSelectMode: handleSelectMode,
@@ -1137,8 +1148,8 @@ export default function App() {
         filters={filters}
         currentQuestionIndex={validCurrentIndex}
         totalQuestions={validFilteredQuestions.length}
-        isPaused={isPaused}
-        onTogglePause={() => setIsPaused(p => !p)}
+        isPaused={isPaused && canPauseMode}
+        onTogglePause={canPauseMode ? () => setIsPaused((p) => !p) : undefined}
         userAccount={userAccount}
         onOpenAccountModal={() => setIsUserAccountModalOpen(true)}
         isDevUser={isDevUser}
@@ -1157,7 +1168,7 @@ export default function App() {
           isGlobalAssistantOpen ||
           isAdminDebugOpen ||
           isDebugVoiceOnboardingOpen ||
-          isPaused
+          (isPaused && canPauseMode)
         }
         onOpenAIAssistant={() => {
           if (!hasAnyAIKey()) {
@@ -1672,7 +1683,7 @@ export default function App() {
         onCloseBYOKModal={() => setIsBYOKModalOpen(false)}
         isAdminDebugOpen={isAdminDebugOpen}
         onCloseAdminDebug={() => setIsAdminDebugOpen(false)}
-        isPaused={isPaused}
+        isPaused={isPaused && canPauseMode}
         onResumePause={() => setIsPaused(false)}
         showGoogleNudge={showGoogleNudge}
         forceGoogleNudgePreview={forceGoogleNudgePreview}

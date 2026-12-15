@@ -106,9 +106,14 @@ export function useGlobalShortcuts({
         )
       );
 
-      // Spacebar toggles full-screen blur pause (unless activating a focused interactive control)
+      const canPauseMode =
+        currentMode === 'practice' ||
+        currentMode === 'error_notebook' ||
+        currentMode === 'simulado';
+
+      // Spacebar toggles full-screen blur pause (only in timed study modes, unless activating a focused interactive control)
       if (e.code === 'Space' || e.key === ' ') {
-        if (isInteractiveControl) return;
+        if (isInteractiveControl || !canPauseMode) return;
         e.preventDefault();
         setIsPaused((prev) => !prev);
         return;

@@ -4,8 +4,10 @@ import {
   buildTypingCurvedArmSpec,
   clampAngleDeg,
   getProtagonistRigAnimation,
+  inverseRotatePointAroundPivot,
   LegacyProtagonistState,
   normalizeAnimationSpeed,
+  Point2D,
   PROTAGONIST_ANATOMICAL_LIMITS,
   PROTAGONIST_EYE_CENTERS,
   PROTAGONIST_PIVOTS,
@@ -15,7 +17,12 @@ import {
 } from './protagonistAnimations';
 
 export type ProtagonistAvatarState = LegacyProtagonistState;
-export type { ProtagonistAction, ProtagonistArmsMode };
+export type { Point2D, ProtagonistAction, ProtagonistArmsMode };
+
+export interface ProtagonistTypingHandTargets {
+  readonly left?: Point2D;
+  readonly right?: Point2D;
+}
 
 export interface ProtagonistAvatarProps {
   className?: string;
@@ -32,6 +39,7 @@ export interface ProtagonistAvatarProps {
   hipBendDeg?: number;
   chalkArmDeg?: number;
   armsMode?: ProtagonistArmsMode;
+  typingHandTargets?: ProtagonistTypingHandTargets;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   title?: string;
 }
@@ -94,6 +102,7 @@ export const ProtagonistAvatar: React.FC<ProtagonistAvatarProps> = ({
   hipBendDeg,
   chalkArmDeg,
   armsMode = 'default',
+  typingHandTargets,
   onClick,
   title,
 }) => {
@@ -248,8 +257,34 @@ export const ProtagonistAvatar: React.FC<ProtagonistAvatarProps> = ({
     </>
   );
 
-  const typingArmLSpec = useMemo(() => buildTypingCurvedArmSpec('arm-l'), []);
-  const typingArmRSpec = useMemo(() => buildTypingCurvedArmSpec('arm-r'), []);
+  const typingLeftX = typingHandTargets?.left?.x;
+  const typingLeftY = typingHandTargets?.left?.y;
+  const typingRightX = typingHandTargets?.right?.x;
+  const typingRightY = typingHandTargets?.right?.y;
+
+  const typingArmLSpec = useMemo(() => {
+    const target =
+      typeof typingLeftX === 'number' && typeof typingLeftY === 'number'
+        ? inverseRotatePointAroundPivot(
+            { x: typingLeftX, y: typingLeftY },
+            HIP_PIVOT,
+            safeHipBendDeg
+          )
+        : undefined;
+    return buildTypingCurvedArmSpec('arm-l', target);
+  }, [typingLeftX, typingLeftY, safeHipBendDeg]);
+
+  const typingArmRSpec = useMemo(() => {
+    const target =
+      typeof typingRightX === 'number' && typeof typingRightY === 'number'
+        ? inverseRotatePointAroundPivot(
+            { x: typingRightX, y: typingRightY },
+            HIP_PIVOT,
+            safeHipBendDeg
+          )
+        : undefined;
+    return buildTypingCurvedArmSpec('arm-r', target);
+  }, [typingRightX, typingRightY, safeHipBendDeg]);
 
   const typingMicroTransitionL = prefersReducedMotion
     ? { duration: 0.14, ease: 'easeOut' as const }

@@ -130,20 +130,60 @@ function fmtArmCoord(n: number): string {
   return Number(n.toFixed(2)).toString();
 }
 
+export function inverseRotatePointAroundPivot(
+  point: Point2D,
+  pivot: Point2D,
+  angleDeg: number
+): Point2D {
+  if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-4) {
+    return point;
+  }
+  const rad = (-angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = point.x - pivot.x;
+  const dy = point.y - pivot.y;
+  return {
+    x: Number((pivot.x + dx * cos - dy * sin).toFixed(2)),
+    y: Number((pivot.y + dx * sin + dy * cos).toFixed(2)),
+  };
+}
+
 /**
  * Builds a single continuous quadratic Bezier curve (half-moon arc, zero angular elbow)
  * in local shoulder coordinates `(0, 0)` reaching directly onto the laptop keyboard,
- * with subtle hand-tip micro-motion (<= 1.2 units) and fixed shoulder origin.
+ * with a dynamic control point derived from the shoulder -> hand chord that dips gently
+ * from the shoulder and curves smoothly upward to land on top of the keys, with subtle
+ * hand-tip micro-motion (<= 1.2 units) and fixed shoulder origin.
  */
-export function buildTypingCurvedArmSpec(side: 'arm-l' | 'arm-r'): TypingCurvedArmSpec {
+export function buildTypingCurvedArmSpec(
+  side: 'arm-l' | 'arm-r',
+  customHandTarget?: Point2D
+): TypingCurvedArmSpec {
   const shoulder = PROTAGONIST_PIVOTS[side];
-  const hand = PROTAGONIST_TYPING_ANCHORS[side];
+  const fallbackHand = PROTAGONIST_TYPING_ANCHORS[side];
+  const hand: Point2D =
+    customHandTarget &&
+    Number.isFinite(customHandTarget.x) &&
+    Number.isFinite(customHandTarget.y)
+      ? {
+          x: Number(customHandTarget.x.toFixed(2)),
+          y: Number(customHandTarget.y.toFixed(2)),
+        }
+      : fallbackHand;
+
   const localEndX = hand.x - shoulder.x;
   const localEndY = hand.y - shoulder.y;
+  const chordLen = Math.hypot(localEndX, localEndY);
 
-  // Smooth half-moon crescent dip below the shoulder-to-hand chord (zero elbow kink)
-  const localCtrlX = side === 'arm-l' ? 28 : 15;
-  const localCtrlY = side === 'arm-l' ? 30 : 24;
+  // Dynamic half-moon crescent: gentle downward drop from shoulder, rising smoothly to land on top of keys
+  const horizRatio = side === 'arm-l' ? 0.42 : 0.36;
+  const localCtrlX = localEndX * horizRatio;
+  const crescentDip =
+    side === 'arm-l'
+      ? Math.min(14, Math.max(8, chordLen * 0.16))
+      : Math.min(9.5, Math.max(5.5, chordLen * 0.16));
+  const localCtrlY = Math.max(0, localEndY) + crescentDip;
 
   const tapOffsets: readonly Point2D[] =
     side === 'arm-l'
@@ -171,9 +211,9 @@ export function buildTypingCurvedArmSpec(side: 'arm-l' | 'arm-r'): TypingCurvedA
     if (amp > maxTapAmplitude) {
       maxTapAmplitude = amp;
     }
-    // Control point shifts gently (25%) so shoulder tangent stays anchored while hand micro-taps
-    const cx = localCtrlX + offset.x * 0.25;
-    const cy = localCtrlY + offset.y * 0.25;
+    // Control point shifts gently (20%) so shoulder tangent stays anchored while hand micro-taps
+    const cx = localCtrlX + offset.x * 0.2;
+    const cy = localCtrlY + offset.y * 0.2;
     const ex = localEndX + offset.x;
     const ey = localEndY + offset.y;
 
@@ -647,12 +687,22 @@ function applyArmsModeOverrides(
     };
   }
 
-  // armsMode === 'typing': shoulders stay firmly anchored (rotate: 0, no arm "dancing")
-  // while the curved quadratic Bezier arms rest on the keyboard with subtle <=1.2 unit hand micro-motion.
+  // armsMode === 'typing': body & shoulders stay firmly anchored (rotate: 0, no arm "dancing" or chalkboard lean)
+  // while the curved quadratic Bezier arms land cleanly on the projected 3D keys with <= 1.2 unit hand micro-motion.
   const settleTyping: Transition = { duration: 0.16, ease: 'easeOut' };
 
   return {
     ...rig,
+    body: {
+      animate: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 },
+      transition: settleTyping,
+    },
+    upperBody: {
+      animate: reducedMotion
+        ? { y: 0, rotate: 0 }
+        : { y: [0, -0.5, 0], rotate: 0 },
+      transition: reducedMotion ? settleTyping : loopTransition(3.6, speed),
+    },
     scarf: {
       animate: reducedMotion
         ? { rotate: 46, scaleX: 0.74 }
