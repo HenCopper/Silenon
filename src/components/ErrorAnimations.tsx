@@ -35,56 +35,6 @@ export const PendantLightFixture: React.FC<ErrorAnimationsProps> = ({ isPageSett
       style={{ width: '100%', maxWidth: '240px' }}
       aria-hidden="true"
     >
-      <style>{`
-        .verified-badge-watermark {
-          color: var(--theme-accent);
-        }
-        html[data-theme="night"] .verified-badge-watermark,
-        html[data-theme="amber"] .verified-badge-watermark,
-        [data-theme="night"] .verified-badge-watermark,
-        [data-theme="amber"] .verified-badge-watermark {
-          color: rgb(70% 0% 0%);
-        }
-
-        /* Procedural line drawing keyframe with zero dot artifact before delay */
-        @keyframes draw-vector {
-          0% {
-            opacity: 1;
-            stroke-dashoffset: var(--path-len);
-          }
-          100% {
-            opacity: 1;
-            stroke-dashoffset: 0;
-          }
-        }
-
-        /* Filament sequential ignition strictly cascading top to bottom */
-        @keyframes filament-ignite {
-          0% { opacity: 0; fill-opacity: 0; stroke-opacity: 0; }
-          100% { opacity: 1; fill-opacity: 1; stroke-opacity: 1; }
-        }
-
-        .fixture-vector {
-          stroke: currentColor;
-          fill: none;
-          stroke-linecap: round;
-          stroke-miterlimit: 10;
-          stroke-width: 27px;
-          stroke-dasharray: var(--path-len);
-          stroke-dashoffset: var(--path-len);
-        }
-
-        .fixture-drawing {
-          opacity: 0;
-          animation: draw-vector var(--dur) linear var(--del) forwards;
-        }
-
-        .fixture-static {
-          opacity: 1;
-          stroke-dashoffset: 0;
-        }
-      `}</style>
-
       <svg
         viewBox="0 0 800 800"
         fill="none"
@@ -422,31 +372,6 @@ export const VerifiedSpinningBadge: React.FC<ErrorAnimationsProps> = ({ isPageSe
       }`}
       aria-hidden="true"
     >
-      <style>{`
-        .verified-badge-watermark {
-          color: var(--theme-accent);
-        }
-        html[data-theme="night"] .verified-badge-watermark,
-        html[data-theme="amber"] .verified-badge-watermark,
-        [data-theme="night"] .verified-badge-watermark,
-        [data-theme="amber"] .verified-badge-watermark {
-          color: rgb(70% 0% 0%);
-        }
-
-        @keyframes badge-spin-and-stop {
-          0% {
-            transform: rotate(0deg);
-          }
-          70% {
-            /* Giro sereno e 50% mais lento durante os primeiros segundos */
-            transform: rotate(270deg);
-          }
-          100% {
-            /* Desaceleração suave e amortecida até completar 1 volta */
-            transform: rotate(360deg);
-          }
-        }
-      `}</style>
       <svg
         viewBox="0 0 24 24"
         fill="none"

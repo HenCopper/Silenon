@@ -192,6 +192,12 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
   const activeInteractionIdRef = useRef<string | null>(null);
   const currentQuestionIdRef = useRef<number>(question.sequence_id);
   const historyEndRef = useRef<HTMLDivElement | null>(null);
+  const interimTranscriptRef = useRef<string>(interimTranscript);
+  interimTranscriptRef.current = interimTranscript;
+  const draftTranscriptRef = useRef<string>(draftTranscript);
+  draftTranscriptRef.current = draftTranscript;
+  const onStrikeOptionRef = useRef(onStrikeOption);
+  onStrikeOptionRef.current = onStrikeOption;
 
   const setCachedSpokenAudio = useCallback(
     (interactionId: string, payload: { audioBase64: string; mimeType: string }) => {
@@ -582,7 +588,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           }
         },
         onStrikeOption: (letter) => {
-          onStrikeOption?.(letter);
+          onStrikeOptionRef.current?.(letter);
         },
         onWhiteboardWrite: (markdown, glossary) => {
           if (currentQuestionIdRef.current !== sessionQuestion.sequence_id) return;
@@ -624,7 +630,9 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
               ),
               questionStemAndAnswer: `Enunciado (#${sessionQuestion.sequence_id})`,
               studentTranscript:
-                interimTranscript || draftTranscript || '[Interação ao vivo com o Otto]',
+                interimTranscriptRef.current ||
+                draftTranscriptRef.current ||
+                '[Interação ao vivo com o Otto]',
               aiInternalReasoning: 'Sessão contínua em tempo real via gemini-3.8-live.',
               aiSpokenResponse: fullSpokenTextRef.current || markdown,
               whiteboardMarkdown: markdown,
@@ -801,14 +809,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     } finally {
       endDebugOperation(opId);
     }
-  }, [
-    question,
-    selectedLetter,
-    eliminatedOptions,
-    onStrikeOption,
-    interimTranscript,
-    draftTranscript,
-  ]);
+  }, [question, selectedLetter, eliminatedOptions]);
 
   // Start continuous microphone session directly via gemini-3.8-live (no gemini-3.5-transcribe-live)
   const startMicrophoneSession = useCallback(async () => {
@@ -1354,7 +1355,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
           : { type: 'spring', stiffness: 360, damping: 28 }
       }
       className={`inline-flex items-center gap-1.5 p-1 rounded-control border ${
-        prefersReducedMotion ? '' : 'transition-all duration-300'
+        prefersReducedMotion ? '' : 'transition-colors duration-300'
       } ${
         isSpeaking
           ? 'bg-accent-subtle border-accent-subtle-border shadow-xs'
@@ -1367,10 +1368,10 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
         type="button"
         onClick={handleMicButtonClick}
         disabled={isLoadingAI}
-        className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
-          compact ? 'px-2.5 py-1.5' : 'px-3 py-1.5'
+        className={`h-9 inline-flex items-center gap-1.5 whitespace-nowrap ${
+          compact ? 'px-2.5' : 'px-3'
         } rounded-control text-xs font-semibold ${
-          prefersReducedMotion ? '' : 'transition-all'
+          prefersReducedMotion ? '' : 'transition-colors'
         } cursor-pointer ${
           isRecording
             ? 'bg-danger text-danger-contrast'
@@ -1419,24 +1420,16 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
             <motion.button
               key="voice-pause-resume-btn"
               type="button"
-              initial={
-                prefersReducedMotion
-                  ? false
-                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
-              }
-              animate={{ width: 30, height: 30, scale: 1, opacity: 1 }}
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
-              }
+              initial={prefersReducedMotion ? false : { scale: 0.75, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { scale: 0.75, opacity: 0 }}
               transition={
                 prefersReducedMotion
                   ? { duration: 0 }
                   : { type: 'spring', stiffness: 420, damping: 24 }
               }
               onClick={handleTogglePauseSpeech}
-              className="flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-primary cursor-pointer overflow-hidden shrink-0"
+              className="w-9 h-9 flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-primary border border-border cursor-pointer shrink-0"
               title={isSpeechPaused ? 'Retomar fala do Otto' : 'Pausar fala do Otto'}
               aria-label={isSpeechPaused ? 'Retomar fala' : 'Pausar fala'}
             >
@@ -1450,24 +1443,16 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
             <motion.button
               key="voice-stop-btn"
               type="button"
-              initial={
-                prefersReducedMotion
-                  ? false
-                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
-              }
-              animate={{ width: 30, height: 30, scale: 1, opacity: 1 }}
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { width: 1, height: 1, scale: 0.05, opacity: 0 }
-              }
+              initial={prefersReducedMotion ? false : { scale: 0.75, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { scale: 0.75, opacity: 0 }}
               transition={
                 prefersReducedMotion
                   ? { duration: 0 }
                   : { type: 'spring', stiffness: 420, damping: 24, delay: 0.03 }
               }
               onClick={handleStopSpeech}
-              className="flex items-center justify-center rounded-control bg-danger-bg hover:opacity-90 text-danger border border-danger-border cursor-pointer overflow-hidden shrink-0"
+              className="w-9 h-9 flex items-center justify-center rounded-control bg-danger-bg hover:opacity-90 text-danger border border-danger-border cursor-pointer shrink-0"
               title="Parar fala do Otto (salva apenas até o trecho falado)"
               aria-label="Parar fala"
             >
@@ -1524,9 +1509,11 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
     <div className="pt-3 border-t border-border select-none">
       {/* Compact Footer Bar inside QuestionCard */}
       <div
-        className={`rounded-control bg-surface-subtle transition-all ${
-          isCompactLandscape ? 'px-3 py-2' : 'px-3.5 py-2.5'
-        }`}
+        className={`rounded-control border transition-colors ${
+          isOttoMuted
+            ? 'bg-surface-inset border-border-strong'
+            : 'bg-surface-subtle border-transparent'
+        } ${isCompactLandscape ? 'px-3 py-2' : 'px-3.5 py-2.5'}`}
       >
         <div
           className={`flex ${
@@ -1552,7 +1539,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                   Otto
                 </span>
                 {isOttoMuted && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-control bg-surface text-muted font-semibold">
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-control bg-warning-bg border border-warning-border text-warning font-semibold">
                     Silenciado
                   </span>
                 )}
@@ -1561,7 +1548,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                     type="button"
                     aria-expanded={isFloatingPopupOpen}
                     onClick={() => setIsHistoryExpanded((prev) => !prev)}
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded-control bg-surface hover:bg-surface-hover text-secondary font-semibold transition-colors cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center text-[11px] font-mono px-2.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary font-semibold transition-colors cursor-pointer"
                   >
                     {interactions.length} {interactions.length === 1 ? 'passo' : 'passos'}
                   </button>
@@ -1574,13 +1561,13 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
                     aria-haspopup="dialog"
                     aria-expanded={isDisableTipsModalOpen}
                     onClick={() => setIsDisableTipsModalOpen(true)}
-                    className="block max-w-full text-left text-[11px] text-muted hover:text-secondary leading-snug mt-0.5 truncate transition-colors cursor-pointer"
+                    className="block max-w-full text-left text-[11px] text-muted hover:text-secondary leading-snug mt-0.5 line-clamp-2 transition-colors cursor-pointer"
                     title="Clique para configurar a exibição de dicas"
                   >
                     {statusLine.text}
                   </button>
                 ) : (
-                  <p className="text-[11px] text-muted leading-snug mt-0.5 truncate">
+                  <p className="text-[11px] text-muted leading-snug mt-0.5 line-clamp-2">
                     {statusLine.text}
                   </p>
                 )
@@ -1596,9 +1583,7 @@ export const QuestionVoiceBar: React.FC<QuestionVoiceBarProps> = ({
               type="button"
               aria-expanded={isFloatingPopupOpen}
               onClick={() => setIsHistoryExpanded((prev) => !prev)}
-              className={`inline-flex items-center gap-1 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                isCompactLandscape ? 'px-2 py-1.5' : 'px-2.5 py-2'
-              }`}
+              className="h-9 min-w-[44px] px-2.5 inline-flex items-center justify-center gap-1 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary text-xs font-medium transition-colors cursor-pointer shrink-0"
               title={
                 isFloatingPopupOpen
                   ? 'Minimizar Otto'

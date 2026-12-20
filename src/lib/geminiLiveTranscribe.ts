@@ -1,8 +1,9 @@
 import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
 import { getAIKeys, recordUniversalLog } from './aiTelemetry';
+import { QUAT_LIVE_TRANSCRIBE_MODEL } from './ai/aiTypesAndModels';
 import { downsampleTo16kHzPcm16, int16ToBase64 } from './audioPcmUtils';
 
-export const GEMINI_LIVE_TRANSCRIBE_MODEL = 'gemini-3.8-live';
+export const GEMINI_LIVE_TRANSCRIBE_MODEL = QUAT_LIVE_TRANSCRIBE_MODEL;
 
 export interface LiveTokenResult {
   token?: string;
@@ -20,7 +21,7 @@ export async function requestGeminiLiveEphemeralToken(): Promise<LiveTokenResult
       'Content-Type': 'application/json',
       ...(cleanKey ? { 'x-gemini-api-key': cleanKey } : {}),
     },
-    body: JSON.stringify(cleanKey ? { apiKey: cleanKey } : {}),
+    body: JSON.stringify({}),
   });
 
   const text = await response.text().catch(() => '');
@@ -83,20 +84,33 @@ export async function resolveGeminiLiveApiKeys(): Promise<{
   throw new Error('Chave Gemini (BYOK) ausente para conectar na Gemini Live API.');
 }
 
-function connectWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+function connectWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let timedOut = false;
     const timer = window.setTimeout(() => {
+      timedOut = true;
       reject(new Error(message));
     }, timeoutMs);
 
     promise
       .then((value) => {
         window.clearTimeout(timer);
+        if (timedOut) {
+          onLateResolve?.(value);
+          return;
+        }
         resolve(value);
       })
       .catch((err) => {
         window.clearTimeout(timer);
-        reject(err);
+        if (!timedOut) {
+          reject(err);
+        }
       });
   });
 }
@@ -156,7 +170,11 @@ export class GeminiLiveTranscriber {
     this.isSetupComplete = false;
     this.currentTurnBuffer = '';
 
-    // 1. Solicita acesso real ao microfone do dispositivo
+    // 1. Valida e obtém token efêmero / BYOK antes de acionar o prompt de permissão do microfone
+    const creds = await resolveGeminiLiveApiKeys();
+    if (this.isClosed) return;
+
+    // 2. Solicita acesso real ao microfone do dispositivo
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -171,17 +189,6 @@ export class GeminiLiveTranscriber {
       return;
     }
     this.mediaStream = stream;
-
-    // 2. Obtém token efêmero no servidor (ou fallback BYOK direta)
-    let creds: { primaryKey: string; fallbackKey: string };
-    try {
-      creds = await resolveGeminiLiveApiKeys();
-    } catch (tokenErr) {
-      this.stop();
-      throw tokenErr;
-    }
-
-    if (this.isClosed) return;
 
     // 3. Conecta via SDK oficial @google/genai (ai.live.connect)
     const keysToTry = creds.fallbackKey
@@ -232,12 +239,21 @@ export class GeminiLiveTranscriber {
     this.session = connectedSession;
     this.isSetupComplete = true;
 
-    this.startPcmCaptureLoop(stream).catch((audioErr) => {
-      this.callbacks.onError?.(
-        audioErr?.message || 'Erro ao inicializar captura PCM de áudio.'
-      );
-      this.stop();
-    });
+    try {
+      await this.startPcmCaptureLoop(stream);
+    } catch (audioErr: unknown) {
+      if (!this.isClosed) {
+        const msg =
+          audioErr instanceof Error && audioErr.message
+            ? audioErr.message
+            : 'Erro ao inicializar captura PCM de áudio.';
+        this.callbacks.onError?.(msg);
+        this.stop();
+      }
+      throw audioErr;
+    }
+
+    if (this.isClosed) return;
     this.callbacks.onReady?.();
   }
 
@@ -312,7 +328,14 @@ export class GeminiLiveTranscriber {
     const session = await connectWithTimeout(
       sessionPromise,
       15000,
-      'Tempo limite ao conectar com Gemini Live API para transcrição.'
+      'Tempo limite ao conectar com Gemini Live API para transcrição.',
+      (lateSession) => {
+        try {
+          lateSession.close();
+        } catch {
+          // Ignore late close errors
+        }
+      }
     );
     activeSessionRef = session;
     isConnectedAttempt = true;
@@ -369,9 +392,15 @@ export class GeminiLiveTranscriber {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const audioCtx = new AudioCtx({ sampleRate: 16000 });
     this.audioContext = audioCtx;
+
+    const isAborted = () =>
+      this.isClosed || this.audioContext !== audioCtx || audioCtx.state === 'closed';
+
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
     }
+
+    if (isAborted()) return;
 
     const source = audioCtx.createMediaStreamSource(stream);
     this.sourceNode = source;
@@ -408,7 +437,7 @@ export class GeminiLiveTranscriber {
         this.workletBlobUrl = blobUrl;
         await audioCtx.audioWorklet.addModule(blobUrl);
 
-        if (this.isClosed) return;
+        if (isAborted()) return;
 
         const workletNode = new AudioWorkletNode(audioCtx, 'silenon-pcm-capture-processor');
         this.workletNode = workletNode;
@@ -422,9 +451,20 @@ export class GeminiLiveTranscriber {
         silentGain.connect(audioCtx.destination);
         return;
       } catch {
+        if (this.workletBlobUrl) {
+          try {
+            URL.revokeObjectURL(this.workletBlobUrl);
+          } catch {
+            // Ignore
+          }
+          this.workletBlobUrl = null;
+        }
+        if (isAborted()) return;
         // Fallback to ScriptProcessorNode below
       }
     }
+
+    if (isAborted()) return;
 
     const processor = audioCtx.createScriptProcessor(4096, 1, 1);
     this.scriptProcessor = processor;

@@ -19,9 +19,24 @@ vi.mock('firebase/firestore', () => ({
   setDoc: (...args: unknown[]) => mockSetDoc(...args),
 }));
 
+const mockAuthState: {
+  currentUser: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    isAnonymous?: boolean;
+    getIdToken?: () => Promise<string>;
+  } | null;
+} = {
+  currentUser: null,
+};
+const mockEnsureAnonymousAuth = vi.fn(async () => mockAuthState.currentUser);
+
 vi.mock('../firebase', () => ({
   db: {},
-  auth: { currentUser: null },
+  auth: mockAuthState,
+  ensureTelemetryAnonymousAuth: () => mockEnsureAnonymousAuth(),
+  isGoogleFirebaseUser: (u: { isAnonymous?: boolean } | null | undefined) => Boolean(u && !u.isAnonymous),
 }));
 
 function makeEvent(idx: number, createdAt: number = Date.now()): TelemetryEventDoc {
@@ -55,6 +70,8 @@ describe('telemetry queue reliability', () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
+    mockAuthState.currentUser = null;
+    mockEnsureAnonymousAuth.mockImplementation(async () => mockAuthState.currentUser);
 
     // Force Firestore direct write to fail so events fall back to /api/telemetry/ingest
     mockSetDoc.mockRejectedValue(new Error('offline_firestore'));
@@ -208,5 +225,269 @@ describe('telemetry queue reliability', () => {
     expect(remaining).toHaveLength(15);
     expect(remaining[0]?.eventId).toBe('evt_test_26');
     expect(remaining[14]?.eventId).toBe('evt_test_40');
+  });
+});
+
+describe('unified telemetry identity and Anonymous Auth', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    mockAuthState.currentUser = null;
+    mockEnsureAnonymousAuth.mockImplementation(async () => mockAuthState.currentUser);
+    mockSetDoc.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+  });
+
+  it('uses Firebase Anonymous Auth uid and rotates sessionId upon Google login without overwriting anonymous session', async () => {
+    mockAuthState.currentUser = {
+      uid: 'anon_uid_1',
+      isAnonymous: true,
+      email: null,
+    };
+
+    const telemetry = await import('../telemetry');
+    await telemetry.upsertTelemetrySession({ online: true });
+
+    expect(mockSetDoc).toHaveBeenCalledTimes(1);
+    const anonPayload = mockSetDoc.mock.calls[0]?.[1] as {
+      sessionId: string;
+      visitorId: string;
+      uid: string;
+      provider: string;
+    };
+    expect(anonPayload.uid).toBe('anon_uid_1');
+    expect(anonPayload.provider).toBe('anonymous');
+
+    // User signs in with Google on the same browser tab
+    mockAuthState.currentUser = {
+      uid: 'google_uid_A',
+      isAnonymous: false,
+      email: 'alice@example.com',
+      displayName: 'Alice',
+    };
+
+    await telemetry.upsertTelemetrySession({
+      uid: 'google_uid_A',
+      email: 'alice@example.com',
+      provider: 'google',
+      online: true,
+    });
+
+    expect(mockSetDoc).toHaveBeenCalledTimes(2);
+    const googlePayload = mockSetDoc.mock.calls[1]?.[1] as {
+      sessionId: string;
+      visitorId: string;
+      uid: string;
+      provider: string;
+    };
+    expect(googlePayload.uid).toBe('google_uid_A');
+    expect(googlePayload.provider).toBe('google');
+    expect(googlePayload.visitorId).toBe(anonPayload.visitorId);
+    expect(googlePayload.sessionId).not.toBe(anonPayload.sessionId);
+  });
+
+  it('unifies multi-device and pre-login sessions under canonicalUserId without stealing another Google user sessions', async () => {
+    const telemetry = await import('../telemetry');
+    const now = Date.now();
+
+    const summary = telemetry.buildUnifiedTelemetrySummary({
+      nowTick: now,
+      onlineThresholdMs: 210_000,
+      identityLinks: [
+        {
+          linkId: 'lnk_vis_phoneA__google_A',
+          visitorId: 'vis_phoneA',
+          googleUid: 'google_A',
+          uid: 'google_A',
+          previousAnonymousUid: 'anon_phoneA',
+          linkedAt: now - 30_000,
+          dateKey: '2026-12-15',
+        },
+        {
+          linkId: 'lnk_vis_shared__google_A',
+          visitorId: 'vis_shared',
+          googleUid: 'google_A',
+          uid: 'google_A',
+          linkedAt: now - 20_000,
+          dateKey: '2026-12-15',
+        },
+        {
+          linkId: 'lnk_vis_shared__google_B',
+          visitorId: 'vis_shared',
+          googleUid: 'google_B',
+          uid: 'google_B',
+          linkedAt: now - 5_000,
+          dateKey: '2026-12-15',
+        },
+      ],
+      sessions: [
+        // Phone A pre-login anonymous session -> belongs to google_A
+        {
+          sessionId: 'ses_phoneA_anon',
+          visitorId: 'vis_phoneA',
+          uid: 'anon_phoneA',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'anonymous',
+          online: false,
+          startedAt: now - 60_000,
+          lastSeenAt: now - 40_000,
+          dateKey: '2026-12-15',
+          userAgent: 'mobile',
+          deviceType: 'mobile',
+          path: '/',
+        },
+        // Phone A post-login Google session -> google_A
+        {
+          sessionId: 'ses_phoneA_google',
+          visitorId: 'vis_phoneA',
+          uid: 'google_A',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'google',
+          online: true,
+          startedAt: now - 30_000,
+          lastSeenAt: now - 5_000,
+          dateKey: '2026-12-15',
+          userAgent: 'mobile',
+          deviceType: 'mobile',
+          path: '/',
+        },
+        // Phone B Google session for same person google_A
+        {
+          sessionId: 'ses_phoneB_google',
+          visitorId: 'vis_phoneB',
+          uid: 'google_A',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'google',
+          online: true,
+          startedAt: now - 15_000,
+          lastSeenAt: now - 2_000,
+          dateKey: '2026-12-15',
+          userAgent: 'desktop',
+          deviceType: 'desktop',
+          path: '/',
+        },
+        // Shared browser: google_A's earlier session must stay with google_A even after google_B logs in
+        {
+          sessionId: 'ses_shared_googleA',
+          visitorId: 'vis_shared',
+          uid: 'google_A',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'google',
+          online: false,
+          startedAt: now - 20_000,
+          lastSeenAt: now - 18_000,
+          dateKey: '2026-12-15',
+          userAgent: 'desktop',
+          deviceType: 'desktop',
+          path: '/',
+        },
+        // Shared browser: google_B's session stays with google_B
+        {
+          sessionId: 'ses_shared_googleB',
+          visitorId: 'vis_shared',
+          uid: 'google_B',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'google',
+          online: true,
+          startedAt: now - 5_000,
+          lastSeenAt: now - 1_000,
+          dateKey: '2026-12-15',
+          userAgent: 'desktop',
+          deviceType: 'desktop',
+          path: '/',
+        },
+        // Pure anonymous visitor (never logged in)
+        {
+          sessionId: 'ses_pure_anon',
+          visitorId: 'vis_only_anon',
+          uid: 'anon_only_uid',
+          email: '',
+          displayName: 'Anônimo',
+          provider: 'anonymous',
+          online: true,
+          startedAt: now - 10_000,
+          lastSeenAt: now - 3_000,
+          dateKey: '2026-12-15',
+          userAgent: 'mobile',
+          deviceType: 'mobile',
+          path: '/',
+        },
+      ],
+      events: [
+        {
+          eventId: 'evt_1',
+          type: 'app_open',
+          sessionId: 'ses_phoneA_anon',
+          visitorId: 'vis_phoneA',
+          uid: 'anon_phoneA',
+          email: '',
+          provider: 'anonymous',
+          detail: 'open',
+          createdAt: now - 55_000,
+          dateKey: '2026-12-15',
+        },
+        {
+          eventId: 'evt_2',
+          type: 'question_answered',
+          sessionId: 'ses_phoneB_google',
+          visitorId: 'vis_phoneB',
+          uid: 'google_A',
+          email: '',
+          provider: 'google',
+          detail: 'Q#1',
+          createdAt: now - 10_000,
+          dateKey: '2026-12-15',
+        },
+        {
+          eventId: 'evt_3',
+          type: 'app_open',
+          sessionId: 'ses_pure_anon',
+          visitorId: 'vis_only_anon',
+          uid: 'anon_only_uid',
+          email: '',
+          provider: 'anonymous',
+          detail: 'open',
+          createdAt: now - 8_000,
+          dateKey: '2026-12-15',
+        },
+      ],
+    });
+
+    // 3 unique people total: google_A, google_B, vis_only_anon
+    expect(summary.totalUniqueUsersCount).toBe(3);
+    expect(summary.googleUsersCount).toBe(2);
+    expect(summary.anonymousOnlyUsersCount).toBe(1);
+    expect(summary.googleLoginConversionRate).toBeCloseTo((2 / 3) * 100, 2);
+
+    const userA = summary.unifiedUsers.find((u) => u.canonicalUserId === 'google_A');
+    const userB = summary.unifiedUsers.find((u) => u.canonicalUserId === 'google_B');
+    const pureAnon = summary.unifiedUsers.find((u) => u.canonicalUserId === 'vis_only_anon');
+
+    expect(userA).toBeDefined();
+    expect(userA?.deviceCount).toBe(3); // vis_phoneA + vis_phoneB + vis_shared
+    expect(userA?.anonymousSessionsCount).toBe(1);
+    expect(userA?.googleSessionsCount).toBe(3);
+    expect(userA?.eventsCount).toBe(2);
+
+    // google_B did NOT steal google_A's session on vis_shared
+    expect(userB).toBeDefined();
+    expect(userB?.googleSessionsCount).toBe(1);
+    expect(userB?.anonymousSessionsCount).toBe(0);
+
+    expect(pureAnon).toBeDefined();
+    expect(pureAnon?.isGoogleUser).toBe(false);
+    expect(pureAnon?.anonymousSessionsCount).toBe(1);
+    expect(pureAnon?.googleSessionsCount).toBe(0);
+    expect(pureAnon?.eventsCount).toBe(1);
   });
 });

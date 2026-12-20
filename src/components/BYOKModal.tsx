@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   ExternalLink,
   Eye,
@@ -64,8 +65,27 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultSuccess, setVaultSuccess] = useState<string | null>(null);
 
+  const prefersReducedMotion = useReducedMotion();
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      clearCloseTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearCloseTimer();
+      return;
+    }
 
     const current = getAIKeys();
     setGeminiApiKey(current.geminiApiKey);
@@ -77,37 +97,46 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     setVaultError(null);
     setVaultSuccess(null);
 
-    const activeUser = auth.currentUser;
-    setGoogleUser(activeUser);
+    let mounted = true;
+    let loadSeq = 0;
 
-    if (activeUser) {
-      let mounted = true;
-      setIsCheckingVault(true);
-      loadEncryptedKeysFromFirestore(activeUser.uid)
-        .then((vault) => {
-          if (!mounted) return;
-          setCloudVault(vault);
-          const hasBothLocal =
-            current.geminiApiKey.trim().length > 0 && current.groqApiKey.trim().length > 0;
-          if (vault && !hasBothLocal) {
-            setIsUnlockPanelOpen(true);
-          } else {
-            setIsUnlockPanelOpen(false);
-          }
-        })
-        .catch(() => {
-          if (mounted) setCloudVault(null);
-        })
-        .finally(() => {
-          if (mounted) setIsCheckingVault(false);
-        });
-      return () => {
-        mounted = false;
-      };
-    } else {
-      setCloudVault(null);
-      setIsUnlockPanelOpen(false);
-    }
+    const handleAuthUser = (fbUser: FirebaseUser | null) => {
+      if (!mounted) return;
+      const activeUser = fbUser && !fbUser.isAnonymous ? fbUser : null;
+      setGoogleUser(activeUser);
+      loadSeq += 1;
+      const currentSeq = loadSeq;
+
+      if (activeUser) {
+        setIsCheckingVault(true);
+        loadEncryptedKeysFromFirestore(activeUser.uid)
+          .then((vault) => {
+            if (!mounted || loadSeq !== currentSeq) return;
+            setCloudVault(vault);
+            const latestLocal = getAIKeys();
+            const hasBothLocal =
+              latestLocal.geminiApiKey.trim().length > 0 && latestLocal.groqApiKey.trim().length > 0;
+            setIsUnlockPanelOpen(Boolean(vault && !hasBothLocal));
+          })
+          .catch(() => {
+            if (mounted && loadSeq === currentSeq) setCloudVault(null);
+          })
+          .finally(() => {
+            if (mounted && loadSeq === currentSeq) setIsCheckingVault(false);
+          });
+      } else {
+        setCloudVault(null);
+        setIsUnlockPanelOpen(false);
+        setIsCheckingVault(false);
+      }
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, handleAuthUser);
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -122,14 +151,14 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, isVaultBusy, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const hasGemini = geminiApiKey.trim().length > 0;
   const hasGroq = groqApiKey.trim().length > 0;
   const canSaveBothKeys = hasGemini && hasGroq;
 
   const handleUnlockVault = async () => {
-    if (!cloudVault) return;
+    if (!cloudVault || isVaultBusy) return;
     if (!isValidVaultUnlockSecret(unlockPin)) {
       setVaultError('Digite sua senha do cofre (8+ caracteres) ou PIN antigo de 4 dígitos.');
       return;
@@ -148,7 +177,9 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
       setIsUnlockPanelOpen(false);
       setUnlockPin('');
       if (onSaved) onSaved();
-      setTimeout(() => {
+      clearCloseTimer();
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
         onClose();
       }, 650);
     } catch (err: unknown) {
@@ -202,7 +233,9 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
     setSavedFeedback(true);
     if (onSaved) onSaved();
-    setTimeout(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
       onClose();
     }, 220);
   };
@@ -218,18 +251,18 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="byok-modal-title"
-            initial={{ opacity: 0, scale: 0.94, y: 16 }}
+            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94, y: 16 }}
-            transition={{ type: 'spring', stiffness: 340, damping: 28 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 16 }}
+            transition={prefersReducedMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 340, damping: 28 }}
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-2xl theme-card bg-surface border border-border rounded-card p-6 sm:p-8 shadow-2xl space-y-5 my-auto"
+            className="relative w-full max-w-2xl max-h-[90dvh] overflow-y-auto theme-modal rounded-modal p-5 sm:p-8 shadow-2xl space-y-5 my-auto"
           >
             {/* Close button */}
             <button
               type="button"
               onClick={onClose}
-              className="absolute top-4 right-4 p-2 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="absolute top-4 right-4 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label="Fechar"
             >
               <X className="w-5 h-5" aria-hidden="true" />
@@ -271,8 +304,8 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
             {/* Cloud Encrypted Vault Restore Banner (when user has encrypted_keys in Google Account) */}
             {googleUser && cloudVault && (
               <div className="rounded-card border border-accent/40 bg-accent-subtle p-4 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="p-2 rounded-control bg-accent text-accent-contrast shrink-0">
                       <Lock className="w-4 h-4" aria-hidden="true" />
                     </div>
@@ -295,7 +328,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         setVaultError(null);
                         setIsUnlockPanelOpen(true);
                       }}
-                      className="px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-xs font-semibold text-primary transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
+                      className="min-h-[36px] px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-xs font-semibold text-primary transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
                     >
                       <Unlock className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                       <span>Restaurar do Cofre</span>
@@ -329,10 +362,10 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       type="button"
                       disabled={!isValidVaultUnlockSecret(unlockPin) || isVaultBusy}
                       onClick={() => void handleUnlockVault()}
-                      className="px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      className="min-h-[36px] px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
                       {isVaultBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" aria-hidden="true" />
                       ) : (
                         <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
@@ -348,24 +381,24 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* Google Gemini Card */}
                 <motion.div
-                  initial={{ opacity: 0, x: -28, scale: 0.95 }}
+                  initial={prefersReducedMotion ? false : { opacity: 0, x: -28, scale: 0.95 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
-                  transition={{ type: 'spring', stiffness: 260, damping: 22, delay: 0.06 }}
+                  transition={prefersReducedMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 260, damping: 22, delay: 0.06 }}
                   className="relative rounded-card border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
                 >
                   {/* Top Row: Floating Icon + Brand Name + ExternalLink to API Key Console */}
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <motion.div
-                        animate={{ y: [0, -4, 0] }}
-                        transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
+                        animate={prefersReducedMotion ? undefined : { y: [0, -4, 0] }}
+                        transition={prefersReducedMotion ? undefined : { duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
                         className="w-11 h-11 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 shadow-xs"
                         aria-hidden="true"
                       >
                         <GeminiIcon className="w-6 h-6" />
                       </motion.div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <h3 className="text-sm font-bold text-primary theme-text-primary">
                             Google Gemini
                           </h3>
@@ -376,7 +409,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                           )}
                         </div>
                         <p className="text-[11px] text-muted">
-                          Chat Global &amp; Triagem (gemini-3.5-flash-lite)
+                          Chat Global &amp; Triagem
                         </p>
                       </div>
                     </div>
@@ -385,7 +418,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       href="https://aistudio.google.com/apikey"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-2 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
                       title="Gerar chave gratuita no Google AI Studio"
                       aria-label="Gerar chave gratuita no Google AI Studio"
                     >
@@ -406,12 +439,13 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         onChange={(e) => setGeminiApiKey(e.target.value)}
                         placeholder="Cole sua chave AIzaSy..."
                         autoComplete="off"
-                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                        className="w-full pr-11 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                       <button
                         type="button"
+                        aria-pressed={showGeminiKey}
                         onClick={() => setShowGeminiKey(prev => !prev)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
                         title={showGeminiKey ? 'Ocultar chave' : 'Mostrar chave'}
                         aria-label={showGeminiKey ? 'Ocultar chave Gemini' : 'Mostrar chave Gemini'}
                       >
@@ -427,24 +461,24 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
                 {/* Groq Card */}
                 <motion.div
-                  initial={{ opacity: 0, x: 28, scale: 0.95 }}
+                  initial={prefersReducedMotion ? false : { opacity: 0, x: 28, scale: 0.95 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
-                  transition={{ type: 'spring', stiffness: 260, damping: 22, delay: 0.12 }}
+                  transition={prefersReducedMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 260, damping: 22, delay: 0.12 }}
                   className="relative rounded-card border border-border bg-surface-subtle p-4 flex flex-col justify-between gap-4 hover:border-border-hover transition-colors"
                 >
                   {/* Top Row: Floating Icon + Brand Name + ExternalLink to Groq Console */}
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <motion.div
-                        animate={{ y: [0, -4, 0] }}
-                        transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut', delay: 0.45 }}
+                        animate={prefersReducedMotion ? undefined : { y: [0, -4, 0] }}
+                        transition={prefersReducedMotion ? undefined : { duration: 3.4, repeat: Infinity, ease: 'easeInOut', delay: 0.45 }}
                         className="w-11 h-11 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-primary shadow-xs"
                         aria-hidden="true"
                       >
                         <GroqIcon className="w-6 h-6" />
                       </motion.div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <h3 className="text-sm font-bold text-primary theme-text-primary">
                             Groq Cloud
                           </h3>
@@ -464,7 +498,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                       href="https://console.groq.com/keys"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-2 rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-accent border border-border transition-colors shrink-0 cursor-pointer"
                       title="Gerar chave gratuita no Groq Console"
                       aria-label="Gerar chave gratuita no Groq Console"
                     >
@@ -485,12 +519,13 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                         onChange={(e) => setGroqApiKey(e.target.value)}
                         placeholder="Cole sua chave gsk_..."
                         autoComplete="off"
-                        className="w-full pr-9 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
+                        className="w-full pr-11 pl-3 py-2 text-xs font-mono rounded-control theme-input bg-surface border border-border text-primary placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                       <button
                         type="button"
+                        aria-pressed={showGroqKey}
                         onClick={() => setShowGroqKey(prev => !prev)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
                         title={showGroqKey ? 'Ocultar chave' : 'Mostrar chave'}
                         aria-label={showGroqKey ? 'Ocultar chave Groq' : 'Mostrar chave Groq'}
                       >
@@ -573,12 +608,12 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
 
               {/* Bottom Actions: Tutorial Buttons + Save */}
               <div className="flex flex-col gap-3 pt-2 border-t border-border">
-                <div className="grid grid-cols-2 gap-3 w-full">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
                   <a
                     href={tutorialUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
+                    className="w-full min-h-[36px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
                     title="Assistir tutorial da chave Gemini no YouTube"
                   >
                     <GeminiIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -589,7 +624,7 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                     href={GROQ_TUTORIAL_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
+                    className="w-full min-h-[36px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border text-xs font-medium text-center transition-colors cursor-pointer"
                     title="Assistir tutorial da chave Groq no YouTube"
                   >
                     <GroqIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -601,10 +636,10 @@ export const BYOKModal: React.FC<BYOKModalProps> = ({
                 <button
                   type="submit"
                   disabled={!canSaveBothKeys || isVaultBusy}
-                  className="w-full flex items-center justify-center gap-2 px-6 py-2.5 rounded-control theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full min-h-[36px] flex items-center justify-center gap-2 px-6 py-2.5 rounded-control theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {isVaultBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                   ) : (
                     <Check className="w-4 h-4" aria-hidden="true" />
                   )}

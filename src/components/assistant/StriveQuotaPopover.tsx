@@ -33,10 +33,10 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
     <AnimatePresence>
       {isOpen && (
         <div
-          className="absolute bottom-full inset-x-0 mb-2.5 z-30 pointer-events-none overflow-y-auto"
+          className="absolute bottom-full inset-x-0 mb-2.5 z-30 pointer-events-none overflow-x-hidden overflow-y-auto"
           style={{ scrollbarGutter: 'stable' }}
         >
-          <div className="max-w-4xl mx-auto w-full px-3 sm:px-4">
+          <div className="max-w-4xl mx-auto w-full px-2.5 sm:px-4">
             <motion.div
               ref={menuRef}
               role="dialog"
@@ -45,11 +45,11 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
               animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
               exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
               transition={{ duration: prefersReducedMotion ? 0.01 : 0.16 }}
-              className="ml-0 sm:ml-12 w-full max-w-[min(100%,19rem)] sm:w-84 sm:max-w-none p-3 sm:p-4 rounded-2xl bg-surface border border-border shadow-md pointer-events-auto flex items-stretch gap-3 sm:gap-3.5"
+              className="ml-0 sm:ml-12 w-full max-w-[min(calc(100vw-1.25rem),21rem)] sm:w-84 sm:max-w-none p-2.5 sm:p-4 rounded-card bg-surface border border-border shadow-md pointer-events-auto flex items-stretch gap-2.5 sm:gap-3.5 overflow-hidden"
             >
               {/* Left: Vertical Flask with Animated SVG Wave Liquid divided in 2 bands */}
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="relative w-8 h-36 rounded-xl bg-surface-subtle border border-border overflow-hidden flex flex-col justify-end">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div className="relative w-7 sm:w-8 h-36 rounded-control bg-surface-subtle border border-border overflow-hidden flex flex-col justify-end">
                   <div
                     className={`relative w-full bg-accent transition-all duration-500 ease-out ${
                       isHighModelEffective ? 'opacity-90' : 'opacity-30'
@@ -89,12 +89,12 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
                 {/* Band Labels (3.8 Flash & 3.6 Flash) */}
                 <div className="h-36 flex flex-col justify-between py-1.5 text-[10px] font-mono text-secondary select-none">
                   <div className="space-y-0.5">
-                    <div className="font-bold text-primary">3.8 Flash</div>
+                    <div className="font-bold text-primary whitespace-nowrap">3.8 Flash</div>
                     <div className="text-muted">{highQuota.remaining38}/20</div>
                   </div>
                   <div className="w-full border-t border-border" />
                   <div className="space-y-0.5">
-                    <div className="font-bold text-primary">3.6 Flash</div>
+                    <div className="font-bold text-primary whitespace-nowrap">3.6 Flash</div>
                     <div className="text-muted">{highQuota.remaining36}/20</div>
                   </div>
                 </div>
@@ -102,15 +102,15 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
 
               {/* Right: Message, Balance (XX / 40) & Reused <LiveSwitch /> */}
               <div className="flex-1 flex flex-col justify-between min-w-0">
-                <div className="space-y-1.5">
-                  <p className="text-xs font-bold text-primary leading-snug">
+                <div className="space-y-1.5 min-w-0">
+                  <p className="text-xs font-bold text-primary leading-snug break-words">
                     {isQuotaExhausted
                       ? 'Limite diário dos modelos avançados esgotado'
                       : 'Limite diário dos modelos avançados'}
                   </p>
-                  <div className="flex items-center justify-between gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-[11px] text-secondary">Saldo diário:</span>
-                    <span className="text-xs font-mono font-bold text-accent px-1.5 py-0.5 rounded-lg bg-accent-subtle border border-accent-subtle-border">
+                    <span className="text-xs font-mono font-bold text-accent px-1.5 py-0.5 rounded-control bg-accent-subtle border border-accent-subtle-border shrink-0">
                       {highQuota.remainingTotal} / {HIGH_MODELS_DAILY_TOTAL_QUOTA}
                     </span>
                   </div>
@@ -119,7 +119,7 @@ export const StriveQuotaPopover: React.FC<StriveQuotaPopoverProps> = ({
                   </p>
                 </div>
 
-                <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-border flex items-center justify-between gap-2 min-w-0">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-primary truncate">Modo Boost</div>
                     <div className="text-[10px] text-muted truncate">

@@ -9,6 +9,7 @@ export interface UseGlobalShortcutsOptions {
   onNavigateNextQuestion: () => void;
   onToggleBookmark: () => void;
   onAttemptOpenAdminDebug?: () => void;
+  isAdminEligible?: boolean;
   isBYOKModalOpen: boolean;
   isShortcutsOpen: boolean;
   isDatabaseManagerOpen: boolean;
@@ -33,6 +34,7 @@ export function useGlobalShortcuts({
   onNavigateNextQuestion,
   onToggleBookmark,
   onAttemptOpenAdminDebug,
+  isAdminEligible = false,
   isBYOKModalOpen,
   isShortcutsOpen,
   isDatabaseManagerOpen,
@@ -50,6 +52,9 @@ export function useGlobalShortcuts({
 }: UseGlobalShortcutsOptions): void {
   const attemptAdminRef = useRef(onAttemptOpenAdminDebug);
   attemptAdminRef.current = onAttemptOpenAdminDebug;
+
+  const filteredQuestionsLengthRef = useRef(filteredQuestionsLength);
+  filteredQuestionsLengthRef.current = filteredQuestionsLength;
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -70,13 +75,19 @@ export function useGlobalShortcuts({
 
       // Don't trigger navigation/general shortcuts if typing in an input, textarea, select or contenteditable element
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+      const activeElement =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+
+      const isEditableElement = (el: HTMLElement | null): boolean =>
+        Boolean(
+          el &&
+            (el.tagName === 'INPUT' ||
+              el.tagName === 'TEXTAREA' ||
+              el.tagName === 'SELECT' ||
+              el.isContentEditable)
+        );
+
+      if (isEditableElement(target) || isEditableElement(activeElement)) {
         return;
       }
 
@@ -100,20 +111,26 @@ export function useGlobalShortcuts({
 
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+      const INTERACTIVE_CONTROL_SELECTOR =
+        'button, a, input, select, textarea, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], summary';
+
       const isInteractiveControl = Boolean(
-        target?.closest?.(
-          'button, a, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], summary'
-        )
+        target?.closest?.(INTERACTIVE_CONTROL_SELECTOR) ||
+          activeElement?.closest?.(INTERACTIVE_CONTROL_SELECTOR)
       );
+
+      const hasOpenModalDialog =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
 
       const canPauseMode =
         currentMode === 'practice' ||
         currentMode === 'error_notebook' ||
         currentMode === 'simulado';
 
-      // Spacebar toggles full-screen blur pause (only in timed study modes, unless activating a focused interactive control)
+      // Spacebar toggles full-screen blur pause (only in timed study modes, never over open modals or interactive controls)
       if (e.code === 'Space' || e.key === ' ') {
-        if (isInteractiveControl || !canPauseMode) return;
+        if (hasOpenModalDialog || isInteractiveControl || !canPauseMode) return;
         e.preventDefault();
         setIsPaused((prev) => !prev);
         return;
@@ -147,15 +164,18 @@ export function useGlobalShortcuts({
         return;
       }
 
+      if (hasOpenModalDialog) return;
+
       if (e.key === 'ArrowRight') {
-        if (isInteractiveControl) return;
+        if (isInteractiveControl || filteredQuestionsLengthRef.current <= 0) return;
         e.preventDefault();
         onNavigateNextQuestion();
       } else if (e.key === 'ArrowLeft') {
-        if (isInteractiveControl) return;
+        if (isInteractiveControl || filteredQuestionsLengthRef.current <= 0) return;
         e.preventDefault();
         onNavigatePrevQuestion();
       } else if (e.key.toLowerCase() === 'm') {
+        if (isInteractiveControl) return;
         e.preventDefault();
         onToggleBookmark();
       }
@@ -165,7 +185,6 @@ export function useGlobalShortcuts({
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [
     currentMode,
-    filteredQuestionsLength,
     onSelectMode,
     onNavigateNextQuestion,
     onNavigatePrevQuestion,
@@ -186,9 +205,13 @@ export function useGlobalShortcuts({
     setIsPaused,
   ]);
 
-  // Shake-to-open Developer Debug Suite (gated upstream to authorized Admin account)
+  // Shake-to-open Developer Debug Suite (only registered when user is admin-eligible)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.DeviceMotionEvent === 'undefined') {
+    if (
+      !isAdminEligible ||
+      typeof window === 'undefined' ||
+      typeof window.DeviceMotionEvent === 'undefined'
+    ) {
       return;
     }
 
@@ -259,5 +282,5 @@ export function useGlobalShortcuts({
     return () => {
       window.removeEventListener('devicemotion', handleDeviceMotion);
     };
-  }, []);
+  }, [isAdminEligible]);
 }

@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useRef,
   useCallback,
+  useMemo,
   useImperativeHandle,
   forwardRef,
 } from 'react';
@@ -64,6 +65,9 @@ function renderKatexFormula(formula: string, displayMode: boolean): string | nul
       throwOnError: false,
       strict: 'ignore',
       output: 'html',
+      trust: false,
+      maxSize: 500,
+      maxExpand: 1000,
     });
   } catch {
     return null;
@@ -146,7 +150,7 @@ const WhiteboardNoteContent: React.FC<WhiteboardNoteContentProps> = ({
     };
   }, [cleanMarkdown, katexReady]);
 
-  const decoratePlainWithGlossary = (text: string, keyPrefix: string): React.ReactNode => {
+  const compiledGlossary = useMemo(() => {
     const entries = Object.entries(glossary || {}).filter(
       (entry): entry is [string, string] =>
         typeof entry[0] === 'string' &&
@@ -154,18 +158,24 @@ const WhiteboardNoteContent: React.FC<WhiteboardNoteContentProps> = ({
         Boolean(entry[0].trim()) &&
         Boolean(entry[1].trim())
     );
-    if (!text || entries.length === 0) return text;
-
+    if (entries.length === 0) return null;
     const sorted = [...entries].sort((a, b) => b[0].length - a[0].length);
     const pattern = sorted.map(([term]) => escapeRegExp(term.trim())).join('|');
-    if (!pattern) return text;
+    if (!pattern) return null;
+    const map = new Map<string, [string, string]>();
+    for (const pair of sorted) {
+      map.set(pair[0].trim().toLowerCase(), pair);
+    }
+    return { regex: new RegExp(`(${pattern})`, 'gi'), map };
+  }, [glossary]);
 
-    const regex = new RegExp(`(${pattern})`, 'gi');
-    const parts = text.split(regex);
+  const decoratePlainWithGlossary = (text: string, keyPrefix: string): React.ReactNode => {
+    if (!text || !compiledGlossary) return text;
+    const parts = text.split(compiledGlossary.regex);
     if (parts.length <= 1) return text;
 
     return parts.map((part, idx) => {
-      const matched = sorted.find(([term]) => term.trim().toLowerCase() === part.toLowerCase());
+      const matched = compiledGlossary.map.get(part.toLowerCase());
       if (matched) {
         return (
           <button
@@ -341,7 +351,7 @@ const WhiteboardNoteContent: React.FC<WhiteboardNoteContentProps> = ({
                 top: `${activeTerm.rect.top}px`,
                 left: `${activeTerm.rect.left}px`,
               }}
-              className="fixed z-[71] w-64 rounded-card border border-accent-subtle-border bg-surface p-3 shadow-xl space-y-1 text-xs"
+              className="fixed z-[71] w-64 max-w-[calc(100vw-24px)] rounded-card border border-accent-subtle-border bg-surface p-3 shadow-xl space-y-1 text-xs"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-accent">{activeTerm.term}</span>
@@ -554,8 +564,16 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       return maxY;
     }, []);
 
-    // Reset strokes/notes/margins/infinite-scroll space when switching questions
+    const cachedBoardMetricsRef = useRef<{ width: number; scrollHeight: number }>({
+      width: 520,
+      scrollHeight: 480,
+    });
+
+    // Reset strokes/notes/margins/infinite-scroll space and active pointers when switching questions
     useEffect(() => {
+      activePointersRef.current.clear();
+      activeDrawingStrokeRef.current = null;
+      multiTouchGestureRef.current = null;
       setStrokes([]);
       setRedoStack([]);
       setTextNotes([]);
@@ -640,7 +658,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         typeof window !== 'undefined'
           ? Math.min(window.devicePixelRatio || 1, MAX_CANVAS_DPR)
           : 1;
-      const width = Math.max(300, contentEl.clientWidth);
+      const width = Math.max(300, cachedBoardMetricsRef.current.width || 520);
       let activeStrokeMaxY = 0;
       if (activeDrawingStrokeRef.current) {
         for (const pt of activeDrawingStrokeRef.current.points) {
@@ -651,7 +669,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         MAX_CANVAS_HEIGHT_PX,
         Math.max(
           420,
-          contentEl.scrollHeight,
+          cachedBoardMetricsRef.current.scrollHeight || 480,
           getMaxUserAnnotationY() + 180,
           activeStrokeMaxY + 180
         )
@@ -742,12 +760,28 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         if (boardScrollRef.current && boardScrollRef.current.clientHeight > 0) {
           setBoardViewportHeight(boardScrollRef.current.clientHeight);
         }
+        if (boardContentRef.current) {
+          cachedBoardMetricsRef.current = {
+            width: Math.max(300, boardContentRef.current.clientWidth),
+            scrollHeight: Math.max(420, boardContentRef.current.scrollHeight),
+          };
+        }
         redrawStaticCanvas();
         redrawActiveCanvas();
       };
       syncViewportAndCanvas();
+      let ro: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined' && boardContentRef.current) {
+        ro = new ResizeObserver(() => {
+          syncViewportAndCanvas();
+        });
+        ro.observe(boardContentRef.current);
+      }
       window.addEventListener('resize', syncViewportAndCanvas);
-      return () => window.removeEventListener('resize', syncViewportAndCanvas);
+      return () => {
+        ro?.disconnect();
+        window.removeEventListener('resize', syncViewportAndCanvas);
+      };
     }, [redrawStaticCanvas, redrawActiveCanvas]);
 
     // Smoothly scroll to new content as the whiteboard grows
@@ -1119,13 +1153,13 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
       if (!activeDrawingStrokeRef.current) return;
       const pt = getCanvasRelativePoint(e);
       activeDrawingStrokeRef.current.points.push(pt);
-      const contentEl = boardContentRef.current;
+      const cachedScrollH = cachedBoardMetricsRef.current.scrollHeight;
       if (
-        contentEl &&
-        pt.y >= contentEl.scrollHeight - 160 &&
-        contentEl.scrollHeight > lastExpandedScrollHeightRef.current
+        cachedScrollH > 0 &&
+        pt.y >= cachedScrollH - 160 &&
+        cachedScrollH > lastExpandedScrollHeightRef.current
       ) {
-        lastExpandedScrollHeightRef.current = contentEl.scrollHeight;
+        lastExpandedScrollHeightRef.current = cachedScrollH;
         setExtraBottomSpacePx((prev) => Math.min(MAX_EXTRA_BOTTOM_SPACE_PX, prev + 400));
       }
       redrawActiveCanvas();
@@ -1253,9 +1287,9 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
         aria-modal="true"
         aria-label="Otto e Lousa ao Vivo em Modo Paisagem"
       >
-        {/* Minimalist Top Bar (44px) hiding default app header */}
-        <header className="h-11 px-3 sm:px-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Minimalist Top Bar (48px) hiding default app header */}
+        <header className="h-12 px-2.5 sm:px-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <SilenonLogo size={22} />
             <span className="text-xs font-semibold text-primary truncate">
               {examHeaderTitle} • Q{question.sequence_id}
@@ -1265,17 +1299,17 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {onAutoReadWhiteboard && (
               <button
                 type="button"
                 disabled={isLoadingAI || !hasBoardContent}
                 onClick={handleAnalyzeWhiteboard}
-                className="w-8 h-8 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Analisar lousa: enviar rabiscos e textos para o Otto"
                 aria-label="Analisar lousa"
               >
-                <ScanSearch className="w-4 h-4 text-accent" />
+                <ScanSearch className="w-4 h-4 text-accent" aria-hidden="true" />
               </button>
             )}
 
@@ -1283,7 +1317,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
               type="button"
               onClick={() => setTextToolMode((prev) => !prev)}
               aria-pressed={textToolMode}
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-control border transition-colors cursor-pointer ${
+              className={`w-9 h-9 inline-flex items-center justify-center rounded-control border transition-colors cursor-pointer ${
                 textToolMode
                   ? 'bg-accent-subtle text-accent border-accent-subtle-border'
                   : 'bg-surface hover:bg-surface-hover text-secondary hover:text-primary border-border'
@@ -1291,7 +1325,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
               title="Ferramenta Texto: clique ou arraste na lousa para escrever no local"
               aria-label="Ferramenta Texto"
             >
-              <Type className="w-4 h-4" />
+              <Type className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button
@@ -1301,7 +1335,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                 setTextToolMode(false);
               }}
               aria-pressed={penOnlyMode}
-              className={`w-8 h-8 inline-flex items-center justify-center rounded-control border transition-colors cursor-pointer ${
+              className={`w-9 h-9 inline-flex items-center justify-center rounded-control border transition-colors cursor-pointer ${
                 penOnlyMode
                   ? 'bg-accent-subtle text-accent border-accent-subtle-border'
                   : 'bg-surface hover:bg-surface-hover text-secondary hover:text-primary border-border'
@@ -1309,18 +1343,18 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
               title="Somente caneta: apenas S Pen / Apple Pencil desenha e 1 dedo rola a lousa"
               aria-label="Modo somente caneta"
             >
-              <PenTool className="w-4 h-4" />
+              <PenTool className="w-4 h-4" aria-hidden="true" />
             </button>
 
             {strokes.length > 0 && (
               <button
                 type="button"
                 onClick={handleClearStrokes}
-                className="w-8 h-8 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
                 title="Limpar rabiscos da lousa"
                 aria-label="Limpar rabiscos"
               >
-                <Eraser className="w-4 h-4" />
+                <Eraser className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
 
@@ -1337,21 +1371,21 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                 lastExpandedScrollHeightRef.current = 0;
                 onClearBoardNotes();
               }}
-              className="w-8 h-8 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer"
               title="Limpar lousa (anotações, textos e rabiscos)"
               aria-label="Limpar lousa"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-control bg-surface hover:bg-surface-hover text-primary border border-border transition-colors cursor-pointer"
               title="Sair da Lousa ao Vivo"
               aria-label="Sair da Lousa ao Vivo"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </header>
@@ -1459,14 +1493,20 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                           e.stopPropagation();
                           onToggleStrikeOption?.(opt.letter);
                         }}
-                        className={`p-1 rounded-control transition-opacity cursor-pointer ${
+                        aria-pressed={isStriked}
+                        aria-label={
                           isStriked
-                            ? 'text-danger opacity-100'
-                            : 'text-muted hover:text-danger opacity-0 group-hover:opacity-100'
+                            ? `Restaurar alternativa ${opt.letter}`
+                            : `Riscar alternativa ${opt.letter}`
+                        }
+                        className={`w-9 h-9 inline-flex items-center justify-center rounded-control transition-colors transition-opacity cursor-pointer ${
+                          isStriked
+                            ? 'text-danger bg-danger-bg/60 opacity-100'
+                            : 'text-muted hover:text-danger hover:bg-surface-hover opacity-100 sm:opacity-65 sm:group-hover:opacity-100 focus-visible:opacity-100'
                         }`}
                         title={isStriked ? 'Restaurar alternativa' : 'Riscar alternativa'}
                       >
-                        <Scissors className="w-3 h-3" />
+                        <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -1520,7 +1560,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                   />
                 )}
 
-                {/* Direct Inline Transparent Text Boxes (Illustrator-style) */}
+                {/* Direct Inline Transparent Text Boxes (Illustrator-style) with explicit delete control */}
                 {textNotes.map((note) => {
                   const isEditing = activeNoteId === note.id;
                   return (
@@ -1532,8 +1572,27 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                         top: `${note.y}px`,
                         width: `${note.width}px`,
                       }}
-                      className="absolute z-20"
+                      className="group/note absolute z-20"
                     >
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveNoteId((prev) => (prev === note.id ? null : prev));
+                          setTextNotes((prev) => prev.filter((n) => n.id !== note.id));
+                        }}
+                        aria-label="Excluir anotação de texto"
+                        title="Excluir anotação"
+                        className={`absolute -top-4 -right-4 z-30 w-9 h-9 rounded-pill border border-border bg-surface text-muted hover:text-danger hover:border-danger-border shadow-xs inline-flex items-center justify-center transition-opacity cursor-pointer ${
+                          isEditing
+                            ? 'opacity-100'
+                            : 'opacity-90 sm:opacity-65 sm:group-hover/note:opacity-100 focus-visible:opacity-100'
+                        }`}
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
                       <textarea
                         rows={1}
                         autoFocus={isEditing}
@@ -1578,7 +1637,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                         }}
                         placeholder="Texto..."
                         aria-label="Caixa de texto na lousa"
-                        className={`w-full px-1.5 py-1 rounded-control text-xs sm:text-sm font-medium text-primary placeholder:text-muted/70 focus:outline-none resize-none overflow-hidden leading-snug select-text transition-colors ${
+                        className={`w-full px-1.5 py-1 pr-5 rounded-control text-xs sm:text-sm font-medium text-primary placeholder:text-muted/70 focus:outline-none resize-none overflow-hidden leading-snug select-text transition-colors ${
                           isEditing
                             ? 'bg-surface/45 border border-dashed border-accent/70'
                             : 'bg-transparent border border-transparent hover:border-border/60'
@@ -1589,9 +1648,9 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                 })}
 
                 {errorBanner && (
-                  <div className="relative z-20 px-2.5 py-1.5 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{errorBanner}</span>
+                  <div className="relative z-20 px-2.5 py-2 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-start gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="break-words leading-snug">{errorBanner}</span>
                   </div>
                 )}
 
@@ -1684,25 +1743,25 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                   type="button"
                   disabled={isLoadingAI || !draftTranscript.trim()}
                   onClick={() => onSubmitReasoning()}
-                  className="px-3 py-1.5 rounded-control theme-btn-accent text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  className="h-9 px-3 rounded-control theme-btn-accent text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Enviar</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsTextInputOpen(false)}
-                  className="p-1.5 rounded-control text-muted hover:text-primary cursor-pointer"
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover cursor-pointer"
                   aria-label="Fechar campo de texto"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             )}
 
             {/* BOTTOM DOCK INSIDE BOARD: OTTO CHARACTER + LIVE STATE + VOICE/TEXT CONTROLS */}
-            <div className="px-3.5 py-2 border-t border-border bg-surface-subtle flex items-center justify-between gap-3 shrink-0 z-30">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="px-2.5 sm:px-3.5 py-2 border-t border-border bg-surface-subtle flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 shrink-0 z-30">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 <ProtagonistAvatar
                   size={42}
                   isSpeaking={effectiveIsSpeaking}
@@ -1712,7 +1771,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                   onClick={onToggleMute}
                 />
 
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                   <span className="text-xs font-bold text-primary leading-none">Otto</span>
 
                   {/* 4 minimalist audio bars */}
@@ -1730,9 +1789,9 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                           isMuted
                             ? 'bg-muted opacity-40'
                             : isRecording
-                            ? 'bg-danger animate-pulse'
+                            ? 'bg-danger motion-safe:animate-pulse'
                             : effectiveIsSpeaking
-                            ? 'bg-accent animate-pulse'
+                            ? 'bg-accent motion-safe:animate-pulse'
                             : 'bg-border-strong'
                         }`}
                       />
@@ -1746,7 +1805,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
               </div>
 
               {/* Right Dock Controls: Speech Pause/Stop, Texto & Mic */}
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 ml-auto max-w-full">
                 {isSpeechSessionActive && (
                   <>
                     <button
@@ -1761,9 +1820,9 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                       aria-label={effectiveSpeechPaused ? 'Retomar fala' : 'Pausar fala'}
                     >
                       {effectiveSpeechPaused ? (
-                        <Play className="w-3.5 h-3.5" />
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
                       ) : (
-                        <Pause className="w-3.5 h-3.5" />
+                        <Pause className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
                     </button>
                     <button
@@ -1773,7 +1832,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                       title="Parar fala do Otto"
                       aria-label="Parar fala"
                     >
-                      <Square className="w-3.5 h-3.5" />
+                      <Square className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </>
                 )}
@@ -1798,7 +1857,7 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                     className="px-3 h-9 rounded-control theme-btn-accent text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                     title="Enviar fala captada para o Otto"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Enviar</span>
                   </button>
                 )}
@@ -1822,9 +1881,12 @@ export const OttoWhiteboard = forwardRef<OttoWhiteboardHandle, OttoWhiteboardPro
                   aria-label="Microfone do Otto"
                 >
                   {isLoadingAI ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                   ) : (
-                    <Mic className={`w-4 h-4 ${isRecording ? 'animate-pulse' : ''}`} />
+                    <Mic
+                      className={`w-4 h-4 ${isRecording ? 'motion-safe:animate-pulse' : ''}`}
+                      aria-hidden="true"
+                    />
                   )}
                 </button>
               </div>

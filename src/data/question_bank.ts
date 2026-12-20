@@ -109,15 +109,105 @@ export function getOutdatedDefaultZipBanks(
   });
 }
 
+interface InFlightSingleBankEntry {
+  promise: Promise<LoadedDefaultZipBank>;
+  controller: AbortController;
+  activeCallers: number;
+}
+
+const DEFAULT_BANK_FETCH_TIMEOUT_MS = 30_000;
+const inFlightSingleBankEntries = new Map<string, InFlightSingleBankEntry>();
 const inFlightBanksPromises = new Map<string, Promise<LoadedDefaultZipBank[]>>();
 
-async function fetchAndImportDefaultZipBanks(
-  specs: DefaultZipBankSpec[]
-): Promise<LoadedDefaultZipBank[]> {
-  const importedBanks: LoadedDefaultZipBank[] = [];
+function createAbortError(message: string): DOMException {
+  return new DOMException(message, 'AbortError');
+}
 
+function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  abortMessage: string,
+  onCallerAbort?: () => void,
+  onCallerDone?: () => void
+): Promise<T> {
+  if (!signal) {
+    return promise.finally(() => {
+      onCallerDone?.();
+    });
+  }
+  if (signal.aborted) {
+    onCallerAbort?.();
+    return Promise.reject(createAbortError(abortMessage));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', handleAbort);
+    };
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      onCallerAbort?.();
+      reject(createAbortError(abortMessage));
+    };
+
+    signal.addEventListener('abort', handleAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        onCallerDone?.();
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        onCallerDone?.();
+        reject(err);
+      }
+    );
+  });
+}
+
+function deduplicateDefaultSpecs(specs: DefaultZipBankSpec[]): DefaultZipBankSpec[] {
+  const seen = new Set<string>();
+  const unique: DefaultZipBankSpec[] = [];
   for (const spec of specs) {
-    const response = await fetch(spec.url);
+    if (!spec || !spec.filename || !spec.url) continue;
+    const key = spec.filename.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(spec);
+  }
+  return unique;
+}
+
+async function fetchDefaultZipBlobWithTimeout(
+  spec: DefaultZipBankSpec,
+  externalSignal?: AbortSignal
+): Promise<Blob> {
+  if (externalSignal?.aborted) {
+    throw createAbortError('Download de banco padrão cancelado.');
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, DEFAULT_BANK_FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(spec.url, { signal: controller.signal });
     if (!response.ok) {
       throw new Error(
         `Falha ao baixar banco padrão ${spec.filename} (HTTP ${response.status}).`
@@ -131,33 +221,149 @@ async function fetchAndImportDefaultZipBanks(
       );
     }
 
-    const blob = await response.blob();
-    const file = new File([blob], spec.filename, {
-      type: blob.type || 'application/zip',
-    });
+    return await response.blob();
+  } catch (err: unknown) {
+    if (timedOut) {
+      throw new Error(
+        `Tempo limite esgotado (${Math.round(DEFAULT_BANK_FETCH_TIMEOUT_MS / 1000)}s) ao baixar banco padrão ${spec.filename}.`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
 
-    const { importQuestionBankFromZip } = await import('../lib/zipBankImporter');
-    const imported = await importQuestionBankFromZip(file);
-    importedBanks.push({
-      ...imported,
-      isInitialActive: spec.isInitialActive,
-    });
+function loadSingleDefaultZipBank(
+  spec: DefaultZipBankSpec,
+  signal?: AbortSignal
+): { promise: Promise<LoadedDefaultZipBank>; shared: boolean } {
+  if (signal?.aborted) {
+    return {
+      promise: Promise.reject(createAbortError('Download de bancos padrão cancelado.')),
+      shared: true,
+    };
   }
 
-  return importedBanks;
+  const key = spec.filename.trim().toLowerCase();
+  let entry = inFlightSingleBankEntries.get(key);
+  const shared = Boolean(entry);
+
+  if (!entry) {
+    const controller = new AbortController();
+    const createdPromise = (async (): Promise<LoadedDefaultZipBank> => {
+      const [{ importQuestionBankFromZip }] = await Promise.all([
+        import('../lib/zipBankImporter'),
+      ]);
+
+      if (controller.signal.aborted) {
+        throw createAbortError('Download de bancos padrão cancelado.');
+      }
+
+      const blob = await fetchDefaultZipBlobWithTimeout(spec, controller.signal);
+      const file = new File([blob], spec.filename, {
+        type: blob.type || 'application/zip',
+      });
+
+      const imported = await importQuestionBankFromZip(file);
+      return {
+        ...imported,
+        isInitialActive: spec.isInitialActive,
+      };
+    })().finally(() => {
+      const current = inFlightSingleBankEntries.get(key);
+      if (current && current.controller === controller) {
+        inFlightSingleBankEntries.delete(key);
+      }
+    });
+
+    entry = {
+      promise: createdPromise,
+      controller,
+      activeCallers: 0,
+    };
+    inFlightSingleBankEntries.set(key, entry);
+  }
+
+  const trackedEntry = entry;
+  trackedEntry.activeCallers += 1;
+  let released = false;
+  const releaseCaller = (wasAborted: boolean) => {
+    if (released) return;
+    released = true;
+    trackedEntry.activeCallers = Math.max(0, trackedEntry.activeCallers - 1);
+    if (wasAborted && trackedEntry.activeCallers === 0) {
+      trackedEntry.controller.abort();
+    }
+  };
+
+  const callerPromise = raceWithAbortSignal(
+    trackedEntry.promise,
+    signal,
+    'Download de bancos padrão cancelado.',
+    () => releaseCaller(true),
+    () => releaseCaller(false)
+  );
+
+  return { promise: callerPromise, shared };
+}
+
+async function fetchAndImportDefaultZipBanks(
+  specs: DefaultZipBankSpec[],
+  signal?: AbortSignal
+): Promise<LoadedDefaultZipBank[]> {
+  const importedBanks: LoadedDefaultZipBank[] = [];
+  const ownedBankDatabaseIds: string[] = [];
+
+  try {
+    for (const spec of specs) {
+      if (signal?.aborted) {
+        throw createAbortError('Download de bancos padrão cancelado.');
+      }
+
+      const { promise, shared } = loadSingleDefaultZipBank(spec, signal);
+      const imported = await promise;
+      importedBanks.push(imported);
+      if (!shared) {
+        ownedBankDatabaseIds.push(imported.databaseId);
+      }
+    }
+
+    return importedBanks;
+  } catch (err) {
+    // Roll back media blobs persisted by non-shared banks in this batch so partial boot failures leave zero orphan blobs
+    if (ownedBankDatabaseIds.length > 0) {
+      const { deleteDatabaseMedia } = await import('../lib/mediaBlobStorage');
+      await Promise.all(
+        ownedBankDatabaseIds.map((dbId) => deleteDatabaseMedia(dbId).catch(() => {}))
+      );
+    }
+    throw err;
+  }
 }
 
 export function loadDefaultZipQuestionBanks(
-  specs: DefaultZipBankSpec[] = DEFAULT_ZIP_BANKS
+  specs: DefaultZipBankSpec[] = DEFAULT_ZIP_BANKS,
+  signal?: AbortSignal
 ): Promise<LoadedDefaultZipBank[]> {
-  const targetSpecs = specs && specs.length > 0 ? specs : DEFAULT_ZIP_BANKS;
-  const cacheKey = targetSpecs.map((s) => s.filename).join('|');
-  let promise = inFlightBanksPromises.get(cacheKey);
-  if (!promise) {
-    promise = fetchAndImportDefaultZipBanks(targetSpecs).finally(() => {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError('Download de bancos padrão cancelado.'));
+  }
+
+  const targetSpecs = deduplicateDefaultSpecs(
+    specs && specs.length > 0 ? specs : DEFAULT_ZIP_BANKS
+  );
+  const cacheKey = targetSpecs
+    .map((s) => s.filename.trim().toLowerCase())
+    .sort()
+    .join('|');
+  let sharedPromise = inFlightBanksPromises.get(cacheKey);
+  if (!sharedPromise) {
+    sharedPromise = fetchAndImportDefaultZipBanks(targetSpecs).finally(() => {
       inFlightBanksPromises.delete(cacheKey);
     });
-    inFlightBanksPromises.set(cacheKey, promise);
+    inFlightBanksPromises.set(cacheKey, sharedPromise);
   }
-  return promise;
+  return raceWithAbortSignal(sharedPromise, signal, 'Download de bancos padrão cancelado.');
 }

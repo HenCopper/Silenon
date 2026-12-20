@@ -85,12 +85,36 @@ describe('srsEngine', () => {
     expect(getMasteryPercentage(r5)).toBe(100);
   });
 
-  it('caps ease factor at 3.2 on repeated Easy (3) ratings', () => {
+  it('caps ease factor at 3.2 and interval_days at 180 on repeated Easy (3) ratings', () => {
     let item = calculateNextSRS(undefined, 3, 7);
     for (let i = 0; i < 12; i++) {
       item = calculateNextSRS(item, 3, 7);
     }
     expect(item.ease_factor).toBe(3.2);
+    expect(item.interval_days).toBe(180);
+  });
+
+  it('handles invalid dates in addDaysToDate and uses 1.9 ease factor denominator in getMasteryPercentage', () => {
+    expect(addDaysToDate('not-a-date', 4)).toBe('2026-05-14');
+    expect(addDaysToDate('2026-99-99', 2)).toBe('2026-05-12');
+    expect(addDaysToDate('2026-05-10', Number.NaN)).toBe('2026-05-10');
+
+    // ease_factor = 3.2 -> (3.2 - 1.3) / 1.9 * 20 = 20; consecutive_correct = 2 -> 36; total = 56
+    const highEaseItem = {
+      ...createDefaultSRSItem(5),
+      state: 'review' as const,
+      total_reviews: 2,
+      consecutive_correct: 2,
+      ease_factor: 3.2,
+    };
+    expect(getMasteryPercentage(highEaseItem)).toBe(56);
+
+    // ease_factor = 1.3 -> 0 ease contribution; consecutive_correct = 2 -> 36
+    const minEaseItem = {
+      ...highEaseItem,
+      ease_factor: 1.3,
+    };
+    expect(getMasteryPercentage(minEaseItem)).toBe(36);
   });
 
   it('evaluates review due status and mastery badges correctly', () => {

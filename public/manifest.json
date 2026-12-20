@@ -8,8 +8,8 @@
   "display": "fullscreen",
   "display_override": ["fullscreen", "window-controls-overlay", "standalone"],
   "orientation": "any",
-  "background_color": "#100300",
-  "theme_color": "#100300",
+  "background_color": "#100a07",
+  "theme_color": "#100a07",
   "categories": ["education", "productivity"],
   "icons": [
     {

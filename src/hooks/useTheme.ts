@@ -3,10 +3,10 @@ import { ThemeMode } from '../types/question';
 import { LocalStorageManager } from '../lib/storage';
 
 const THEME_TOPBAR_COLORS: Record<ThemeMode, string> = {
-  light: '#f1f5f9',
-  dark: '#07090e',
-  reading: '#fbf5e8',
-  night: '#100300',
+  light: '#e9eff5',
+  dark: '#0c0e12',
+  reading: '#e5d8bf',
+  night: '#100a07',
 };
 
 export const applyThemeToDOM = (themeMode: ThemeMode) => {
@@ -28,7 +28,7 @@ export const applyThemeToDOM = (themeMode: ThemeMode) => {
   }
 
   // Dynamic top bar & status bar color (for Windows title bar and Android status bar in PWA/browser)
-  const topBarColor = THEME_TOPBAR_COLORS[themeMode] || '#ffffff';
+  const topBarColor = THEME_TOPBAR_COLORS[themeMode] || THEME_TOPBAR_COLORS.light;
   let metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (!metaThemeColor) {
     metaThemeColor = document.createElement('meta');

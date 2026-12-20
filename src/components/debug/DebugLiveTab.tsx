@@ -3,21 +3,12 @@ import {
   TelemetryDailyDoc,
   TelemetryEventDoc,
   TelemetrySessionDoc,
+  UnifiedTelemetrySummary,
 } from '../../lib/telemetry';
 
 export const ONLINE_THRESHOLD_MS = 210000;
 
-export interface LiveTelemetrySummary {
-  onlineDevicesCount: number;
-  estimatedUniquePeopleCount: number;
-  multiDeviceHashes: Map<string, number>;
-  hashToOnlineDevices: Map<string, Set<string>>;
-  modeCounts: Record<string, number>;
-  totalModeViews: number;
-  aiErrorEntries: Array<[string, number]>;
-  totalAiErrors: number;
-  crashEvents: TelemetryEventDoc[];
-}
+export type LiveTelemetrySummary = UnifiedTelemetrySummary;
 
 export interface DebugLiveTabProps {
   isTelemetryAdmin: boolean;
@@ -38,6 +29,8 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
   events,
   nowTick,
 }) => {
+  const conversionPct = liveTelemetrySummary.googleLoginConversionRate.toFixed(1);
+
   return (
     <>
       {!isTelemetryAdmin && (
@@ -52,7 +45,57 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
         </div>
       )}
 
-      {/* Daily Counters + Multi-Device / Unique People */}
+      {/* Unified Identity & Login Conversion KPIs */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="p-3 rounded-xl bg-surface border border-border min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1 min-w-0">
+            <span className="text-[11px] text-muted min-w-0 break-words">Visitantes Únicos</span>
+            {liveTelemetrySummary.multiDeviceUsersCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-accent-subtle text-accent text-[9px] font-bold shrink-0">
+                {liveTelemetrySummary.multiDeviceUsersCount} com 2+ aparelhos
+              </span>
+            )}
+          </div>
+          <div className="text-lg font-mono font-bold text-primary mt-0.5">
+            {liveTelemetrySummary.totalUniqueUsersCount}
+          </div>
+          <div className="text-[10px] font-mono text-muted mt-0.5">
+            {liveTelemetrySummary.estimatedUniquePeopleCount} online · {liveTelemetrySummary.onlineDevicesCount} aparelho(s)
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl bg-surface border border-border min-w-0">
+          <div className="text-[11px] text-muted">Logados Google</div>
+          <div className="text-lg font-mono font-bold text-accent mt-0.5">
+            {liveTelemetrySummary.googleUsersCount}
+          </div>
+          <div className="text-[10px] font-mono text-muted mt-0.5">
+            {liveTelemetrySummary.totalGoogleSessionsCount} sessão(ões) Google
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl bg-surface border border-border min-w-0">
+          <div className="text-[11px] text-muted">Somente Anônimos</div>
+          <div className="text-lg font-mono font-bold text-primary mt-0.5">
+            {liveTelemetrySummary.anonymousOnlyUsersCount}
+          </div>
+          <div className="text-[10px] font-mono text-muted mt-0.5">
+            {liveTelemetrySummary.totalAnonymousSessionsCount} sessão(ões) anônimas
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl bg-surface border border-border min-w-0">
+          <div className="text-[11px] text-muted">Taxa de Login Google</div>
+          <div className="text-lg font-mono font-bold text-success mt-0.5">
+            {conversionPct}%
+          </div>
+          <div className="text-[10px] font-mono text-muted mt-0.5">
+            {liveTelemetrySummary.googleUsersCount}/{liveTelemetrySummary.totalUniqueUsersCount} usuários
+          </div>
+        </div>
+      </div>
+
+      {/* Daily Counters + Live Presence */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
         <div className="p-3 rounded-xl bg-surface border border-border">
           <div className="text-[11px] text-muted">Aparelhos Online</div>
@@ -61,14 +104,7 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
           </div>
         </div>
         <div className="p-3 rounded-xl bg-surface border border-border min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-1 min-w-0">
-            <span className="text-[11px] text-muted min-w-0 break-words">Pessoas Únicas Est.</span>
-            {liveTelemetrySummary.multiDeviceHashes.size > 0 && (
-              <span className="px-1.5 py-0.5 rounded-md bg-accent-subtle text-accent text-[9px] font-bold shrink-0">
-                {liveTelemetrySummary.multiDeviceHashes.size} com 2+ aparelhos
-              </span>
-            )}
-          </div>
+          <div className="text-[11px] text-muted">Pessoas Online</div>
           <div className="text-lg font-mono font-bold text-accent mt-0.5">
             {liveTelemetrySummary.estimatedUniquePeopleCount}
           </div>
@@ -109,6 +145,79 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
             {dailyStats?.striveUses || 0}
           </div>
         </div>
+      </div>
+
+      {/* Unified Users Breakdown (canonicalUserId) */}
+      <div className="p-4 rounded-2xl bg-surface border border-border space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+          <span className="text-xs font-bold text-primary">
+            Usuários Unificados por Identidade Canônica ({liveTelemetrySummary.unifiedUsers.length})
+          </span>
+          <span className="text-[11px] font-mono text-secondary">
+            Google: {liveTelemetrySummary.googleUsersCount} · Anônimos: {liveTelemetrySummary.anonymousOnlyUsersCount} · Conversão: {conversionPct}%
+          </span>
+        </div>
+        {liveTelemetrySummary.unifiedUsers.length === 0 ? (
+          <p className="text-xs text-muted py-4 text-center">
+            Nenhum usuário unificado registrado ainda.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-80 overflow-y-auto">
+            {liveTelemetrySummary.unifiedUsers.map((user) => (
+              <div
+                key={user.canonicalUserId}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border text-xs space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                    <span className="font-semibold text-primary truncate">
+                      {user.displayLabel}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 border ${
+                        user.isGoogleUser
+                          ? 'bg-accent-subtle text-accent border-accent-subtle-border'
+                          : 'bg-surface text-secondary border-border'
+                      }`}
+                    >
+                      {user.isGoogleUser ? 'Google' : 'Anônimo'}
+                    </span>
+                    {user.deviceCount >= 2 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-accent-subtle text-accent border border-accent-subtle-border text-[10px] font-bold shrink-0">
+                        {user.deviceCount} aparelhos
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      user.isOnline
+                        ? 'bg-success-bg text-success border border-success-border'
+                        : 'bg-surface text-muted border border-border'
+                    }`}
+                  >
+                    {user.isOnline
+                      ? user.onlineDeviceCount > 1
+                        ? `ONLINE (${user.onlineDeviceCount})`
+                        : 'ONLINE'
+                      : 'OFFLINE'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-secondary">
+                  <span>Sessões Google: <strong className="text-primary">{user.googleSessionsCount}</strong></span>
+                  <span>Sessões Anônimas: <strong className="text-primary">{user.anonymousSessionsCount}</strong></span>
+                  <span>Eventos: <strong className="text-primary">{user.eventsCount}</strong></span>
+                  {user.latestAppVersion && <span>v{user.latestAppVersion}</span>}
+                </div>
+
+                <div className="text-[10px] font-mono text-muted truncate">
+                  ID: {user.canonicalUserId} · Dispositivos ({user.deviceCount}): {user.visitorIds.join(', ')}
+                  {user.deviceTypes.length > 0 ? ` · ${user.deviceTypes.join('/')}` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Product Usage, AI Model Health & Crash Summaries */}
@@ -211,7 +320,7 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
                   <div className="text-danger break-words">{ev.detail}</div>
                   <div className="text-[10px] text-muted">
                     {new Date(ev.createdAt).toLocaleTimeString('pt-BR')} ·{' '}
-                    {ev.email || 'Anônimo Local'} · {ev.visitorId}
+                    {ev.email || (ev.provider === 'anonymous' ? 'Anônimo (Auth)' : 'Anônimo Local')} · {ev.visitorId}
                   </div>
                 </div>
               ))}
@@ -235,10 +344,12 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
               {sessions.map((s) => {
                 const isLiveOnline =
                   s.online && nowTick - (s.lastSeenAt || 0) <= ONLINE_THRESHOLD_MS;
+                const canonicalId = liveTelemetrySummary.sessionCanonicalMap.get(s.sessionId);
                 const uHash = s.userHash && s.userHash !== 'anon' ? s.userHash : null;
-                const deviceCountForUser = uHash
-                  ? liveTelemetrySummary.multiDeviceHashes.get(uHash) || 1
-                  : 1;
+                const deviceCountForUser =
+                  (canonicalId ? liveTelemetrySummary.canonicalDeviceCounts.get(canonicalId) : undefined) ||
+                  (uHash ? liveTelemetrySummary.multiDeviceHashes.get(uHash) : undefined) ||
+                  1;
                 const hasRealName = Boolean(
                   s.displayName && s.displayName.trim() && s.displayName !== 'Anônimo'
                 );
@@ -251,6 +362,8 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
                     : hasRealEmail
                     ? s.email.trim()
                     : 'Usuário Google'
+                  : s.provider === 'anonymous'
+                  ? 'Anônimo (Auth)'
                   : 'Anônimo Local';
                 const secondaryEmailLabel =
                   isGoogleSession && hasRealEmail && s.email.trim() !== primaryUserLabel
@@ -289,7 +402,7 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] font-mono text-secondary truncate">
-                      {s.visitorId} · {s.deviceType || 'desktop'} ·{' '}
+                      {s.visitorId} · {s.provider} · {s.deviceType || 'desktop'} ·{' '}
                       {s.isPwa ? 'PWA' : 'Web'} · v{s.appVersion || '—'} · {s.path}
                     </div>
                     <div className="text-[10px] font-mono text-muted">
@@ -326,10 +439,16 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
                     ? matchedSession.displayName.trim()
                     : '';
                 const evEmail = (ev.email || matchedSession?.email || '').trim();
+                const fallbackProviderLabel =
+                  ev.provider === 'google'
+                    ? 'Usuário Google'
+                    : ev.provider === 'anonymous'
+                    ? 'Anônimo (Auth)'
+                    : 'Anônimo Local';
                 const eventUserLabel =
                   evName && evEmail && evName !== evEmail
                     ? `${evName} (${evEmail})`
-                    : evName || evEmail || 'Anônimo Local';
+                    : evName || evEmail || fallbackProviderLabel;
 
                 return (
                   <div
@@ -348,7 +467,7 @@ export const DebugLiveTab: React.FC<DebugLiveTabProps> = ({
                       {ev.detail || '(sem detalhe)'}
                     </div>
                     <div className="text-[10px] text-secondary truncate">
-                      {eventUserLabel} · {ev.visitorId}
+                      {eventUserLabel} · {ev.provider} · {ev.visitorId}
                     </div>
                   </div>
                 );

@@ -8,9 +8,22 @@ export function getTodayDateString(): string {
   return `${year}-${month}-${day}`;
 }
 
+const MAX_SRS_INTERVAL_DAYS = 180;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 export function addDaysToDate(dateStr: string, days: number): string {
-  const date = new Date(dateStr + 'T00:00:00');
-  date.setDate(date.getDate() + days);
+  const safeDays = Number.isFinite(days) ? Math.round(days) : 0;
+  const baseStr = typeof dateStr === 'string' && ISO_DATE_RE.test(dateStr) ? dateStr : getTodayDateString();
+  const date = new Date(baseStr + 'T00:00:00');
+  if (Number.isNaN(date.getTime())) {
+    const fallback = new Date(getTodayDateString() + 'T00:00:00');
+    fallback.setDate(fallback.getDate() + safeDays);
+    const y = fallback.getFullYear();
+    const m = String(fallback.getMonth() + 1).padStart(2, '0');
+    const d = String(fallback.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  date.setDate(date.getDate() + safeDays);
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
@@ -66,7 +79,10 @@ export function calculateNextSRS(currentItem: SRSItem | undefined, rating: SRSRa
       item.interval_days = rating === 3 ? 5 : 3;
     } else {
       const bonus = rating === 3 ? 1.2 : 1.0;
-      item.interval_days = Math.max(1, Math.round(item.interval_days * item.ease_factor * bonus));
+      item.interval_days = Math.min(
+        MAX_SRS_INTERVAL_DAYS,
+        Math.max(1, Math.round(item.interval_days * item.ease_factor * bonus))
+      );
     }
 
     // Adjust ease factor
@@ -101,9 +117,9 @@ export function getMasteryPercentage(item: SRSItem | undefined): number {
   if (!item || item.total_reviews === 0) return 0;
   if (item.state === 'mastered') return 100;
   
-  // Weighted score based on ease factor and consecutive correct
+  // Weighted score based on ease factor (range 1.3..3.2 => span 1.9) and consecutive correct
   const score = Math.min(95, Math.round(
-    (item.consecutive_correct * 18) + ((item.ease_factor - 1.3) / 1.7) * 20
+    (item.consecutive_correct * 18) + ((item.ease_factor - 1.3) / 1.9) * 20
   ));
   return Math.max(10, score);
 }

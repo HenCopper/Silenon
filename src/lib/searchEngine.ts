@@ -170,13 +170,18 @@ export class FastSearchEngine {
       const dbId = q.database_id || 'default_main';
       const sub = q.metadata.subject || 'Geral';
       const board = q.metadata.exam_board || 'Outra';
-      const yr = q.metadata.year || 2024;
+      const yr =
+        typeof q.metadata.year === 'number' && Number.isFinite(q.metadata.year) && q.metadata.year > 0
+          ? q.metadata.year
+          : 0;
 
       this.contentHashes[i] = getQuestionContentHash(q);
 
       subjectSet.add(sub);
       boardSet.add(board);
-      yearSet.add(yr);
+      if (yr > 0) {
+        yearSet.add(yr);
+      }
 
       // Add to database map
       if (!tempDbMap.has(dbId)) tempDbMap.set(dbId, []);
@@ -190,9 +195,11 @@ export class FastSearchEngine {
       if (!tempBoardMap.has(board)) tempBoardMap.set(board, []);
       tempBoardMap.get(board)!.push(i);
 
-      // Add to year map
-      if (!tempYearMap.has(yr)) tempYearMap.set(yr, []);
-      tempYearMap.get(yr)!.push(i);
+      // Add to year map only when valid year is present
+      if (yr > 0) {
+        if (!tempYearMap.has(yr)) tempYearMap.set(yr, []);
+        tempYearMap.get(yr)!.push(i);
+      }
 
       // Add topics
       if (Array.isArray(q.metadata.topics)) {

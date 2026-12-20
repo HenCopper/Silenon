@@ -8,14 +8,34 @@ interface SmartQuestionImageProps {
   source?: string;
   className?: string;
   lazy?: boolean;
+  onError?: () => void;
 }
 
 const MIN_MODAL_ZOOM = 1;
 const MAX_MODAL_ZOOM = 3;
 const MODAL_ZOOM_STEP = 0.25;
 
+const MAX_LOADED_IMAGE_CACHE = 120;
+const PRELOAD_TIMEOUT_MS = 15000;
+
 const loadedImageCache = new Set<string>();
 const preloadInFlight = new Map<string, Promise<boolean>>();
+
+function recordLoadedImage(src: string): void {
+  if (!src) return;
+  if (loadedImageCache.has(src)) {
+    loadedImageCache.delete(src);
+  }
+  loadedImageCache.add(src);
+  while (loadedImageCache.size > MAX_LOADED_IMAGE_CACHE) {
+    const oldest = loadedImageCache.values().next().value;
+    if (oldest !== undefined) {
+      loadedImageCache.delete(oldest);
+    } else {
+      break;
+    }
+  }
+}
 
 function getExtensionFromMime(mime: string): string {
   const lower = (mime || '').toLowerCase();
@@ -74,17 +94,27 @@ export function preloadAndAnalyzeImage(src: string): Promise<boolean> {
     const img = new Image();
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
+    let settled = false;
 
-    img.onload = () => {
-      loadedImageCache.add(src);
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
       preloadInFlight.delete(src);
-      resolve(true);
+      if (ok) {
+        recordLoadedImage(src);
+      }
+      resolve(ok);
     };
 
-    img.onerror = () => {
-      preloadInFlight.delete(src);
-      resolve(false);
-    };
+    const timeoutId = window.setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      finish(false);
+    }, PRELOAD_TIMEOUT_MS);
+
+    img.onload = () => finish(true);
+    img.onerror = () => finish(false);
 
     img.src = src;
   });
@@ -99,6 +129,7 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
   source,
   className = 'max-h-96 w-auto mx-auto rounded-lg object-contain',
   lazy = false,
+  onError,
 }) => {
   const filterId = useId().replace(/:/g, '');
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -121,11 +152,15 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
     startScrollTop: 0,
   });
 
-  const [trackedSrc, setTrackedSrc] = useState<string>(src);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const pinchStateRef = useRef<{ initialDistance: number; initialScale: number } | null>(null);
+
   const [wasCachedOnMount, setWasCachedOnMount] = useState<boolean>(() =>
     loadedImageCache.has(src)
   );
   const [isLoaded, setIsLoaded] = useState<boolean>(() => loadedImageCache.has(src));
+  const [hasError, setHasError] = useState<boolean>(false);
   const [isZoomOpen, setIsZoomOpen] = useState<boolean>(false);
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [baseModalImgSize, setBaseModalImgSize] = useState<{ width: number; height: number } | null>(
@@ -140,17 +175,17 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
     return 'night';
   });
 
-  // Synchronously resolve RAM cache state before paint when src changes
-  if (trackedSrc !== src) {
+  // Reset image & modal state cleanly when src changes (never mutate state during render)
+  useEffect(() => {
     const hasCached = loadedImageCache.has(src);
-    setTrackedSrc(src);
     setWasCachedOnMount(hasCached);
     setIsLoaded(hasCached);
+    setHasError(false);
     setIsZoomOpen(false);
     setZoomScale(1);
     setBaseModalImgSize(null);
     baseModalImgSizeRef.current = null;
-  }
+  }, [src]);
 
   // Observe changes to document.documentElement[data-theme]
   useEffect(() => {
@@ -226,34 +261,54 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
     applyZoomScale(1);
   }, [applyZoomScale]);
 
-  // Close zoom modal on Esc
+  // Focus management + Esc/+/-/0 keyboard shortcuts inside zoom modal
   useEffect(() => {
     if (!isZoomOpen) return;
+    prevFocusRef.current =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    closeBtnRef.current?.focus();
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         closeModal();
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleZoomIn();
+      } else if (e.key === '-') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleZoomOut();
+      } else if (e.key === '0') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleResetZoom();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isZoomOpen, closeModal]);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      prevFocusRef.current?.focus?.();
+    };
+  }, [isZoomOpen, closeModal, handleZoomIn, handleZoomOut, handleResetZoom]);
 
-  // Attach non-passive wheel handler on modal viewport for Ctrl+wheel / wheel zoom
+  // Attach non-passive wheel & 2-finger pinch-to-zoom handlers on modal viewport
   useEffect(() => {
     if (!isZoomOpen) return;
     const viewport = modalViewportRef.current;
     if (!viewport) return;
 
+    const getTouchDistance = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
     const handleWheel = (e: WheelEvent) => {
       const currentZoom = zoomScaleRef.current;
       const wantsZoom = e.ctrlKey || e.metaKey || currentZoom === 1;
       if (!wantsZoom) {
-        // When zoomed > 1 without Ctrl, let native wheel scrolling work smoothly
         return;
       }
 
-      // If at 100% and scrolling down without Ctrl, don't trap normal gesture unnecessarily
       if (!e.ctrlKey && !e.metaKey && currentZoom === 1 && e.deltaY >= 0) {
         return;
       }
@@ -264,8 +319,43 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
       applyZoomScale(currentZoom + delta);
     };
 
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        pinchStateRef.current = {
+          initialDistance: getTouchDistance(e.touches[0], e.touches[1]),
+          initialScale: zoomScaleRef.current,
+        };
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStateRef.current && pinchStateRef.current.initialDistance > 0) {
+        e.preventDefault();
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const nextScale =
+          pinchStateRef.current.initialScale * (dist / pinchStateRef.current.initialDistance);
+        applyZoomScale(nextScale);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStateRef.current = null;
+      }
+    };
+
     viewport.addEventListener('wheel', handleWheel, { passive: false });
-    return () => viewport.removeEventListener('wheel', handleWheel);
+    viewport.addEventListener('touchstart', handleTouchStart, { passive: true });
+    viewport.addEventListener('touchmove', handleTouchMove, { passive: false });
+    viewport.addEventListener('touchend', handleTouchEnd, { passive: true });
+    viewport.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    return () => {
+      viewport.removeEventListener('wheel', handleWheel);
+      viewport.removeEventListener('touchstart', handleTouchStart);
+      viewport.removeEventListener('touchmove', handleTouchMove);
+      viewport.removeEventListener('touchend', handleTouchEnd);
+      viewport.removeEventListener('touchcancel', handleTouchEnd);
+    };
   }, [isZoomOpen, applyZoomScale]);
 
   const handlePointerDownPan = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -361,7 +451,8 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
   };
 
   const handleImageLoad = useCallback(() => {
-    loadedImageCache.add(src);
+    recordLoadedImage(src);
+    setHasError(false);
     setIsLoaded(true);
   }, [src]);
 
@@ -374,7 +465,9 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
   }, [src, isLoaded, handleImageLoad]);
 
   const handleImageError = () => {
+    setHasError(true);
     setIsLoaded(true);
+    onError?.();
   };
 
   const normalizedTheme =
@@ -448,6 +541,7 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
         onError={handleImageError}
         onClick={(e) => {
           e.stopPropagation();
+          if (hasError) return;
           setZoomScale(1);
           setBaseModalImgSize(null);
           baseModalImgSizeRef.current = null;
@@ -458,11 +552,12 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
           opacity: isLoaded ? 1 : 0,
           transition: wasCachedOnMount ? undefined : 'opacity 100ms ease-out',
         }}
-        title="Clique para ampliar a imagem original sem filtro"
-        className={`${className} cursor-zoom-in`}
+        title={hasError ? undefined : 'Clique para ampliar a imagem original sem filtro'}
+        className={`${className} ${hasError ? '' : 'cursor-zoom-in'}`}
       />
 
       {isZoomOpen &&
+        !hasError &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
@@ -473,21 +568,21 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
             aria-label="Visualização original da imagem"
           >
             <div
-              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[92dvh] rounded-2xl border border-border bg-surface shadow-2xl p-3 sm:p-5 flex flex-col overflow-hidden"
+              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[90dvh] rounded-modal shadow-2xl p-3 sm:p-5 flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Discrete Top Toolbar */}
-              <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-border shrink-0">
-                <div className="inline-flex items-center gap-1 rounded-xl bg-surface-subtle border border-border p-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-border shrink-0">
+                <div className="inline-flex items-center gap-1 rounded-control bg-surface-subtle border border-border p-1">
                   <button
                     type="button"
                     onClick={handleZoomOut}
                     disabled={zoomScale <= MIN_MODAL_ZOOM}
-                    className="p-1.5 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     aria-label="Diminuir zoom"
-                    title="Diminuir zoom"
+                    title="Diminuir zoom (-)"
                   >
-                    <ZoomOut className="w-4 h-4" />
+                    <ZoomOut aria-hidden="true" className="w-4 h-4" />
                   </button>
 
                   <span className="min-w-[3.25rem] text-center text-xs font-mono font-semibold text-primary tabular-nums px-1 select-none">
@@ -498,22 +593,22 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
                     type="button"
                     onClick={handleZoomIn}
                     disabled={zoomScale >= MAX_MODAL_ZOOM}
-                    className="p-1.5 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     aria-label="Aumentar zoom"
-                    title="Aumentar zoom"
+                    title="Aumentar zoom (+)"
                   >
-                    <ZoomIn className="w-4 h-4" />
+                    <ZoomIn aria-hidden="true" className="w-4 h-4" />
                   </button>
 
                   {zoomScale !== 1 && (
                     <button
                       type="button"
                       onClick={handleResetZoom}
-                      className="p-1.5 rounded-lg text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                       aria-label="Resetar zoom para 100%"
-                      title="Resetar zoom (100%)"
+                      title="Resetar zoom (0)"
                     >
-                      <RotateCcw className="w-4 h-4" />
+                      <RotateCcw aria-hidden="true" className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -523,21 +618,22 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
                     type="button"
                     onClick={handleDownloadImage}
                     disabled={isDownloading}
-                    className="p-2 rounded-xl bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border border-border transition-colors cursor-pointer disabled:opacity-50"
                     aria-label="Salvar imagem"
                     title="Salvar imagem"
                   >
-                    <Download className="w-4 h-4" />
+                    <Download aria-hidden="true" className="w-4 h-4" />
                   </button>
 
                   <button
+                    ref={closeBtnRef}
                     type="button"
                     onClick={closeModal}
-                    className="p-2 rounded-xl text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                     aria-label="Fechar visualização da imagem"
                     title="Fechar (Esc)"
                   >
-                    <X className="w-4 h-4" />
+                    <X aria-hidden="true" className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -549,7 +645,7 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
                 onPointerMove={handlePointerMovePan}
                 onPointerUp={handlePointerUpPan}
                 onPointerCancel={handlePointerUpPan}
-                className={`w-full flex-1 min-h-0 flex overflow-auto rounded-xl p-2 bg-surface-subtle border border-border ${
+                className={`w-full flex-1 min-h-0 flex overflow-auto rounded-card p-2 bg-surface-subtle border border-border ${
                   isZoomed
                     ? isPanning
                       ? 'cursor-grabbing select-none touch-none'
@@ -574,8 +670,8 @@ export const SmartQuestionImage: React.FC<SmartQuestionImageProps> = ({
                   style={zoomedDimensions}
                   className={
                     isZoomed
-                      ? 'm-auto block rounded-lg select-none shrink-0'
-                      : 'm-auto max-h-[72dvh] w-auto max-w-full object-contain rounded-lg select-none'
+                      ? 'm-auto block rounded-control select-none shrink-0'
+                      : 'm-auto max-h-[72dvh] w-auto max-w-full object-contain rounded-control select-none'
                   }
                 />
               </div>

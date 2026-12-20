@@ -151,10 +151,10 @@ const QuestionTimerBadge: React.FC<QuestionTimerBadgeProps> = React.memo(({
 
   return (
     <div 
-      className="inline-flex items-center justify-center h-7 sm:h-8 gap-1 sm:gap-1.5 px-2 sm:px-2.5 rounded-control font-mono text-xs leading-none text-secondary theme-text-secondary bg-surface-subtle tabular-nums select-none shrink-0 whitespace-nowrap"
+      className="inline-flex items-center justify-center h-9 gap-1 sm:gap-1.5 px-2.5 rounded-control font-mono text-xs leading-none text-secondary theme-text-secondary bg-surface-subtle tabular-nums select-none shrink-0 whitespace-nowrap"
       title={isPaused ? "Cronômetro pausado (Pressione Espaço para retomar)" : "Tempo decorrido nesta questão (Pressione Espaço para pausar)"}
     >
-      <Clock className="w-3.5 h-3.5 text-muted shrink-0" />
+      <Clock aria-hidden="true" className="w-3.5 h-3.5 text-muted shrink-0" />
       <span>{formatted}</span>
     </div>
   );
@@ -333,6 +333,16 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     hasSwiped: boolean;
   } | null>(null);
   const swipedJustNowRef = useRef<boolean>(false);
+  const swipedJustNowTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (swipedJustNowTimerRef.current !== null) {
+        window.clearTimeout(swipedJustNowTimerRef.current);
+        swipedJustNowTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Indica se o usuário realizou novas marcações/desmarcações na sessão atual da questão
   const hasUserModifiedStrikesInSessionRef = useRef<boolean>(false);
@@ -419,11 +429,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   }, [onUpdateElapsedSeconds]);
 
   const activeQuestionKey = `${question?.content_hash || ''}::${question?.sequence_id ?? ''}`;
+  const latestQuestionRef = useRef<Question>(question);
+  latestQuestionRef.current = question;
 
-  // Auto-generate Destrinchando & Comentário Pedagógico silently in background when missing
+  // Auto-generate Destrinchando & Comentário Pedagógico silently in background (debounced 700ms)
   useEffect(() => {
-    if (!question) return;
-    if (!needsAutoResolutionGeneration(question)) {
+    const currentQ = latestQuestionRef.current;
+    if (!currentQ) return;
+    if (!needsAutoResolutionGeneration(currentQ)) {
       setIsGeneratingResolution(false);
       return;
     }
@@ -434,34 +447,38 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
     let cancelled = false;
     const controller = new AbortController();
-    setIsGeneratingResolution(true);
-
-    autoGenerateAndPersistQuestionResolution(question, controller.signal)
-      .then((result) => {
-        if (cancelled) return;
-        if (result) {
-          setLocalResolutionPatch({
-            questionKey: activeQuestionKey,
-            cot_reasoning: result.cot_reasoning,
-            pedagogical_explanation: result.pedagogical_explanation,
-            option_comments: result.optionComments,
-          });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsGeneratingResolution(false);
-        }
-      });
+    const debounceId = window.setTimeout(() => {
+      if (cancelled) return;
+      const targetQ = latestQuestionRef.current;
+      if (!targetQ || !needsAutoResolutionGeneration(targetQ) || !hasAnyAIKey()) {
+        return;
+      }
+      setIsGeneratingResolution(true);
+      autoGenerateAndPersistQuestionResolution(targetQ, controller.signal)
+        .then((result) => {
+          if (cancelled) return;
+          if (result) {
+            setLocalResolutionPatch({
+              questionKey: activeQuestionKey,
+              cot_reasoning: result.cot_reasoning,
+              pedagogical_explanation: result.pedagogical_explanation,
+              option_comments: result.optionComments,
+            });
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setIsGeneratingResolution(false);
+          }
+        });
+    }, 700);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(debounceId);
       controller.abort();
     };
-  }, [
-    activeQuestionKey,
-    question,
-  ]);
+  }, [activeQuestionKey]);
 
   const effectiveResolution = useMemo(() => {
     if (localResolutionPatch && localResolutionPatch.questionKey === activeQuestionKey) {
@@ -710,8 +727,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
     if (state.hasSwiped) {
       swipedJustNowRef.current = true;
-      setTimeout(() => {
+      if (swipedJustNowTimerRef.current !== null) {
+        window.clearTimeout(swipedJustNowTimerRef.current);
+      }
+      swipedJustNowTimerRef.current = window.setTimeout(() => {
         swipedJustNowRef.current = false;
+        swipedJustNowTimerRef.current = null;
       }, 350);
 
       // Swiped sideways: strike the option!
@@ -762,18 +783,21 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isPaused) return;
       const target = e.target as HTMLElement | null;
-      if (
-        !target ||
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable ||
+      const activeElement =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      const interactiveSelector =
+        'button, a, input, select, textarea, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], summary';
+      const isInteractiveOrEditable = (el: HTMLElement | null) =>
         Boolean(
-          target.closest?.(
-            'button, a, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], summary'
-          )
-        )
-      ) {
+          el &&
+            (el.tagName === 'INPUT' ||
+              el.tagName === 'TEXTAREA' ||
+              el.tagName === 'SELECT' ||
+              el.isContentEditable ||
+              el.closest?.(interactiveSelector))
+        );
+
+      if (!target || isInteractiveOrEditable(target) || isInteractiveOrEditable(activeElement)) {
         return;
       }
 
@@ -817,7 +841,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           {/* Left: Exclusively Question # badge + details toggle chevron */}
           <div className="flex items-center gap-1 sm:gap-1.5 text-xs min-w-0">
             {showQuestionNumber && (
-              <span className="inline-flex items-center justify-center h-7 sm:h-8 font-semibold text-primary theme-text-primary bg-surface-subtle px-2 sm:px-2.5 rounded-control whitespace-nowrap leading-none">
+              <span className="inline-flex items-center justify-center h-9 font-semibold text-primary theme-text-primary bg-surface-subtle px-2.5 rounded-control whitespace-nowrap leading-none">
                 {sequenceLabel ? (
                   sequenceLabel
                 ) : (
@@ -837,14 +861,22 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               type="button"
               onClick={() => setShowExtraMetadata((prev) => !prev)}
               aria-expanded={showExtraMetadata}
-              className="inline-flex items-center justify-center h-7 w-7 sm:h-8 sm:w-8 rounded-control text-[11px] text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none shrink-0"
+              aria-label={
+                showExtraMetadata
+                  ? 'Ocultar detalhes da questão'
+                  : 'Ver detalhes da questão'
+              }
+              className="inline-flex items-center justify-center h-9 w-9 rounded-control text-xs text-muted hover:text-primary hover:bg-surface-subtle transition-colors cursor-pointer select-none shrink-0"
               title={
                 showExtraMetadata
                   ? 'Ocultar detalhes da questão'
                   : 'Ver detalhes (Matéria, Banco, Banca, Cód, Origem, Área, Tópico)'
               }
             >
-              <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-150 ${showExtraMetadata ? 'rotate-90' : ''}`} />
+              <ChevronRight
+                aria-hidden="true"
+                className={`w-4 h-4 transition-transform duration-150 motion-reduce:transition-none ${showExtraMetadata ? 'rotate-90' : ''}`}
+              />
             </button>
           </div>
 
@@ -864,7 +896,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                     ? 'Ocultar gabarito ativo, desativar'
                     : 'Ocultar gabarito'
                 }
-                className={`inline-flex items-center justify-center h-7 sm:h-8 gap-1.5 px-2 sm:px-2.5 rounded-control border text-xs leading-none transition-colors cursor-pointer select-none shrink-0 whitespace-nowrap ${
+                className={`inline-flex items-center justify-center h-9 min-w-[36px] gap-1.5 px-2.5 rounded-control border text-xs leading-none transition-colors cursor-pointer select-none shrink-0 whitespace-nowrap ${
                   blindMode
                     ? 'bg-accent-subtle text-accent border-accent-subtle-border font-semibold'
                     : 'bg-surface-subtle hover:bg-surface-hover text-secondary hover:text-primary border-transparent font-medium'
@@ -876,9 +908,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 }
               >
                 {blindMode ? (
-                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                  <EyeOff aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <Eye aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span className="hidden sm:inline">Ocultar gabarito</span>
               </button>
@@ -897,12 +929,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             {/* Bookmark Button */}
             <button
               id="toggle-bookmark-btn"
+              type="button"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 onToggleBookmark();
               }}
-              className={`inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-control transition-colors cursor-pointer border shrink-0 ${
+              aria-pressed={isBookmarked}
+              className={`inline-flex items-center justify-center h-9 w-9 rounded-control transition-colors cursor-pointer border shrink-0 ${
                 isBookmarked
                   ? 'theme-badge-accent shadow-xs font-semibold'
                   : 'bg-surface-subtle hover:bg-surface-hover text-muted hover:text-primary border-transparent'
@@ -910,7 +944,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               title="Marcar questão para revisar depois (M)"
               aria-label={isBookmarked ? 'Remover marcação da questão' : 'Marcar questão para revisar depois'}
             >
-              <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current text-accent' : ''}`} />
+              <Bookmark aria-hidden="true" className={`w-4 h-4 ${isBookmarked ? 'fill-current text-accent' : ''}`} />
             </button>
           </div>
         </div>
@@ -996,9 +1030,6 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                   source={mediaSource || undefined}
                   type={item.type}
                 />
-                {item.alt_text && (
-                  <p className="text-center text-xs text-muted mt-1.5 italic">{item.alt_text}</p>
-                )}
                 {mediaSource && (
                   <p className="text-[11px] text-muted/80 text-center mt-1 leading-snug">
                     {mediaSource}
@@ -1152,9 +1183,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
                 {/* Strikethrough Status Badge & Eliminator Button */}
                 {!isInteractionLocked && (
-                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {isStriked && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-control flex items-center gap-1 theme-pill-striked">
+                      <span className="text-[11px] font-medium px-1.5 py-0.5 rounded-control flex items-center gap-1 theme-pill-striked">
                         <span>Riscada</span>
                       </span>
                     )}
@@ -1164,14 +1195,20 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                         e.stopPropagation();
                         handleToggleStrikeOption(opt.letter);
                       }}
-                      className={`p-1 rounded-control transition-all cursor-pointer theme-scissors-btn ${
+                      aria-label={
+                        isStriked
+                          ? `Restaurar alternativa ${opt.letter}`
+                          : `Riscar alternativa ${opt.letter}`
+                      }
+                      aria-pressed={isStriked}
+                      className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control transition-all cursor-pointer theme-scissors-btn ${
                         isStriked
                           ? 'opacity-100 theme-scissors-active'
-                          : 'opacity-0 group-hover:opacity-100 text-muted hover:text-danger'
+                          : 'opacity-65 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 text-muted hover:text-danger'
                       }`}
                       title={isStriked ? "Restaurar alternativa (desriscar)" : "Riscar alternativa (ou clique direito / arraste)"}
                     >
-                      <Scissors className="w-3.5 h-3.5" />
+                      <Scissors aria-hidden="true" className="w-4 h-4" />
                     </button>
                   </div>
                 )}

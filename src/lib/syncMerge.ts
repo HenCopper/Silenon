@@ -392,53 +392,195 @@ export function mergeStudyProgressDeterministic(
   };
 }
 
+function getQuestionContentIdentity(q: QuestionDatabase['questions'][number]): string {
+  if (q.content_hash && q.content_hash.trim()) {
+    return `h:${q.content_hash.trim()}`;
+  }
+  const stem = String(q.stem?.full_text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  if (stem) {
+    return `s:${stem}`;
+  }
+  const ref = String(q.metadata?.reference_code || '').trim().toUpperCase();
+  if (ref) {
+    return `r:${ref}`;
+  }
+  return `i:${q.sequence_id}`;
+}
+
+function getDatabaseContentSignature(db: QuestionDatabase): string {
+  const qs = Array.isArray(db.questions) ? db.questions : [];
+  const base = `${(db.name || '').trim().toLowerCase()}::${qs.length}`;
+  if (qs.length === 0) return `${base}::empty`;
+  const sampleIndices = new Set<number>();
+  const edge = Math.min(5, qs.length);
+  for (let i = 0; i < edge; i++) sampleIndices.add(i);
+  for (let i = Math.max(0, qs.length - 5); i < qs.length; i++) sampleIndices.add(i);
+  const sampled = Array.from(sampleIndices)
+    .sort((a, b) => a - b)
+    .map((idx) => getQuestionContentIdentity(qs[idx]))
+    .join('|');
+  return `${base}::${sampled}`;
+}
+
+function scoreQuestionRichness(q: QuestionDatabase['questions'][number]): number {
+  let score = 0;
+  if (q.resolution?.pedagogical_explanation?.trim()) score += 3;
+  if (q.resolution?.cot_reasoning?.trim()) score += 2;
+  if (q.associated_context?.content?.trim()) score += 1;
+  if (Array.isArray(q.media) && q.media.length > 0) score += q.media.length * 2;
+  if (Array.isArray(q.resolution?.media) && q.resolution.media.length > 0) {
+    score += q.resolution.media.length * 2;
+  }
+  if (Array.isArray(q.options)) {
+    for (const opt of q.options) {
+      if (opt.why_wrong_or_right?.trim()) score += 1;
+      if (opt.media_url?.trim()) score += 2;
+      if (Array.isArray(opt.media) && opt.media.length > 0) score += opt.media.length * 2;
+    }
+  }
+  return score;
+}
+
+function scoreDatabaseRichness(db: QuestionDatabase): number {
+  let score = db.catalog_version ? 2 : 0;
+  if (!Array.isArray(db.questions)) return score;
+  for (const q of db.questions) {
+    score += scoreQuestionRichness(q);
+  }
+  return score;
+}
+
+function mergeEnrichedLocalIntoCloudDatabase(
+  localDb: QuestionDatabase,
+  cloudDb: QuestionDatabase
+): QuestionDatabase {
+  const localByIdentity = new Map<string, QuestionDatabase['questions'][number]>();
+  for (const lq of localDb.questions) {
+    localByIdentity.set(getQuestionContentIdentity(lq), lq);
+  }
+
+  const mergedQuestions = cloudDb.questions.map((cq) => {
+    const lq = localByIdentity.get(getQuestionContentIdentity(cq));
+    if (!lq) return cq;
+    if (scoreQuestionRichness(lq) > scoreQuestionRichness(cq)) {
+      return {
+        ...cq,
+        media: Array.isArray(lq.media) && lq.media.length >= (cq.media?.length || 0) ? lq.media : cq.media,
+        resolution: {
+          ...cq.resolution,
+          cot_reasoning:
+            (lq.resolution?.cot_reasoning?.trim()?.length || 0) > (cq.resolution?.cot_reasoning?.trim()?.length || 0)
+              ? lq.resolution.cot_reasoning
+              : cq.resolution.cot_reasoning,
+          pedagogical_explanation:
+            (lq.resolution?.pedagogical_explanation?.trim()?.length || 0) >
+            (cq.resolution?.pedagogical_explanation?.trim()?.length || 0)
+              ? lq.resolution.pedagogical_explanation
+              : cq.resolution.pedagogical_explanation,
+          media:
+            Array.isArray(lq.resolution?.media) && lq.resolution.media.length > (cq.resolution?.media?.length || 0)
+              ? lq.resolution.media
+              : cq.resolution.media,
+        },
+        options: Array.isArray(cq.options)
+          ? cq.options.map((cOpt) => {
+              const lOpt = Array.isArray(lq.options)
+                ? lq.options.find((o) => o.letter === cOpt.letter)
+                : undefined;
+              if (!lOpt) return cOpt;
+              return {
+                ...cOpt,
+                why_wrong_or_right:
+                  (lOpt.why_wrong_or_right?.trim()?.length || 0) > (cOpt.why_wrong_or_right?.trim()?.length || 0)
+                    ? lOpt.why_wrong_or_right
+                    : cOpt.why_wrong_or_right,
+                media_url: lOpt.media_url || cOpt.media_url,
+                media:
+                  Array.isArray(lOpt.media) && lOpt.media.length > (cOpt.media?.length || 0)
+                    ? lOpt.media
+                    : cOpt.media,
+              };
+            })
+          : cq.options,
+      };
+    }
+    return cq;
+  });
+
+  return {
+    ...cloudDb,
+    catalog_version: cloudDb.catalog_version || localDb.catalog_version,
+    questions: mergedQuestions,
+  };
+}
+
 /**
- * Deterministically merges local and cloud QuestionDatabase lists without duplicating banks.
+ * Deterministically merges local and cloud QuestionDatabase lists without duplicating banks,
+ * preserving locally enriched banks and explicit deletions.
  */
 export function mergeCloudDatabasesWithLocal(
   localDatabases: QuestionDatabase[],
-  cloudDatabases: QuestionDatabase[]
+  cloudDatabases: QuestionDatabase[],
+  deletedDatabaseIds?: Iterable<string>
 ): QuestionDatabase[] {
+  const deletedSet = new Set<string>(
+    deletedDatabaseIds
+      ? Array.from(deletedDatabaseIds)
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      : []
+  );
+
   if (!Array.isArray(cloudDatabases) || cloudDatabases.length === 0) {
     return localDatabases;
   }
 
   const merged = [...localDatabases];
   const byId = new Map<string, number>();
-  const byNormalizedSignature = new Map<string, number>();
+  const byContentSignature = new Map<string, number>();
 
   merged.forEach((dbItem, index) => {
     byId.set(dbItem.id, index);
-    const sig = `${(dbItem.name || '').trim().toLowerCase()}::${dbItem.questions?.length || 0}`;
-    byNormalizedSignature.set(sig, index);
+    byContentSignature.set(getDatabaseContentSignature(dbItem), index);
   });
 
   for (const cloudDb of cloudDatabases) {
     if (!cloudDb || !Array.isArray(cloudDb.questions) || cloudDb.questions.length === 0) continue;
+    if (deletedSet.has(cloudDb.id)) continue;
 
     const existingIdxById = byId.get(cloudDb.id);
     if (existingIdxById !== undefined) {
       const existing = merged[existingIdxById];
       if (!existing.is_default) {
         if (cloudDb.questions.length > existing.questions.length) {
-          merged[existingIdxById] = cloudDb;
-        } else if (
-          cloudDb.questions.length === existing.questions.length &&
-          (cloudDb.created_at || 0) >= (existing.created_at || 0)
-        ) {
-          merged[existingIdxById] = cloudDb;
+          merged[existingIdxById] = mergeEnrichedLocalIntoCloudDatabase(existing, cloudDb);
+        } else if (cloudDb.questions.length === existing.questions.length) {
+          const localRichness = scoreDatabaseRichness(existing);
+          const cloudRichness = scoreDatabaseRichness(cloudDb);
+          if (cloudRichness > localRichness) {
+            merged[existingIdxById] = mergeEnrichedLocalIntoCloudDatabase(existing, cloudDb);
+          } else if (
+            cloudRichness === localRichness &&
+            (cloudDb.created_at || 0) > (existing.created_at || 0)
+          ) {
+            merged[existingIdxById] = mergeEnrichedLocalIntoCloudDatabase(existing, cloudDb);
+          }
         }
       }
       continue;
     }
 
-    const sig = `${(cloudDb.name || '').trim().toLowerCase()}::${cloudDb.questions.length}`;
-    if (byNormalizedSignature.has(sig)) {
+    const contentSig = getDatabaseContentSignature(cloudDb);
+    if (byContentSignature.has(contentSig)) {
       continue;
     }
 
     byId.set(cloudDb.id, merged.length);
-    byNormalizedSignature.set(sig, merged.length);
+    byContentSignature.set(contentSig, merged.length);
     merged.push(cloudDb);
   }
 

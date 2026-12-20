@@ -36,14 +36,34 @@ function getInitialInstalledState(): boolean {
   );
 }
 
+interface NetworkInformationLike {
+  effectiveType?: string;
+  addEventListener?: (type: 'change', listener: () => void) => void;
+  removeEventListener?: (type: 'change', listener: () => void) => void;
+}
+
+function getInitialIsIOS(): boolean {
+  if (typeof window === 'undefined') return false;
+  const userAgent = window.navigator.userAgent.toLowerCase();
+  return /iphone|ipad|ipod/.test(userAgent);
+}
+
+function readNetworkEffectiveType(): string {
+  if (typeof navigator === 'undefined') return '';
+  const navAny = navigator as unknown as { connection?: NetworkInformationLike };
+  return navAny?.connection?.effectiveType ? navAny.connection.effectiveType.toUpperCase() : '';
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
     getEarlyDeferredPrompt()
   );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => getInitialInstalledState());
-  const [isIOS, setIsIOS] = useState(false);
-  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const [effectiveType, setEffectiveType] = useState<string>('');
+  const [isIOS] = useState<boolean>(() => getInitialIsIOS());
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [effectiveType, setEffectiveType] = useState<string>(() => readNetworkEffectiveType());
 
   useEffect(() => {
     let cancelled = false;
@@ -77,18 +97,17 @@ export function usePWAInstall() {
     window.addEventListener('online', updateOnline);
     window.addEventListener('offline', updateOnline);
 
-    // Network connection type inspection if supported
-    const navAny = navigator as unknown as { connection?: { effectiveType?: string } };
-    if (navAny?.connection?.effectiveType) {
-      setEffectiveType(navAny.connection.effectiveType.toUpperCase());
-    }
-
-    // Detect iOS devices (iPhone, iPad, iPod)
-    if (typeof window !== 'undefined') {
-      const userAgent = window.navigator.userAgent.toLowerCase();
-      const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
-      setIsIOS(isIOSDevice);
-    }
+    // Network connection type inspection & live change subscription
+    const navAny =
+      typeof navigator !== 'undefined'
+        ? (navigator as unknown as { connection?: NetworkInformationLike })
+        : null;
+    const connection = navAny?.connection;
+    const updateConnection = () => {
+      setEffectiveType(readNetworkEffectiveType());
+    };
+    updateConnection();
+    connection?.addEventListener?.('change', updateConnection);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -111,6 +130,7 @@ export function usePWAInstall() {
       cancelled = true;
       window.removeEventListener('online', updateOnline);
       window.removeEventListener('offline', updateOnline);
+      connection?.removeEventListener?.('change', updateConnection);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
@@ -122,11 +142,11 @@ export function usePWAInstall() {
     try {
       await promptToUse.prompt();
       const { outcome } = await promptToUse.userChoice;
+      (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt = null;
+      setDeferredPrompt(null);
       if (outcome === 'accepted') {
-        (window as WindowWithPWAPrompt).__deferredPWAInstallPrompt = null;
         (window as WindowWithPWAPrompt).__pwaAppInstalled = true;
         setIsInstalled(true);
-        setDeferredPrompt(null);
         return true;
       }
     } catch (err) {

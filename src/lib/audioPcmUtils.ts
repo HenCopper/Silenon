@@ -51,7 +51,13 @@ export function downsampleTo16kHzPcm16(
 ): Int16Array {
   if (!input || input.length === 0) return new Int16Array(0);
 
-  if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === targetRate) {
+  if (
+    !Number.isFinite(sourceRate) ||
+    sourceRate <= 0 ||
+    !Number.isFinite(targetRate) ||
+    targetRate <= 0 ||
+    sourceRate === targetRate
+  ) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
       const clamped = Math.max(-1, Math.min(1, input[i]));
@@ -63,22 +69,38 @@ export function downsampleTo16kHzPcm16(
   const ratio = sourceRate / targetRate;
   const newLength = Math.max(1, Math.round(input.length / ratio));
   const result = new Int16Array(newLength);
-  let offsetResult = 0;
-  let offsetBuffer = 0;
 
-  while (offsetResult < result.length) {
-    const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
-      accum += input[i];
-      count++;
+  if (Number.isInteger(ratio) && ratio >= 2) {
+    // Exact integer downsampling (e.g. 48kHz -> 16kHz): box-filter averaging
+    let offsetResult = 0;
+    let offsetBuffer = 0;
+    while (offsetResult < result.length) {
+      const nextOffsetBuffer = Math.min(input.length, (offsetResult + 1) * ratio);
+      let accum = 0;
+      let count = 0;
+      for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+        accum += input[i];
+        count++;
+      }
+      const avg = count > 0 ? accum / count : 0;
+      const clamped = Math.max(-1, Math.min(1, avg));
+      result[offsetResult] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      offsetResult++;
+      offsetBuffer = nextOffsetBuffer;
     }
-    const avg = count > 0 ? accum / count : 0;
-    const clamped = Math.max(-1, Math.min(1, avg));
-    result[offsetResult] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
-    offsetResult++;
-    offsetBuffer = nextOffsetBuffer;
+    return result;
+  }
+
+  // Non-integer ratios (e.g. 44.1kHz -> 16kHz): linear interpolation avoids sample-step jitter
+  const lastInputIdx = input.length - 1;
+  for (let i = 0; i < newLength; i++) {
+    const srcPos = i * ratio;
+    const idx0 = Math.min(lastInputIdx, Math.floor(srcPos));
+    const idx1 = Math.min(lastInputIdx, idx0 + 1);
+    const frac = srcPos - idx0;
+    const interpolated = input[idx0] * (1 - frac) + input[idx1] * frac;
+    const clamped = Math.max(-1, Math.min(1, interpolated));
+    result[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
   }
 
   return result;
@@ -117,9 +139,14 @@ export function pcm16MonoBytesToWavBase64(
   const totalPcmBytes = chunks.reduce((acc, c) => acc + c.byteLength, 0);
   if (totalPcmBytes === 0) return '';
 
+  const safeSampleRate =
+    Number.isFinite(sampleRate) && sampleRate > 0
+      ? Math.round(sampleRate)
+      : DEFAULT_LIVE_OUTPUT_SAMPLE_RATE;
+
   const numChannels = 1;
   const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const byteRate = (safeSampleRate * numChannels * bitsPerSample) / 8;
   const blockAlign = (numChannels * bitsPerSample) / 8;
 
   const wavBuffer = new ArrayBuffer(44 + totalPcmBytes);
@@ -138,7 +165,7 @@ export function pcm16MonoBytesToWavBase64(
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
+  view.setUint32(24, safeSampleRate, true);
   view.setUint32(28, byteRate, true);
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, bitsPerSample, true);

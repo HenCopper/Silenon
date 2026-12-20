@@ -26,19 +26,20 @@ import { ConfirmModal } from './ConfirmModal';
 import { HorizontalTabCarousel, HorizontalTabItem } from './ui/HorizontalTabCarousel';
 import { DraggablePillSwitcher, PillSwitcherItem } from './DraggablePillSwitcher';
 import { hasAnyAIKey } from '../lib/aiOrchestrator';
-import { trackTelemetryEvent } from '../lib/telemetry';
+import { registerTelemetryIdentityLink, trackTelemetryEvent } from '../lib/telemetry';
 import {
   isWelcomeOnboardingDone,
   markWelcomeOnboardingDone,
 } from './WelcomeOnboardingModal';
 import { 
   auth,
+  isGoogleFirebaseUser,
   signInWithGoogleReal,
   signOutReal,
   syncUserDataToFirestore,
   loadUserDataFromFirestore,
   syncDatabasesToFirestore,
-  loadDatabasesFromFirestore,
+  loadDatabasesSnapshotFromFirestore,
   mergeCloudDatabasesWithLocal,
   loadEncryptedKeysFromFirestore,
   getFriendlyAuthErrorMessage
@@ -286,7 +287,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
       onUpdateAccount(savedAccount);
 
       // If cloud sync is active on this active account, update Firestore
-      if (savedAccount.provider === 'google' && auth.currentUser) {
+      if (savedAccount.provider === 'google' && isGoogleFirebaseUser(auth.currentUser)) {
         syncUserDataToFirestore(auth.currentUser, savedAccount, {
           stats: LocalStorageManager.getStatistics(),
           srsItems: LocalStorageManager.getSRSItems(),
@@ -308,6 +309,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
     setSyncSuccessNotice(null);
 
     try {
+      const previousAnonymousUid = auth.currentUser?.isAnonymous ? auth.currentUser.uid : undefined;
       const user = await signInWithGoogleReal();
 
       // Real identity returned by Google Authentication
@@ -349,6 +351,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
       // Save active Google account first so subsequent writes target user.uid's scoped keys
       const saved = LocalStorageManager.saveUserAccount(updated);
+      void registerTelemetryIdentityLink({
+        googleUid: user.uid,
+        email: user.email || '',
+        previousAnonymousUid,
+      });
       void trackTelemetryEvent('google_login', 'Login Google concluído', {
         uid: user.uid,
         email: user.email || '',
@@ -404,16 +411,26 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         return;
       }
 
-      // Load, merge, and sync Question Databases with Firestore
+      // Load, merge, and sync Question Databases with Firestore (preserving deletion tombstones & local enrichments)
       try {
-        const cloudDbs = await loadDatabasesFromFirestore(user.uid);
+        const cloudSnapshot = await loadDatabasesSnapshotFromFirestore(user.uid);
+        const localDeletedIds = LocalStorageManager.getDeletedDatabaseIds();
+        const mergedDeletedIds = Array.from(
+          new Set([...localDeletedIds, ...cloudSnapshot.deletedDatabaseIds])
+        );
+        LocalStorageManager.saveDeletedDatabaseIds(mergedDeletedIds);
+
         const localDbs = LocalStorageManager.getDatabases();
-        const mergedDbs = mergeCloudDatabasesWithLocal(localDbs, cloudDbs);
+        const mergedDbs = mergeCloudDatabasesWithLocal(
+          localDbs,
+          cloudSnapshot.databases,
+          mergedDeletedIds
+        );
         LocalStorageManager.saveDatabases(mergedDbs);
         if (onDatabasesUpdated) {
           onDatabasesUpdated(mergedDbs);
         }
-        await syncDatabasesToFirestore(user.uid, mergedDbs);
+        await syncDatabasesToFirestore(user.uid, mergedDbs, mergedDeletedIds);
       } catch (dbSyncErr) {
         console.warn('Could not sync question databases on Google connect:', dbSyncErr);
       }
@@ -487,7 +504,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
   };
 
   const handleManualSync = async () => {
-    if (!auth.currentUser || account.provider !== 'google') return;
+    if (!isGoogleFirebaseUser(auth.currentUser) || account.provider !== 'google') return;
     setIsSyncingCloud(true);
     setAuthError(null);
     setAuthErrorTitle('Sincronização Pendente');
@@ -517,14 +534,24 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         onProfileChanged?.();
       }
 
-      const cloudDbs = await loadDatabasesFromFirestore(auth.currentUser.uid);
+      const cloudSnapshot = await loadDatabasesSnapshotFromFirestore(auth.currentUser.uid);
+      const localDeletedIds = LocalStorageManager.getDeletedDatabaseIds();
+      const mergedDeletedIds = Array.from(
+        new Set([...localDeletedIds, ...cloudSnapshot.deletedDatabaseIds])
+      );
+      LocalStorageManager.saveDeletedDatabaseIds(mergedDeletedIds);
+
       const localDbs = LocalStorageManager.getDatabases();
-      const mergedDbs = mergeCloudDatabasesWithLocal(localDbs, cloudDbs);
+      const mergedDbs = mergeCloudDatabasesWithLocal(
+        localDbs,
+        cloudSnapshot.databases,
+        mergedDeletedIds
+      );
       LocalStorageManager.saveDatabases(mergedDbs);
       if (onDatabasesUpdated) {
         onDatabasesUpdated(mergedDbs);
       }
-      await syncDatabasesToFirestore(auth.currentUser.uid, mergedDbs);
+      await syncDatabasesToFirestore(auth.currentUser.uid, mergedDbs, mergedDeletedIds);
 
       if (isMountedRef.current) {
         setHasPendingCloudSync(false);
@@ -658,7 +685,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
         aria-modal="true"
         aria-labelledby="user-account-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="theme-modal-enter w-full max-w-2xl max-h-[90vh] max-h-[90dvh] flex flex-col rounded-modal border border-border shadow-2xl overflow-hidden bg-surface theme-surface"
+        className="theme-modal theme-modal-enter w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-modal shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="relative z-10 flex items-center justify-between px-5 py-4 bg-surface shrink-0">
@@ -699,7 +726,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-control text-muted hover:text-primary transition-colors cursor-pointer"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
             title="Fechar (Esc)"
             aria-label="Fechar"
           >
@@ -754,7 +781,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                     onNavigateToMetrics();
                   }
                 }}
-                className="w-full grid grid-cols-4 gap-2 p-3 rounded-card border border-border theme-card-subtle text-center hover:border-accent transition-all cursor-pointer group"
+                className="w-full grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-card border border-border theme-card-subtle text-center hover:border-accent transition-all cursor-pointer group"
                 title="Clique para abrir o painel de Evolução"
               >
                 <div>
@@ -792,7 +819,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-9 h-9 rounded-control bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-secondary shrink-0" aria-hidden="true">
                           {isGoogleLoading ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
+                            <Loader2 className="w-4 h-4 motion-safe:animate-spin text-accent" aria-hidden="true" />
                           ) : (
                             <span>G</span>
                           )}
@@ -822,22 +849,22 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={handleManualSync}
                           disabled={isSyncingCloud || isGoogleLoading}
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-control border border-border bg-surface-subtle hover:bg-surface-hover text-secondary transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-control border border-border bg-surface-subtle hover:bg-surface-hover text-secondary transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                           title="Sincronizar progresso com a nuvem agora"
                         >
-                          <RefreshCw className={`w-3 h-3 ${isSyncingCloud ? 'animate-spin text-accent' : ''}`} aria-hidden="true" />
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'motion-safe:animate-spin text-accent' : ''}`} aria-hidden="true" />
                           <span>{isSyncingCloud ? 'Sincronizando...' : 'Sincronizar'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={handleGoogleDisconnect}
                           disabled={isGoogleLoading}
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-control border border-border text-secondary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-control border border-border text-secondary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {isGoogleLoading ? 'Aguarde...' : 'Desconectar'}
                         </button>
@@ -849,12 +876,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                     type="button"
                     onClick={handleGoogleConnect}
                     disabled={isGoogleLoading}
-                    className="w-full p-4 rounded-card border border-border theme-card hover:bg-surface-hover transition-colors cursor-pointer flex items-center justify-between gap-3 text-left disabled:opacity-50"
+                    className="w-full p-4 rounded-card border border-border theme-card hover:bg-surface-hover transition-colors cursor-pointer flex flex-wrap items-center justify-between gap-3 text-left disabled:opacity-50"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-9 h-9 rounded-control bg-surface-subtle border border-border flex items-center justify-center text-sm font-bold text-accent shrink-0" aria-hidden="true">
                         {isGoogleLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
+                          <Loader2 className="w-4 h-4 motion-safe:animate-spin text-accent" aria-hidden="true" />
                         ) : (
                           <span>G</span>
                         )}
@@ -922,14 +949,21 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                 </div>
 
                 {/* Progress bar */}
-                <div className="w-full h-2 rounded-pill bg-surface-subtle border border-border overflow-hidden">
+                <div
+                  role="progressbar"
+                  aria-valuenow={storageInfo?.percentUsed ?? 0}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Uso de armazenamento local"
+                  className="w-full h-2 rounded-pill bg-surface-subtle border border-border overflow-hidden"
+                >
                   <div 
                     className="h-full bg-accent rounded-pill transition-all duration-500"
                     style={{ width: `${Math.max(1, storageInfo?.percentUsed || 0)}%` }}
                   />
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-muted theme-text-muted">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted theme-text-muted">
                   <span>Provas, respostas e revisões salvas no aparelho</span>
                   <span>{storageInfo?.percentUsed ?? 0}% utilizado</span>
                 </div>
@@ -937,8 +971,8 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
               {/* Persistence Lock Status */}
               <div className="p-4 rounded-card border border-border theme-card space-y-2.5">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-primary theme-text-primary">
                       <Lock
                         className={`w-3.5 h-3.5 ${
@@ -963,7 +997,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                       type="button"
                       onClick={handleRequestPersistence}
                       disabled={isPersisting}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-control bg-warning hover:opacity-90 text-warning-contrast shrink-0 transition-colors cursor-pointer shadow-xs"
+                      className="min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-control bg-warning hover:opacity-90 text-warning-contrast shrink-0 transition-colors cursor-pointer shadow-xs"
                     >
                       {isPersisting ? 'Protegendo...' : 'Proteger Dados'}
                     </button>
@@ -976,6 +1010,31 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Zona de Perigo / Dados Locais dentro da aba Armazenamento */}
+              {onResetProgress && (
+                <div className="pt-4 border-t border-border">
+                  <div className="p-4 rounded-card border border-danger-border/70 bg-danger-bg/30 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-danger">
+                        Zona de Perigo / Dados Locais
+                      </div>
+                      <p className="text-[11px] text-muted mt-0.5 leading-relaxed">
+                        Limpa estatísticas, histórico e caderno de erros mantendo seus bancos.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      id="zerar-progresso-btn"
+                      onClick={() => setShowResetProgressConfirm(true)}
+                      className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs text-danger hover:bg-danger-bg rounded-control border border-danger-border transition-colors font-medium cursor-pointer shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Zerar Progresso</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
               ),
             },
@@ -985,8 +1044,8 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
               icon: <Target className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
               content: (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
                   <h3 className="text-xs font-bold text-primary theme-text-primary">
                     Gerenciar Contas
                   </h3>
@@ -998,7 +1057,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCreatingProfile(true)}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors flex items-center gap-1 cursor-pointer"
+                    className="min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Novo Perfil</span>
@@ -1008,28 +1067,29 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
               {isCreatingProfile && (
                 <div className="p-3 rounded-card border border-accent/30 bg-accent-subtle space-y-2">
-                  <label className="block text-xs font-semibold text-accent">
+                  <label htmlFor="new-profile-name-input" className="block text-xs font-semibold text-accent">
                     Nome do Novo Perfil
                   </label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
+                      id="new-profile-name-input"
                       type="text"
                       value={newProfileName}
                       onChange={(e) => setNewProfileName(e.target.value)}
                       placeholder="Ex: Foco ENEM, Matemática, Revisão Final"
-                      className="flex-1 px-3 py-1.5 text-xs rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
+                      className="flex-1 min-w-[160px] min-h-[36px] px-3 py-1.5 text-xs rounded-control theme-input placeholder:text-secondary/60 focus:outline-hidden focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleCreateNewProfile}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer"
+                      className="min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer"
                     >
                       Criar
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsCreatingProfile(false)}
-                      className="px-2.5 py-1.5 text-xs rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary transition-colors cursor-pointer"
+                      className="min-h-[36px] px-3 py-1.5 text-xs rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary transition-colors cursor-pointer"
                     >
                       Cancelar
                     </button>
@@ -1051,8 +1111,8 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           : 'theme-card hover:border-accent'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
                           <div className="w-8 h-8 rounded-pill flex items-center justify-center text-lg bg-surface-subtle border border-border shrink-0 overflow-hidden">
                             {prof.avatar?.startsWith('http') ? (
                               <img 
@@ -1062,16 +1122,16 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                                 referrerPolicy="no-referrer"
                               />
                             ) : (
-                              <span className="avatar-icon emoji-filter" data-emoji="true">{prof.avatar}</span>
+                              <span className="avatar-icon emoji-filter" data-emoji="true" aria-hidden="true">{prof.avatar}</span>
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-bold text-primary theme-text-primary truncate">
                                 {prof.name}
                               </span>
                               {isActive && (
-                                <span className="text-[10px] font-bold px-2 py-0.2 rounded-pill bg-accent text-accent-contrast shrink-0">
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-pill bg-accent text-accent-contrast shrink-0">
                                   Ativo
                                 </span>
                               )}
@@ -1082,12 +1142,12 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1 shrink-0 ml-auto">
                           {!isActive && (
                             <button
                               type="button"
                               onClick={() => handleSwitchProfile(prof.id)}
-                              className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                              className="w-9 h-9 inline-flex items-center justify-center rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                               title="Alternar conta"
                               aria-label="Alternar conta"
                             >
@@ -1097,7 +1157,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleExportAccountData(prof)}
-                            className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                            className="w-9 h-9 inline-flex items-center justify-center rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                             title="Baixar backup do perfil (progresso e estatísticas, sem incluir os arquivos de provas/cadernos)"
                             aria-label="Baixar backup do perfil (somente progresso do perfil, sem incluir os arquivos de provas/cadernos)"
                           >
@@ -1106,7 +1166,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleEditAccordion(prof)}
-                            className={`p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer ${
+                            className={`w-9 h-9 inline-flex items-center justify-center rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer ${
                               isEditing ? 'bg-surface-hover text-primary' : ''
                             }`}
                             title={isEditing ? 'Fechar edição' : 'Editar conta'}
@@ -1119,7 +1179,7 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteProfile(prof.id)}
-                              className="p-1.5 rounded-control theme-text-muted text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                              className="w-9 h-9 inline-flex items-center justify-center rounded-control theme-text-muted text-secondary hover:text-danger hover:bg-danger-bg transition-colors cursor-pointer"
                               title="Excluir conta"
                               aria-label="Excluir conta"
                             >
@@ -1159,10 +1219,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           {/* Profile Inputs */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-name-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 Nome / Apelido *
                               </label>
                               <input
+                                id={`edit-profile-name-${prof.id}`}
                                 type="text"
                                 value={editName}
                                 onChange={(e) => {
@@ -1184,10 +1245,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               )}
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-email-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 E-mail
                               </label>
                               <input
+                                id={`edit-profile-email-${prof.id}`}
                                 type="text"
                                 value={editEmail}
                                 onChange={(e) => {
@@ -1213,10 +1275,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           {/* Target Exam & Role */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-exam-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 Área / Foco de Estudo
                               </label>
                               <input
+                                id={`edit-profile-exam-${prof.id}`}
                                 type="text"
                                 value={editTargetExam}
                                 onChange={(e) => setEditTargetExam(e.target.value)}
@@ -1225,10 +1288,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-role-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 Meta de Conhecimento / Módulo
                               </label>
                               <input
+                                id={`edit-profile-role-${prof.id}`}
                                 type="text"
                                 value={editTargetRole}
                                 onChange={(e) => setEditTargetRole(e.target.value)}
@@ -1241,10 +1305,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           {/* Daily Goal & Level */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-goal-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 Meta Diária de Questões
                               </label>
                               <select
+                                id={`edit-profile-goal-${prof.id}`}
                                 value={editDailyGoalQuestions}
                                 onChange={(e) => setEditDailyGoalQuestions(Number(e.target.value))}
                                 className="w-full px-3 py-2 text-sm rounded-control border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
@@ -1257,10 +1322,11 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               </select>
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                              <label htmlFor={`edit-profile-level-${prof.id}`} className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                                 Nível de Experiência
                               </label>
                               <select
+                                id={`edit-profile-level-${prof.id}`}
                                 value={editExperienceLevel}
                                 onChange={(e) => setEditExperienceLevel(e.target.value as UserAccount['experienceLevel'])}
                                 className="w-full px-3 py-2 text-sm rounded-control border border-border bg-surface text-primary focus:outline-hidden focus:border-accent cursor-pointer"
@@ -1275,9 +1341,9 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
 
                           {/* Foreign Language Option (ENEM Day 1) */}
                           <div>
-                            <label className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
+                            <span className="block text-xs font-medium text-secondary theme-text-secondary mb-1">
                               Língua estrangeira (ENEM 1º Dia)
-                            </label>
+                            </span>
                             <DraggablePillSwitcher<ForeignLanguageOption>
                               items={FOREIGN_LANGUAGE_PILL_ITEMS}
                               activeId={editForeignLanguage}
@@ -1285,11 +1351,10 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                               stopPointerDownPropagation={true}
                               useFadeOpacity={true}
                               title="Clique diretamente ou arraste para alternar a língua estrangeira"
-                              containerClassName="relative flex items-center w-full p-1 rounded-card theme-card-subtle select-none touch-none"
-                              containerStyle={{ boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.05)' }}
+                              containerClassName="relative flex items-center w-full p-1 rounded-card theme-card-subtle shadow-inner select-none touch-none"
                               indicatorClassName="absolute rounded-control bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none"
                               buttonClassName={(isActiveOption) =>
-                                `relative z-10 flex-1 w-0 basis-0 min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-control transition-colors whitespace-nowrap cursor-pointer select-none ${
+                                `relative z-10 flex-1 w-0 basis-0 min-w-0 min-h-[36px] flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-control transition-colors whitespace-nowrap cursor-pointer select-none ${
                                   isActiveOption
                                     ? 'text-primary theme-text-primary font-bold'
                                     : 'text-secondary theme-text-secondary hover:text-primary'
@@ -1311,18 +1376,18 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
                           </div>
 
                           {/* Accordion Footer */}
-                          <div className="flex items-center justify-between pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                             <button
                               type="button"
                               onClick={() => handleDiscardEdit(prof)}
-                              className="px-3 py-2 text-xs font-medium rounded-control theme-btn-secondary transition-colors cursor-pointer"
+                              className="min-h-[36px] px-3 py-2 text-xs font-medium rounded-control theme-btn-secondary transition-colors cursor-pointer"
                             >
                               Descartar alterações
                             </button>
                             <button
                               type="button"
                               onClick={() => handleSaveEditedAccount(prof)}
-                              className="px-4 py-2 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer shadow-xs"
+                              className="min-h-[36px] px-4 py-2 text-xs font-semibold rounded-control theme-btn-accent transition-colors cursor-pointer shadow-xs"
                             >
                               Salvar Alterações
                             </button>
@@ -1338,37 +1403,6 @@ export const UserAccountModal: React.FC<UserAccountModalProps> = ({
             },
           ] satisfies HorizontalTabItem<UserAccountTabId>[]}
         />
-
-        {/* Dedicated Danger Zone / Local Data Footer */}
-        {onResetProgress && (
-          <div className="relative z-10 shrink-0 px-5 py-3 bg-surface flex flex-wrap items-center justify-between gap-3">
-            <div
-              aria-hidden="true"
-              className="absolute bottom-full inset-x-0 h-6 pointer-events-none"
-              style={{
-                background:
-                  'linear-gradient(to top, var(--theme-surface) 0%, transparent 100%)',
-              }}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-danger">
-                Zona de Perigo / Dados Locais
-              </div>
-              <p className="text-[11px] text-muted">
-                Limpa estatísticas, histórico e caderno de erros mantendo seus bancos.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="zerar-progresso-btn"
-              onClick={() => setShowResetProgressConfirm(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-danger hover:bg-danger-bg rounded-control border border-danger-border transition-colors font-medium cursor-pointer shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Zerar Progresso</span>
-            </button>
-          </div>
-        )}
       </div>
 
       <ConfirmModal

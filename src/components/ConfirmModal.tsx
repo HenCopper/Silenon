@@ -42,7 +42,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       onClick={onCancel}
     >
       <div
-        className="theme-card theme-modal-enter border border-border w-full max-w-md rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 relative"
+        className="theme-modal theme-modal-enter w-full max-w-md rounded-modal p-5 sm:p-6 shadow-2xl space-y-4 relative"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -51,14 +51,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="absolute right-4 top-4 p-1 rounded-lg text-muted hover:text-primary transition-colors cursor-pointer"
+          className="absolute right-3.5 top-3.5 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
           aria-label="Fechar"
         >
           <X className="w-4 h-4" aria-hidden="true" />
         </button>
 
         <div className="flex items-start gap-3.5">
-          <div className={`p-2.5 rounded-xl shrink-0 ${
+          <div className={`p-2.5 rounded-control shrink-0 ${
             variant === 'danger'
               ? 'bg-danger-bg text-danger border border-danger-border'
               : variant === 'warning'
@@ -73,7 +73,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               <RefreshCw className="w-5 h-5" aria-hidden="true" />
             )}
           </div>
-          <div className="space-y-1 pr-4">
+          <div className="space-y-1 pr-6">
             <h3 id={titleId} className="text-base font-bold text-primary theme-text-primary">
               {title}
             </h3>
@@ -87,7 +87,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-xs font-medium text-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
+            className="min-h-[36px] px-4 py-2 rounded-control text-xs font-medium text-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -96,7 +96,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             onClick={() => {
               onConfirm();
             }}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer ${
+            className={`min-h-[36px] px-4 py-2 rounded-control text-xs font-semibold shadow-xs transition-colors cursor-pointer ${
               variant === 'danger'
                 ? 'bg-danger hover:opacity-90 text-danger-contrast'
                 : variant === 'warning'

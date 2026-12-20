@@ -1,4 +1,5 @@
 import React from 'react';
+import { useReducedMotion } from 'motion/react';
 import { 
   FileJson, 
   Trash2, 
@@ -45,6 +46,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
   onSelect,
   onTriggerDelete,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const {
     isDragging,
     dragOffset,
@@ -79,7 +81,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
         }`}
       >
         <div className="flex items-center gap-2 text-danger font-medium text-xs">
-          <Trash2 className={`w-4 h-4 ${isThresholdReached ? 'scale-125' : ''} transition-transform`} />
+          <Trash2 className={`w-4 h-4 ${isThresholdReached && !prefersReducedMotion ? 'scale-125' : ''} transition-transform`} aria-hidden="true" />
           <span>{isThresholdReached ? 'Solte para excluir caderno' : 'Arrastar para excluir'}</span>
         </div>
       </div>
@@ -92,7 +94,7 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
         onPointerCancel={handlePointerCancel}
         style={{
           transform: `translateX(${dragOffset}px)`,
-          transition: isDragging ? 'none' : 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
+          transition: isDragging || prefersReducedMotion ? 'none' : 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
         }}
         className={`relative p-3 rounded-card border transition-colors touch-pan-y ${
           isActive
@@ -100,12 +102,12 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
             : 'bg-surface border-border hover:border-border-strong'
         }`}
       >
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex items-start sm:items-center gap-2.5 flex-1 min-w-0">
-            <FileJson className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${isActive ? 'text-accent' : 'text-muted'}`} />
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-2.5 flex-1 min-w-[160px]">
+            <FileJson className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${isActive ? 'text-accent' : 'text-muted'}`} aria-hidden="true" />
 
             {isEditing ? (
-              <div className="flex items-center gap-1.5 flex-1">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
                 <input
                   type="text"
                   value={editingName}
@@ -114,22 +116,27 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
                     if (e.key === 'Enter') onSaveRename(db.id);
                     if (e.key === 'Escape') onCancelRename();
                   }}
-                  className="px-2 py-1 theme-input rounded-control text-xs text-primary flex-1"
+                  aria-label="Novo nome do caderno"
+                  className="px-2 py-1.5 theme-input rounded-control text-xs text-primary flex-1 min-w-0"
                   autoFocus
                 />
                 <button
+                  type="button"
                   onClick={() => onSaveRename(db.id)}
-                  className="p-1 text-success hover:bg-success-bg rounded-control cursor-pointer"
+                  className="w-9 h-9 inline-flex items-center justify-center text-success hover:bg-success-bg rounded-control cursor-pointer shrink-0"
                   title="Salvar nome"
+                  aria-label={`Salvar novo nome de ${db.name}`}
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-4 h-4" aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
                   onClick={onCancelRename}
-                  className="p-1 text-muted hover:bg-surface-subtle rounded-control cursor-pointer"
+                  className="w-9 h-9 inline-flex items-center justify-center text-muted hover:bg-surface-subtle rounded-control cursor-pointer shrink-0"
                   title="Cancelar"
+                  aria-label="Cancelar renomeação"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             ) : (
@@ -152,37 +159,37 @@ export const DatabaseRow: React.FC<DatabaseRowProps> = ({
             )}
           </div>
 
-          {/* Botões de Ação por Banco */}
+          {/* Botões de Ação por Banco (sempre visíveis e acessíveis por toque e teclado) */}
           {!isEditing && (
-            <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 ml-auto">
+            <div className="flex items-center justify-end gap-1 sm:gap-1.5 shrink-0 ml-auto">
               <button
                 type="button"
                 onClick={() => onStartRename(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
+                className="w-9 h-9 inline-flex items-center justify-center text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
                 title="Renomear caderno"
                 aria-label={`Renomear caderno ${db.name}`}
               >
-                <Edit2 className="w-3.5 h-3.5" />
+                <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={() => onExport(db)}
-                className="p-1.5 text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
+                className="w-9 h-9 inline-flex items-center justify-center text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
                 title="Baixar este caderno"
                 aria-label={`Baixar caderno ${db.name}`}
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={() => onTriggerDelete(db)}
-                className="p-1.5 text-muted hover:text-danger hover:bg-danger-bg rounded-control transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-danger"
+                className="w-9 h-9 inline-flex items-center justify-center text-muted hover:text-danger hover:bg-danger-bg rounded-control transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-danger"
                 title="Excluir caderno"
                 aria-label={`Excluir caderno ${db.name}`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
 
               {/* Interruptor Vivo alinhado à extrema direita */}

@@ -189,28 +189,73 @@ export function classifyBlockedUserPrompt(userText: string): SafetyBlockReason {
   return null;
 }
 
-export function extractSafeJson(raw: string): Record<string, unknown> | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
+function parsePlainJsonObject(candidate: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(trimmed);
+    const parsed: unknown = JSON.parse(candidate);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
   } catch {
-    const match = trimmed.match(/\{[\s\S]*\}/);
-    if (match) {
-      try {
-        const parsed: unknown = JSON.parse(match[0]);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : null;
-      } catch {
-        return null;
-      }
-    }
     return null;
   }
+}
+
+function scanBalancedJsonObjects(source: string): Record<string, unknown> | null {
+  const len = source.length;
+  for (let i = 0; i < len; i++) {
+    if (source[i] !== '{') continue;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let j = i; j < len; j++) {
+      const ch = source[j];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const parsed = parsePlainJsonObject(source.slice(i, j + 1));
+          if (parsed) return parsed;
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function extractSafeJson(raw: string): Record<string, unknown> | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const direct = parsePlainJsonObject(trimmed);
+  if (direct) return direct;
+
+  // Prioritize fenced ```json ... ``` or ``` ... ``` blocks first
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = fenceRegex.exec(trimmed)) !== null) {
+    const block = (fenceMatch[1] || '').trim();
+    if (!block) continue;
+    const parsedFence = parsePlainJsonObject(block) || scanBalancedJsonObjects(block);
+    if (parsedFence) return parsedFence;
+  }
+
+  return scanBalancedJsonObjects(trimmed);
 }
 
 /**
@@ -427,10 +472,21 @@ export function stripAccidentalAnswerSpoilers(text: string): string {
   if (!text) return '';
   return text
     .replace(
-      /(?:portanto|assim|logo|dessa forma|conclui-se que|por isso)[,\s]+(?:a\s+)?(?:alternativa|opção|resposta|letra)\s+(?:correta|certa)?\s*(?:é\s*(?:a\s*)?)?(?:letra\s+)?[A-E]\b[^.\n]*\.?/gi,
-      ''
+      /(?:portanto|assim|logo|dessa forma|conclui-se que|por isso)[,\s]+(?:a\s+)?(?:alternativa|opção|resposta|letra)\s+(?:correta|certa)?\s*(?:é\s*(?:a\s*)?)?(?:letra\s+)?([A-Ea-e])\b([^.\n]*\.?)/gi,
+      (match, letter: string) => {
+        // Preserve lowercase Portuguese articles/conjunctions (e.g., "a", "e")
+        if (!/^[A-E]$/.test(letter)) return match;
+        return '';
+      }
     )
-    .replace(/\b(?:alternativa|letra|gabarito)\s+[A-E]\b/gi, 'opção correspondente')
+    .replace(
+      /\b(alternativa|letra|gabarito)(\s*[:\-]?\s*)(\(?["'«“]?([A-Ea-e])["'»”]?\)?)\b/gi,
+      (match, _noun: string, _sep: string, _wrapped: string, letter: string) => {
+        // Only redact explicit uppercase option letters (A-E), never lowercase "alternativa a", "letra e", "gabarito e"
+        if (!/^[A-E]$/.test(letter)) return match;
+        return 'opção correspondente';
+      }
+    )
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

@@ -44,11 +44,11 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
   const cleanUrl = context.source ? extractCleanUrl(context.source) : null;
 
   return (
-    <div className="w-full h-auto flex flex-col theme-card border border-border rounded-xl overflow-hidden shadow-xs">
+    <div className="w-full h-auto flex flex-col theme-card border border-border rounded-card overflow-hidden shadow-xs">
       {/* Header Bar with Reading Controls */}
-      <div className="px-4 py-2 bg-surface-subtle border-b border-border flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-muted" aria-hidden="true" />
+      <div className="px-3 sm:px-4 py-2 bg-surface-subtle border-b border-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileText className="w-4 h-4 text-muted shrink-0" aria-hidden="true" />
           <span className="text-xs font-semibold tracking-wide text-secondary theme-text-secondary uppercase">
             Texto de Apoio
           </span>
@@ -106,9 +106,9 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
         )}
 
         {context.source && (
-          <div className="flex items-center gap-1.5 text-xs text-muted theme-text-muted italic pb-2 border-b border-border">
+          <div className="flex items-center gap-1.5 text-xs text-muted theme-text-muted italic pb-2 border-b border-border min-w-0">
             {cleanUrl ? (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-start gap-1.5 min-w-0">
                 <a
                   href={cleanUrl}
                   target="_blank"
@@ -119,12 +119,12 @@ export const AssociatedContextPanel: React.FC<AssociatedContextPanelProps> = ({ 
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
-                <span className="select-text text-muted theme-text-muted">Fonte: {context.source}</span>
+                <span className="select-text text-muted theme-text-muted break-words min-w-0">Fonte: {context.source}</span>
               </div>
             ) : (
-              <div className="inline-flex items-center gap-1.5">
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="select-text text-muted theme-text-muted">Fonte: {context.source}</span>
+              <div className="inline-flex items-start gap-1.5 min-w-0">
+                <ExternalLink className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="select-text text-muted theme-text-muted break-words min-w-0">Fonte: {context.source}</span>
               </div>
             )}
           </div>

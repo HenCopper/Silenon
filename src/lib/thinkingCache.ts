@@ -15,7 +15,20 @@ export interface ThinkingCacheEntry {
   updatedAt: number;
 }
 
+const MAX_MEMORY_FALLBACK_ENTRIES = 60;
 const memoryFallbackStore = new Map<string, ThinkingCacheEntry>();
+
+function setMemoryFallback(key: string, entry: ThinkingCacheEntry): void {
+  if (memoryFallbackStore.has(key)) {
+    memoryFallbackStore.delete(key);
+  }
+  memoryFallbackStore.set(key, entry);
+  while (memoryFallbackStore.size > MAX_MEMORY_FALLBACK_ENTRIES) {
+    const oldestKey = memoryFallbackStore.keys().next().value;
+    if (!oldestKey) break;
+    memoryFallbackStore.delete(oldestKey);
+  }
+}
 
 function normalizeProfileId(profileId?: string): string {
   const clean = typeof profileId === 'string' ? profileId.trim() : '';
@@ -201,7 +214,7 @@ export async function getThinkingCacheEntry(
       req.onsuccess = () => {
         const res = (req.result as ThinkingCacheEntry | undefined) || null;
         if (res) {
-          memoryFallbackStore.set(cacheKey, res);
+          setMemoryFallback(cacheKey, res);
         }
         resolve(res);
       };
@@ -222,6 +235,9 @@ export async function saveThinkingCacheEntry(
 ): Promise<ThinkingCacheEntry> {
   const cleanProfileId = normalizeProfileId(entry.profileId);
   const cleanQuestionId = Number(entry.questionId);
+  if (!Number.isFinite(cleanQuestionId)) {
+    throw new Error('questionId inválido ao salvar entrada no cache de raciocínio.');
+  }
   const cacheKey = buildThinkingCacheKey(cleanProfileId, cleanQuestionId);
 
   try {
@@ -244,7 +260,7 @@ export async function saveThinkingCacheEntry(
           entry,
           existing
         );
-        memoryFallbackStore.set(cacheKey, normalizedResult);
+        setMemoryFallback(cacheKey, normalizedResult);
         store.put(normalizedResult);
       };
 
@@ -274,7 +290,7 @@ export async function saveThinkingCacheEntry(
       entry,
       memoryFallbackStore.get(cacheKey) || null
     );
-    memoryFallbackStore.set(cacheKey, fallback);
+    setMemoryFallback(cacheKey, fallback);
     return fallback;
   }
 }
@@ -384,11 +400,11 @@ export async function mergeProfileThinkingCache(
                 sourceModel: base.sourceModel || local.sourceModel,
                 updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0) || Date.now(),
               },
-              local
+              null
             );
           }
 
-          memoryFallbackStore.set(cacheKey, mergedEntry);
+          setMemoryFallback(cacheKey, mergedEntry);
           store.put(mergedEntry);
           mergedCount += 1;
         };
@@ -427,9 +443,9 @@ export async function mergeProfileThinkingCache(
           sourceModel: base.sourceModel || local?.sourceModel || 'openai/gpt-oss-120b',
           updatedAt: Math.max(local?.updatedAt || 0, remote.updatedAt || 0) || Date.now(),
         },
-        local
+        null
       );
-      memoryFallbackStore.set(cacheKey, mergedEntry);
+      setMemoryFallback(cacheKey, mergedEntry);
       mergedCount += 1;
     }
     return mergedCount;

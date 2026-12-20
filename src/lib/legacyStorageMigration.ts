@@ -129,6 +129,8 @@ export function ensureLegacyProgressMigrated(
       keys.UNANSWERED_TIMES,
     ];
 
+    const keysToRemove: string[] = [];
+
     for (const baseKey of legacyBaseKeys) {
       const legacyVal = localStorage.getItem(baseKey);
       if (legacyVal !== null) {
@@ -136,7 +138,7 @@ export function ensureLegacyProgressMigrated(
         if (localStorage.getItem(scopedKey) === null) {
           localStorage.setItem(scopedKey, legacyVal);
         }
-        localStorage.removeItem(baseKey);
+        keysToRemove.push(baseKey);
       }
     }
 
@@ -185,14 +187,17 @@ export function ensureLegacyProgressMigrated(
         if (localStorage.getItem(targetKey) === null) {
           localStorage.setItem(targetKey, val);
         }
-        localStorage.removeItem(key);
+        keysToRemove.push(key);
       }
+    }
+
+    for (const oldKey of keysToRemove) {
+      localStorage.removeItem(oldKey);
     }
 
     legacyProgressMigrationDone = true;
     localStorage.setItem(keys.LEGACY_MIGRATION_DONE, '1');
   } catch (err: unknown) {
-    legacyProgressMigrationDone = true;
     console.warn('[Storage] Error migrating legacy progress keys:', err);
   }
 }

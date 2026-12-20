@@ -14,6 +14,7 @@ import {
 } from '../data/mapCodeSnippets';
 
 export interface MapPreviewViewProps {
+  isActive?: boolean;
   onBackToPractice: () => void;
 }
 
@@ -54,7 +55,10 @@ function mapLaptopPointToOttoViewBox(
   };
 }
 
-export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice }) => {
+export const MapPreviewView: React.FC<MapPreviewViewProps> = ({
+  isActive = true,
+  onBackToPractice,
+}) => {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const activeSnippet = useMemo(() => getDailyMapCodeSnippet(), []);
   const timeline = useMemo(() => compileCodeSnippetTimeline(activeSnippet), [activeSnippet]);
@@ -67,6 +71,9 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
       setElapsedMs(timeline.totalDurationMs);
       return;
     }
+    if (!isActive) {
+      return;
+    }
 
     setElapsedMs(0);
     let cancelled = false;
@@ -74,8 +81,18 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
     let startTimestamp: number | null = null;
     let lastCommitTimestamp = -FRAME_UPDATE_INTERVAL_MS;
 
+    const stopLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const tick = (now: number) => {
-      if (cancelled) return;
+      if (cancelled || document.visibilityState === 'hidden') {
+        rafId = null;
+        return;
+      }
       if (startTimestamp === null) {
         startTimestamp = now;
       }
@@ -87,15 +104,28 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      cancelled = true;
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
+    const startLoop = () => {
+      if (cancelled || rafId !== null || document.visibilityState === 'hidden') return;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopLoop();
+      } else {
+        startLoop();
       }
     };
-  }, [activeSnippet.id, timeline.totalDurationMs, prefersReducedMotion]);
+
+    startLoop();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeSnippet.id, timeline.totalDurationMs, prefersReducedMotion, isActive]);
 
   const screenFrame = useMemo(
     () => evaluateCodeSnippetFrame(activeSnippet, timeline, elapsedMs, prefersReducedMotion),
@@ -196,9 +226,9 @@ export const MapPreviewView: React.FC<MapPreviewViewProps> = ({ onBackToPractice
         <button
           type="button"
           onClick={onBackToPractice}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-control theme-btn-accent text-xs sm:text-sm font-semibold shadow-xs transition-opacity hover:opacity-95 cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-control theme-btn-accent text-xs sm:text-sm font-semibold shadow-xs transition-opacity hover:opacity-95 cursor-pointer"
         >
-          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <ArrowLeft aria-hidden="true" className="w-4 h-4 shrink-0" />
           <span>Voltar para a Prática</span>
         </button>
       </div>

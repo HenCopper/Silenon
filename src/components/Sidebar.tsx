@@ -60,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpen,
   onToggle,
   onClose,
+  onChangeDatabase,
   filters,
   onChangeFilters,
   subjects,
@@ -106,6 +107,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const handleResetFilters = () => {
+    if (filters.database_id !== 'all') {
+      onChangeDatabase('all');
+    }
     onChangeFilters({
       database_id: 'all',
       subject: 'all',
@@ -118,7 +122,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   };
 
-  const hasActiveFilters = 
+  const hasActiveFilters =
+    filters.database_id !== 'all' ||
     filters.subject !== 'all' || 
     filters.exam_board !== 'all' || 
     filters.year !== 'all' || 
@@ -148,9 +153,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     filters.subject === 'all' ? totalAll : subjectCounts[filters.subject] || 0;
 
   const effectiveGoal = stats.daily_goal_xp > 0 ? stats.daily_goal_xp : 50;
-  const currentTodayXP = typeof stats.today_xp === 'number' && stats.today_xp > 0 
-    ? stats.today_xp 
-    : (stats.xp_points > 0 ? stats.xp_points : 0);
+  const currentTodayXP =
+    typeof stats.today_xp === 'number' && stats.today_xp >= 0 ? stats.today_xp : 0;
   const xpProgress = Math.min(100, Math.max(0, Math.round((currentTodayXP / effectiveGoal) * 100)));
 
   return (
@@ -255,7 +259,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {/* Fast Search Input with Regex Support */}
             <div className="space-y-1">
               <div className="relative flex items-center">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" aria-hidden="true" />
                 <input
                   type="text"
                   value={filters.searchQuery}
@@ -268,19 +272,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : "Buscar termo ou código..."
                       : ""
                   }
-                  className={`w-full pl-9 pr-16 py-2 theme-input rounded-control text-xs ${
+                  className={`w-full min-h-[42px] pl-9 ${filters.searchQuery ? 'pr-20' : 'pr-11'} py-2.5 theme-input rounded-control text-xs ${
                     filters.isRegexSearch
                       ? 'border-accent font-mono text-[11px]'
                       : ''
                   }`}
                 />
                 
-                <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                   {/* Regex Mode Toggle Button */}
                   <button
                     type="button"
+                    aria-pressed={Boolean(filters.isRegexSearch)}
+                    aria-label={
+                      filters.isRegexSearch
+                        ? 'Desativar busca por expressão regular'
+                        : 'Ativar busca por expressão regular'
+                    }
                     onClick={() => onChangeFilters({ ...filters, isRegexSearch: !filters.isRegexSearch })}
-                    className={`px-1.5 py-0.5 rounded-control text-[11px] font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
+                    className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-xs font-mono font-bold tracking-tighter transition-colors cursor-pointer ${
                       filters.isRegexSearch
                         ? 'bg-accent text-accent-contrast shadow-xs'
                         : 'text-muted hover:text-primary hover:bg-surface-subtle'
@@ -295,10 +305,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeFilters({ ...filters, searchQuery: '' })}
-                      className="p-1 text-muted hover:text-primary rounded-control cursor-pointer"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-muted hover:text-primary hover:bg-surface-subtle rounded-control transition-colors cursor-pointer"
                       title="Limpar busca"
+                      aria-label="Limpar busca"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -628,9 +639,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="truncate">{stats.streak_days} {stats.streak_days === 1 ? 'dia' : 'dias'} de Ofensiva</span>
             </div>
 
-            {/* Right Content Inside Bar: XP Badge */}
-            <div className="relative z-10 flex items-center gap-1 font-mono font-bold xp-badge-text shrink-0 text-xs pl-2">
-              <span>{stats.xp_points > 0 ? `${stats.xp_points} XP` : `${currentTodayXP} XP`}</span>
+            {/* Right Content Inside Bar: Daily XP Progress Badge */}
+            <div className="relative z-10 flex items-center gap-1 font-mono font-bold xp-badge-text shrink-0 text-xs pl-2 tabular-nums">
+              <span>{currentTodayXP}/{effectiveGoal} XP</span>
             </div>
           </button>
         </div>

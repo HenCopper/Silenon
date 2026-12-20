@@ -57,8 +57,18 @@ function mergeThreadRecords(
   for (const item of [...(existing.interactions || []), ...(incoming.interactions || [])]) {
     if (!item || typeof item !== 'object' || !item.id) continue;
     const prev = byInteractionId.get(item.id);
-    if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+    if (!prev) {
       byInteractionId.set(item.id, item);
+    } else if ((item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      byInteractionId.set(item.id, {
+        ...item,
+        analyzed: Boolean(prev.analyzed || item.analyzed),
+      });
+    } else if (item.analyzed && !prev.analyzed) {
+      byInteractionId.set(item.id, {
+        ...prev,
+        analyzed: true,
+      });
     }
   }
   const mergedInteractions = Array.from(byInteractionId.values()).sort(
@@ -528,7 +538,7 @@ export async function markQuestionThreadsAnalyzed(questionIds: number[]): Promis
 
   try {
     const now = Date.now();
-    const writes: Promise<boolean>[] = [];
+    const pending: Array<{ qid: number; updated: QuestionChatThreadRecord }> = [];
     for (const qid of questionIds) {
       const rec = threadsCache.get(qid);
       if (!rec) continue;
@@ -541,10 +551,20 @@ export async function markQuestionThreadsAnalyzed(questionIds: number[]): Promis
           analyzed: true,
         })),
       };
-      threadsCache.set(qid, updated);
-      writes.push(setHeavyKv<QuestionChatThreadRecord>(getThreadKvKey(qid), updated));
+      pending.push({ qid, updated });
     }
-    await Promise.all(writes);
+
+    const results = await Promise.all(
+      pending.map(({ qid, updated }) =>
+        setHeavyKv<QuestionChatThreadRecord>(getThreadKvKey(qid), updated)
+      )
+    );
+
+    results.forEach((ok, idx) => {
+      if (ok) {
+        threadsCache.set(pending[idx].qid, pending[idx].updated);
+      }
+    });
   } catch (err) {
     console.warn('[QuestionChatStorage] Failed to mark threads as analyzed:', err);
   }

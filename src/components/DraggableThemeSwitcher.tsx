@@ -36,6 +36,7 @@ export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({
   const clickTimerRef = useRef<number | null>(null);
 
   const registerClick = () => {
+    if (!onTriggerDevMode) return;
     clickCountRef.current += 1;
     if (clickTimerRef.current !== null) {
       window.clearTimeout(clickTimerRef.current);
@@ -43,7 +44,7 @@ export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({
 
     if (clickCountRef.current >= 3) {
       clickCountRef.current = 0;
-      onTriggerDevMode?.();
+      onTriggerDevMode();
     } else {
       clickTimerRef.current = window.setTimeout(() => {
         clickCountRef.current = 0;
@@ -77,7 +78,9 @@ export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({
     return {
       id: item.id,
       label: item.label,
-      renderContent: () => <Icon className={`w-3.5 h-3.5 shrink-0 ${themeIconClass}`} />,
+      renderContent: () => (
+        <Icon aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 ${themeIconClass}`} />
+      ),
     };
   });
 
@@ -86,11 +89,11 @@ export const DraggableThemeSwitcher: React.FC<DraggableThemeSwitcherProps> = ({
       items={pillItems}
       activeId={theme}
       dragThreshold={3}
-      title="Clique ou arraste para alternar o tema dinamicamente em tempo real"
-      containerClassName="relative flex items-center p-1 rounded-lg theme-card-subtle select-none touch-none shrink-0"
-      indicatorClassName="absolute rounded-lg bg-surface text-accent shadow-xs border border-border/70 pointer-events-none"
+      title="Clique ou arraste para alternar o tema em tempo real"
+      containerClassName="relative flex items-center h-9 p-0.5 rounded-card theme-card-subtle select-none touch-none shrink-0"
+      indicatorClassName="absolute rounded-control bg-surface text-accent shadow-xs border border-border/70 pointer-events-none"
       buttonClassName={(isActive) =>
-        `relative z-10 flex items-center justify-center p-1.5 rounded-lg text-xs cursor-pointer transition-all ${
+        `relative z-10 flex items-center justify-center h-8 w-8 rounded-control text-xs cursor-pointer transition-all motion-reduce:transform-none ${
           isActive ? 'font-bold scale-105' : 'opacity-70 hover:opacity-100'
         }`
       }

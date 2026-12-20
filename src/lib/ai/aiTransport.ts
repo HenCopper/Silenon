@@ -180,7 +180,15 @@ async function performSingleFetchWithTimeout(
     const contentTypeHeader = response.headers.get('content-type') || '';
     const isSseStream = contentTypeHeader.toLowerCase().includes('text/event-stream');
 
-    if (isSseStream) {
+    const rawContentLength = response.headers.get('content-length');
+    const contentLengthBytes = rawContentLength !== null ? Number(rawContentLength) : NaN;
+    const isSmallPayload =
+      Number.isFinite(contentLengthBytes) && contentLengthBytes >= 0 && contentLengthBytes <= 16384;
+    const isUnexpectedApiHtml =
+      url.startsWith('/api/') && contentTypeHeader.toLowerCase().includes('text/html');
+    const shouldInspectBody = !isSseStream && (!response.ok || isSmallPayload || isUnexpectedApiHtml);
+
+    if (!shouldInspectBody) {
       recordUniversalLog({
         category: 'network',
         level: response.ok ? 'info' : 'error',
@@ -192,7 +200,7 @@ async function performSingleFetchWithTimeout(
         durationMs,
         message: `${method} ${url} -> HTTP ${response.status}${
           reqModel ? ` [${reqModel}]` : ''
-        } [SSE] (${durationMs}ms)`,
+        }${isSseStream ? ' [SSE]' : ''} (${durationMs}ms)`,
       });
     } else {
       try {
@@ -520,10 +528,80 @@ export async function callGeminiModel(
   const STREAM_INACTIVITY_TIMEOUT_MS = 20000;
   const effectiveTimeoutMs = customTimeoutMs || STREAM_INACTIVITY_TIMEOUT_MS;
   const normalizedThinking = thinkingLevel ? String(thinkingLevel).toUpperCase() : undefined;
+  const inactivitySeconds = Math.round(effectiveTimeoutMs / 1000);
 
-  const response = await fetchWithTimeout(
-    '/api/gemini/stream',
-    {
+  // Single AbortController covering BOTH handshake and SSE stream reading
+  const requestController = new AbortController();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let streamTimedOut = false;
+  let streamExternallyAborted = false;
+  let streamWatchdogId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearWatchdog = () => {
+    if (streamWatchdogId) {
+      clearTimeout(streamWatchdogId);
+      streamWatchdogId = null;
+    }
+  };
+
+  const handleExternalAbort = () => {
+    streamExternallyAborted = true;
+    clearWatchdog();
+    requestController.abort();
+    if (reader) {
+      try {
+        void reader.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+    }
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      handleExternalAbort();
+      throw createAIError('Requisição cancelada.', { name: 'AbortError', isExternalAbort: true });
+    }
+    signal.addEventListener('abort', handleExternalAbort, { once: true });
+  }
+
+  const armInactivityWatchdog = () => {
+    clearWatchdog();
+    streamWatchdogId = setTimeout(() => {
+      streamTimedOut = true;
+      requestController.abort();
+      if (reader) {
+        try {
+          void reader.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+      }
+    }, effectiveTimeoutMs);
+  };
+
+  const createInactivityTimeoutError = () =>
+    createAIError(
+      `Inatividade de ${inactivitySeconds}s (${effectiveTimeoutMs}ms) sem receber chunks da IA.`,
+      { status: 504 }
+    );
+
+  const t0 = Date.now();
+  const opId = `ai_op_${t0}_${Math.random().toString(36).slice(2, 6)}`;
+  beginDebugOperation(opId, `aiOrchestrator: gemini-stream [${model}]`);
+  let debugOpEnded = false;
+  const finishDebugOp = () => {
+    if (!debugOpEnded) {
+      debugOpEnded = true;
+      endDebugOperation(opId);
+    }
+  };
+
+  armInactivityWatchdog();
+
+  let response: Response;
+  try {
+    response = await fetch('/api/gemini/stream', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -533,16 +611,67 @@ export async function callGeminiModel(
         model,
         messages,
         jsonMode,
-        apiKey: cleanKey,
         ...(normalizedThinking ? { thinkingLevel: normalizedThinking } : {}),
         ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
       }),
-      signal,
-    },
-    effectiveTimeoutMs
-  );
+      signal: requestController.signal,
+    });
+    finishDebugOp();
+
+    const durationMs = Date.now() - t0;
+    const contentTypeHeader = response.headers.get('content-type') || '';
+    const isSseStream = contentTypeHeader.toLowerCase().includes('text/event-stream');
+    recordUniversalLog({
+      category: 'network',
+      level: response.ok ? 'info' : 'error',
+      source: 'gemini-stream',
+      url: '/api/gemini/stream',
+      method: 'POST',
+      status: response.status,
+      model,
+      durationMs,
+      message: `POST /api/gemini/stream -> HTTP ${response.status} [${model}]${isSseStream ? ' [SSE]' : ''} (${durationMs}ms)`,
+    });
+  } catch (err: unknown) {
+    finishDebugOp();
+    clearWatchdog();
+    signal?.removeEventListener('abort', handleExternalAbort);
+
+    if (streamExternallyAborted || (signal?.aborted && !streamTimedOut)) {
+      throw createAIError('Requisição cancelada.', { name: 'AbortError', isExternalAbort: true });
+    }
+
+    const durationMs = Date.now() - t0;
+    const errMeta = toAIErrorMeta(err);
+    const isAbort = streamTimedOut || errMeta.name === 'AbortError' || requestController.signal.aborted;
+    const finalErr = isAbort
+      ? createAIError(
+          `Tempo limite de ${inactivitySeconds}s (${effectiveTimeoutMs}ms) excedido na comunicação com a IA.`,
+          { status: 504 }
+        )
+      : err instanceof Error
+      ? err
+      : new Error(errMeta.message);
+
+    recordUniversalLog({
+      category: 'network',
+      level: 'error',
+      source: 'gemini-stream',
+      url: '/api/gemini/stream',
+      method: 'POST',
+      status: 0,
+      model,
+      durationMs,
+      message: `POST /api/gemini/stream -> ${isAbort ? 'TIMEOUT' : 'FALHA DE REDE'} (${durationMs}ms)`,
+      error: finalErr.message || String(finalErr),
+    });
+    reportAiModelErrorTelemetry(model, finalErr);
+    throw finalErr;
+  }
 
   if (!response.ok) {
+    clearWatchdog();
+    signal?.removeEventListener('abort', handleExternalAbort);
     const data = (await response.json().catch(() => null)) as {
       rawError?: string;
       error?: string;
@@ -563,6 +692,8 @@ export async function callGeminiModel(
   }
 
   if (!response.body) {
+    clearWatchdog();
+    signal?.removeEventListener('abort', handleExternalAbort);
     const data = (await response.json().catch(() => null)) as {
       text?: string;
       modelUsed?: string;
@@ -584,7 +715,7 @@ export async function callGeminiModel(
     };
   }
 
-  const reader = response.body.getReader();
+  reader = response.body.getReader();
   const decoder = new TextDecoder();
   let fullText = '';
   let buffer = '';
@@ -592,50 +723,9 @@ export async function callGeminiModel(
   let resolvedModelUsed = model;
   let resolvedUpstreamModel = model;
   let serverAttempts: ServerAttemptTelemetry[] | undefined;
-  let streamTimedOut = false;
-  let streamExternallyAborted = false;
 
-  const inactivitySeconds = Math.round(effectiveTimeoutMs / 1000);
-  let streamWatchdogId: ReturnType<typeof setTimeout> | null = null;
-
-  const handleStreamExternalAbort = () => {
-    streamExternallyAborted = true;
-    try {
-      void reader.cancel();
-    } catch {
-      // Ignore cancel errors
-    }
-  };
-
-  if (signal) {
-    if (signal.aborted) {
-      handleStreamExternalAbort();
-    } else {
-      signal.addEventListener('abort', handleStreamExternalAbort, { once: true });
-    }
-  }
-
-  const armInactivityWatchdog = () => {
-    if (streamWatchdogId) {
-      clearTimeout(streamWatchdogId);
-    }
-    streamWatchdogId = setTimeout(() => {
-      streamTimedOut = true;
-      try {
-        void reader.cancel();
-      } catch {
-        // Ignore cancel errors
-      }
-    }, effectiveTimeoutMs);
-  };
-
+  // Reset watchdog for stream reading phase
   armInactivityWatchdog();
-
-  const createInactivityTimeoutError = () =>
-    createAIError(
-      `Inatividade de ${inactivitySeconds}s (${effectiveTimeoutMs}ms) sem receber chunks da IA.`,
-      { status: 504 }
-    );
 
   const processSseLine = (rawLine: string): boolean => {
     const trimmed = rawLine.trim();
@@ -737,11 +827,8 @@ export async function callGeminiModel(
     }
     throw readErr;
   } finally {
-    if (streamWatchdogId) {
-      clearTimeout(streamWatchdogId);
-      streamWatchdogId = null;
-    }
-    signal?.removeEventListener('abort', handleStreamExternalAbort);
+    clearWatchdog();
+    signal?.removeEventListener('abort', handleExternalAbort);
   }
 
   if (streamExternallyAborted) {
@@ -799,8 +886,7 @@ export async function notifyQuatNativeAudioDialog(params: {
   const cleanTextToSpeak = String(params.textToSpeak || '').trim();
 
   if (!cleanKey) {
-    const missingKeyMsg =
-      'Áudio Live indisponível: chave Gemini (BYOK) ausente para conectar ao WebSocket gemini-3.8-live.';
+    const missingKeyMsg = `Áudio Live indisponível: chave Gemini (BYOK) ausente para conectar ao WebSocket ${targetModel}.`;
     recordOrchestratorRuntimeError(`[quat-live-audio] ${missingKeyMsg}`);
     return {
       spokenText: cleanTextToSpeak,
@@ -854,9 +940,9 @@ export async function notifyQuatNativeAudioDialog(params: {
       .replace(/\s+/g, ' ')
       .trim();
     const shortReason = rawErrMsg.length > 140 ? `${rawErrMsg.slice(0, 140)}...` : rawErrMsg;
-    const summaryError = shortReason.toLowerCase().includes('gemini-3.8-live')
+    const summaryError = shortReason.toLowerCase().includes(targetModel.toLowerCase())
       ? `Áudio Live: ${shortReason}`
-      : `Falha no WebSocket gemini-3.8-live: ${shortReason}`;
+      : `Falha no WebSocket ${targetModel}: ${shortReason}`;
 
     recordRequestLog({
       id: `req_${Date.now()}_audio_err`,

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import {
@@ -60,6 +60,9 @@ function renderLatexToHtml(formula: string, displayMode: boolean): string | null
       displayMode,
       throwOnError: false,
       strict: 'ignore',
+      trust: false,
+      maxSize: 500,
+      maxExpand: 1000,
       output: 'htmlAndMathml',
     });
   } catch {
@@ -82,6 +85,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
   term,
   definition,
 }) => {
+  const tooltipId = useId();
   const [isHovered, setIsHovered] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; placeBelow: boolean } | null>(
@@ -89,6 +93,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
   );
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   const isOpen = isHovered || isPinned;
 
@@ -118,7 +123,11 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
     updatePosition();
 
     const handleScrollOrResize = () => {
-      updatePosition();
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        updatePosition();
+      });
     };
 
     const handlePointerDownOutside = (e: MouseEvent | TouchEvent) => {
@@ -147,6 +156,10 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
     document.addEventListener('keydown', handleKeyDown);
 
     return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
       document.removeEventListener('mousedown', handlePointerDownOutside);
@@ -162,6 +175,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
         role="button"
         tabIndex={0}
         aria-expanded={isOpen}
+        aria-describedby={isOpen ? tooltipId : undefined}
         onMouseEnter={() => {
           updatePosition();
           setIsHovered(true);
@@ -185,7 +199,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
             setIsHovered(false);
           }
         }}
-        className="cursor-help bg-accent/50 text-primary rounded-lg px-1 py-0.5 transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="cursor-help bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border rounded-control px-1 py-0.5 transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         {matchedText}
       </span>
@@ -194,6 +208,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
+            id={tooltipId}
             ref={popoverRef}
             role="tooltip"
             style={{
@@ -203,7 +218,7 @@ const GlossaryTermSpan: React.FC<GlossaryTermSpanProps> = ({
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
-            className="fixed bg-surface border border-border text-primary shadow-xl rounded-xl p-2.5 text-xs z-50 max-w-xs leading-relaxed font-normal not-italic"
+            className="fixed bg-surface border border-border text-primary shadow-xl rounded-card p-2.5 text-xs z-50 max-w-xs leading-relaxed font-normal not-italic"
           >
             <span className="font-bold text-primary block mb-0.5">{term}</span>
             <span className="text-secondary block">{definition}</span>
@@ -275,9 +290,45 @@ function extractGlossaryFromMarkdown(rawMarkdown: string): {
   };
 }
 
+interface CompiledGlossaryMatcher {
+  entriesByLower: Map<string, GlossaryEntry>;
+  regex: RegExp | null;
+}
+
+function compileGlossaryMatcher(glossary: GlossaryEntry[]): CompiledGlossaryMatcher | null {
+  if (!glossary || glossary.length === 0) return null;
+  const sorted = [...glossary].sort((a, b) => b.term.length - a.term.length);
+  const entriesByLower = new Map<string, GlossaryEntry>();
+  const patterns: string[] = [];
+
+  for (const item of sorted) {
+    const cleanTerm = item.term.trim();
+    if (!cleanTerm) continue;
+    entriesByLower.set(cleanTerm.toLowerCase(), item);
+
+    const escaped = escapeRegExp(cleanTerm);
+    const startsWithWord = /^[\p{L}\p{N}_]/u.test(cleanTerm);
+    const endsWithWord = /[\p{L}\p{N}_]$/u.test(cleanTerm);
+    const leftBoundary = startsWithWord ? '(?<![\\p{L}\\p{N}_])' : '';
+    const rightBoundary = endsWithWord ? '(?![\\p{L}\\p{N}_])' : '';
+    patterns.push(`${leftBoundary}${escaped}${rightBoundary}`);
+  }
+
+  if (patterns.length === 0) return null;
+  try {
+    return {
+      entriesByLower,
+      regex: new RegExp(`(${patterns.join('|')})`, 'giu'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface InlineRenderContext {
   graphsByKey?: Record<string, StriveGeneratedGraph>;
   onOpenGraphModal?: (graph: ActiveGraphModalData) => void;
+  glossaryMatcher?: CompiledGlossaryMatcher | null;
 }
 
 function renderGraphWidget(
@@ -301,9 +352,9 @@ function renderGraphWidget(
       <span
         key={key}
         role="status"
-        className="my-1.5 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-subtle border border-border text-xs text-secondary align-middle"
+        className="my-1.5 inline-flex items-center gap-2 px-3 py-2 rounded-control bg-surface-subtle border border-border text-xs text-secondary align-middle"
       >
-        <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+        <AlertCircle aria-hidden="true" className="w-3.5 h-3.5 text-danger shrink-0" />
         <span className="font-medium text-primary">Não foi possível gerar o gráfico</span>
         {errorTitle && errorTitle !== 'Gráfico ilustrativo' && (
           <span className="text-muted truncate max-w-[180px]">({errorTitle})</span>
@@ -322,9 +373,12 @@ function renderGraphWidget(
     return (
       <span
         key={key}
-        className="my-1.5 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-subtle border border-border text-xs text-secondary align-middle"
+        className="my-1.5 inline-flex items-center gap-2 px-3 py-2 rounded-control bg-surface-subtle border border-border text-xs text-secondary align-middle"
       >
-        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
+        <Loader2
+          aria-hidden="true"
+          className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-accent shrink-0"
+        />
         <span className="font-medium text-primary">Carregando gráfico...</span>
         {shortTitle && shortTitle !== 'Gráfico ilustrativo' && (
           <span className="text-muted truncate max-w-[180px]">({shortTitle})</span>
@@ -345,10 +399,10 @@ function renderGraphWidget(
           svg: graphEntry.svg,
         });
       }}
-      className="my-1.5 inline-flex items-center gap-2.5 px-3 py-2 rounded-xl bg-surface-subtle hover:bg-surface-hover border border-border text-left transition-colors cursor-pointer group max-w-full align-middle shadow-2xs"
+      className="my-1.5 min-h-[36px] inline-flex items-center gap-2.5 px-3 py-2 rounded-control bg-surface-subtle hover:bg-surface-hover border border-border text-left transition-colors cursor-pointer group max-w-full align-middle shadow-2xs"
     >
-      <span className="w-7 h-7 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 group-hover:scale-105 transition-transform">
-        <ImageIcon className="w-3.5 h-3.5" />
+      <span className="w-7 h-7 rounded-control bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 group-hover:scale-105 motion-reduce:transform-none transition-transform">
+        <ImageIcon aria-hidden="true" className="w-3.5 h-3.5" />
       </span>
       <span className="min-w-0 flex flex-col">
         <span className="text-xs font-bold text-primary group-hover:text-accent transition-colors leading-tight">
@@ -366,11 +420,12 @@ function renderGraphWidget(
  * Renderizador de Markdown limpo e determinístico para respostas da IA no Silenon.
  * 100% aderente aos tokens semânticos (sem cores literais do Tailwind, sem dark:).
  */
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
   content,
   className = '',
   graphsByKey,
 }) => {
+  const graphModalTitleId = useId();
   const [, setKatexTick] = useState(0);
   const [activeGraphModal, setActiveGraphModal] = useState<ActiveGraphModalData | null>(null);
 
@@ -393,6 +448,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     if (!activeGraphModal) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation();
         setActiveGraphModal(null);
       }
     };
@@ -400,22 +456,34 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeGraphModal]);
 
-  if (!content) return null;
+  const parsedContent = useMemo(() => {
+    if (!content) {
+      return { blocks: [] as BlockType[], glossary: [] as GlossaryEntry[], glossaryMatcher: null };
+    }
+    const { cleanedMarkdown, glossary } = extractGlossaryFromMarkdown(content);
+    const blocks = cleanedMarkdown ? parseMarkdownBlocks(cleanedMarkdown) : [];
+    const glossaryMatcher = compileGlossaryMatcher(glossary);
+    return { blocks, glossary, glossaryMatcher };
+  }, [content]);
 
-  const { cleanedMarkdown, glossary } = extractGlossaryFromMarkdown(content);
-  const blocks = cleanedMarkdown ? parseMarkdownBlocks(cleanedMarkdown) : [];
+  const handleOpenGraphModal = useCallback((graph: ActiveGraphModalData) => {
+    setActiveGraphModal(graph);
+  }, []);
+
+  if (!content) return null;
 
   const inlineCtx: InlineRenderContext = {
     graphsByKey,
-    onOpenGraphModal: (graph) => setActiveGraphModal(graph),
+    onOpenGraphModal: handleOpenGraphModal,
+    glossaryMatcher: parsedContent.glossaryMatcher,
   };
 
   return (
     <>
       <div className={`space-y-2.5 text-xs sm:text-sm leading-relaxed select-text ${className}`}>
-        {blocks.map((block, idx) => (
+        {parsedContent.blocks.map((block, idx) => (
           <React.Fragment key={idx}>
-            {renderBlock(block, idx, glossary, inlineCtx)}
+            {renderBlock(block, idx, parsedContent.glossary, inlineCtx)}
           </React.Fragment>
         ))}
       </div>
@@ -429,29 +497,29 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             onClick={() => setActiveGraphModal(null)}
             role="dialog"
             aria-modal="true"
-            aria-label={activeGraphModal.title}
+            aria-labelledby={graphModalTitleId}
           >
             <div
-              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[90vh] max-h-[90dvh] rounded-2xl border border-border bg-surface shadow-2xl p-4 sm:p-6 flex flex-col items-center overflow-y-auto"
+              className="theme-modal theme-modal-enter relative w-full max-w-4xl max-h-[90dvh] rounded-modal shadow-2xl p-4 sm:p-6 flex flex-col items-center overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="w-full flex items-center justify-between gap-3 mb-2">
-                <span className="text-xs sm:text-sm font-bold text-primary truncate">
+                <span id={graphModalTitleId} className="text-xs sm:text-sm font-bold text-primary truncate">
                   {activeGraphModal.title}
                 </span>
                 <button
                   type="button"
                   onClick={() => setActiveGraphModal(null)}
-                  className="p-1.5 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
                   aria-label="Fechar visualização do gráfico"
                   title="Fechar (Esc)"
                 >
-                  <X className="w-5 h-5" />
+                  <X aria-hidden="true" className="w-5 h-5" />
                 </button>
               </div>
 
               <div
-                className="w-full flex items-center justify-center rounded-xl p-3 sm:p-5 bg-surface-subtle border border-border text-primary overflow-hidden"
+                className="w-full flex items-center justify-center rounded-card p-3 sm:p-5 bg-surface-subtle border border-border text-primary overflow-hidden"
                 dangerouslySetInnerHTML={{
                   __html: sanitizeGeneratedSvg(activeGraphModal.svg) || '',
                 }}
@@ -470,7 +538,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         )}
     </>
   );
-};
+});
+
+MarkdownRenderer.displayName = 'MarkdownRenderer';
 
 type BlockType =
   | { type: 'heading'; level: number; text: string }
@@ -807,34 +877,16 @@ function renderBlock(
 function highlightGlossaryTermsInSegment(
   segment: string,
   sortedGlossary: GlossaryEntry[],
-  keyPrefix: string
+  keyPrefix: string,
+  precompiledMatcher?: CompiledGlossaryMatcher | null
 ): React.ReactNode[] {
-  if (!segment || sortedGlossary.length === 0) return [segment];
+  if (!segment || (sortedGlossary.length === 0 && !precompiledMatcher)) return [segment];
 
-  const entriesByLower = new Map<string, GlossaryEntry>();
-  const patterns: string[] = [];
+  const matcher = precompiledMatcher ?? compileGlossaryMatcher(sortedGlossary);
+  if (!matcher || !matcher.regex) return [segment];
 
-  for (const item of sortedGlossary) {
-    const cleanTerm = item.term.trim();
-    if (!cleanTerm) continue;
-    entriesByLower.set(cleanTerm.toLowerCase(), item);
-
-    const escaped = escapeRegExp(cleanTerm);
-    const startsWithWord = /^[\p{L}\p{N}_]/u.test(cleanTerm);
-    const endsWithWord = /[\p{L}\p{N}_]$/u.test(cleanTerm);
-    const leftBoundary = startsWithWord ? '(?<![\\p{L}\\p{N}_])' : '';
-    const rightBoundary = endsWithWord ? '(?![\\p{L}\\p{N}_])' : '';
-    patterns.push(`${leftBoundary}${escaped}${rightBoundary}`);
-  }
-
-  if (patterns.length === 0) return [segment];
-
-  let regex: RegExp;
-  try {
-    regex = new RegExp(`(${patterns.join('|')})`, 'giu');
-  } catch {
-    return [segment];
-  }
+  const { entriesByLower, regex } = matcher;
+  regex.lastIndex = 0;
 
   const result: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -885,10 +937,7 @@ export function renderInlineMarkdown(
 ): React.ReactNode[] {
   if (!text) return [];
 
-  const sortedGlossary =
-    glossary.length > 0
-      ? [...glossary].sort((a, b) => b.term.length - a.term.length)
-      : [];
+  const matcher = inlineCtx?.glossaryMatcher ?? compileGlossaryMatcher(glossary);
 
   const nodes: React.ReactNode[] = [];
   let remaining = text;
@@ -902,7 +951,7 @@ export function renderInlineMarkdown(
     const match = remaining.match(inlineRegex);
     if (!match || match.index === undefined) {
       nodes.push(
-        ...highlightGlossaryTermsInSegment(remaining, sortedGlossary, `tail_${keyCounter++}`)
+        ...highlightGlossaryTermsInSegment(remaining, glossary, `tail_${keyCounter++}`, matcher)
       );
       break;
     }
@@ -911,8 +960,9 @@ export function renderInlineMarkdown(
       nodes.push(
         ...highlightGlossaryTermsInSegment(
           remaining.slice(0, match.index),
-          sortedGlossary,
-          `pre_${keyCounter++}`
+          glossary,
+          `pre_${keyCounter++}`,
+          matcher
         )
       );
     }
@@ -1001,7 +1051,7 @@ export function renderInlineMarkdown(
       const innerText = token.slice(2, -2);
       nodes.push(
         <strong key={key} className="font-bold text-primary">
-          {renderInlineMarkdown(innerText, sortedGlossary, inlineCtx)}
+          {renderInlineMarkdown(innerText, glossary, { ...inlineCtx, glossaryMatcher: matcher })}
         </strong>
       );
     }
@@ -1013,7 +1063,7 @@ export function renderInlineMarkdown(
       const innerText = token.slice(1, -1);
       nodes.push(
         <em key={key} className="italic text-secondary">
-          {renderInlineMarkdown(innerText, sortedGlossary, inlineCtx)}
+          {renderInlineMarkdown(innerText, glossary, { ...inlineCtx, glossaryMatcher: matcher })}
         </em>
       );
     }
@@ -1040,12 +1090,12 @@ export function renderInlineMarkdown(
         );
       } else {
         nodes.push(
-          ...highlightGlossaryTermsInSegment(token, sortedGlossary, `${key}_raw`)
+          ...highlightGlossaryTermsInSegment(token, glossary, `${key}_raw`, matcher)
         );
       }
     } else {
       nodes.push(
-        ...highlightGlossaryTermsInSegment(token, sortedGlossary, `${key}_fallback`)
+        ...highlightGlossaryTermsInSegment(token, glossary, `${key}_fallback`, matcher)
       );
     }
 

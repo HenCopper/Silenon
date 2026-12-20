@@ -8,7 +8,7 @@ import {
   query,
   setDoc,
 } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { auth, db, ensureTelemetryAnonymousAuth, isGoogleFirebaseUser } from './firebase';
 import { APP_VERSION } from './versionManager';
 
 export const ADMIN_DEBUG_EMAIL = 'paulohenrique.manager@gmail.com';
@@ -17,9 +17,12 @@ export function isTelemetryAdminUser(email?: string | null): boolean {
   return String(email || '').trim().toLowerCase() === ADMIN_DEBUG_EMAIL;
 }
 
+export type TelemetryProvider = 'google' | 'anonymous' | 'local';
+
 export type TelemetryEventType =
   | 'app_open'
   | 'google_login'
+  | 'identity_link'
   | 'question_answered'
   | 'simulado_completed'
   | 'quat_used'
@@ -35,7 +38,7 @@ export interface TelemetrySessionDoc {
   uid: string;
   email: string;
   displayName: string;
-  provider: 'google' | 'local';
+  provider: TelemetryProvider;
   userHash?: string;
   appVersion?: string;
   deviceType?: 'mobile' | 'desktop';
@@ -66,18 +69,80 @@ export interface TelemetryEventDoc {
   visitorId: string;
   uid: string;
   email: string;
-  provider: 'google' | 'local';
+  provider: TelemetryProvider;
   userHash?: string;
   detail: string;
   createdAt: number;
   dateKey: string;
 }
 
+export interface TelemetryIdentityLinkDoc {
+  linkId: string;
+  visitorId: string;
+  googleUid: string;
+  uid: string;
+  previousAnonymousUid?: string;
+  userHash?: string;
+  linkedAt: number;
+  dateKey: string;
+}
+
+export interface UnifiedTelemetryUser {
+  canonicalUserId: string;
+  isGoogleUser: boolean;
+  googleUid?: string;
+  displayLabel: string;
+  email: string;
+  visitorIds: string[];
+  deviceCount: number;
+  onlineDeviceCount: number;
+  isOnline: boolean;
+  anonymousSessionsCount: number;
+  googleSessionsCount: number;
+  totalSessionsCount: number;
+  eventsCount: number;
+  anonymousEventsCount: number;
+  googleEventsCount: number;
+  lastSeenAt: number;
+  latestAppVersion?: string;
+  deviceTypes: Array<'mobile' | 'desktop'>;
+}
+
+export interface UnifiedTelemetrySummary {
+  onlineDevicesCount: number;
+  estimatedUniquePeopleCount: number;
+  totalUniqueUsersCount: number;
+  googleUsersCount: number;
+  anonymousOnlyUsersCount: number;
+  googleLoginConversionRate: number;
+  multiDeviceUsersCount: number;
+  totalAnonymousSessionsCount: number;
+  totalGoogleSessionsCount: number;
+  unifiedUsers: UnifiedTelemetryUser[];
+  multiDeviceHashes: Map<string, number>;
+  hashToOnlineDevices: Map<string, Set<string>>;
+  canonicalDeviceCounts: Map<string, number>;
+  sessionCanonicalMap: Map<string, string>;
+  modeCounts: Record<string, number>;
+  totalModeViews: number;
+  aiErrorEntries: Array<[string, number]>;
+  totalAiErrors: number;
+  crashEvents: TelemetryEventDoc[];
+}
+
 const VISITOR_STORAGE_KEY = 'silenon_telemetry_visitor_id_v1';
 const SESSION_STORAGE_KEY = 'silenon_telemetry_session_id_v1';
+const SESSION_OWNER_UID_KEY = 'silenon_telemetry_session_uid_v1';
+const ANON_HISTORY_STORAGE_KEY = 'silenon_telemetry_anon_history_v1';
+const LINKED_IDENTITIES_STORAGE_KEY = 'silenon_telemetry_linked_identities_v1';
 const TELEMETRY_QUEUE_KEY = 'memoriz_telemetry_queue_v1';
 const MAX_QUEUE_ITEMS = 150;
 const QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface LocalAnonymousHistory {
+  hadAnonymousSessions: boolean;
+  lastAnonymousUid?: string;
+}
 
 export function getTodayDateKey(): string {
   const now = new Date();
@@ -87,7 +152,7 @@ export function getTodayDateKey(): string {
   return `${y}-${m}-${d}`;
 }
 
-function getOrCreateVisitorId(): string {
+export function getOrCreateVisitorId(): string {
   if (typeof window === 'undefined') return 'srv_visitor';
   try {
     const existing = localStorage.getItem(VISITOR_STORAGE_KEY);
@@ -100,17 +165,126 @@ function getOrCreateVisitorId(): string {
   }
 }
 
-function getOrCreateSessionId(): string {
+let sessionStartedAt = Date.now();
+
+function generateFreshSessionId(): string {
+  return `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Returns the current tab sessionId. If the authenticated Firebase Auth UID changed
+ * (e.g. Anonymous -> Google login, or Google sign-out -> new Anonymous UID), rotates
+ * to a fresh sessionId so we never overwrite another UID's session document in Firestore
+ * and preserve anonymous vs. Google sessions separately.
+ */
+function getOrCreateSessionId(activeUid?: string): string {
   if (typeof window === 'undefined') return 'srv_session';
+  const normalizedUid = String(activeUid || '').trim();
   try {
-    const existing = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (existing) return existing;
-    const generated = `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    sessionStorage.setItem(SESSION_STORAGE_KEY, generated);
-    return generated;
+    let existing = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const storedOwnerUid = sessionStorage.getItem(SESSION_OWNER_UID_KEY) || '';
+
+    if (existing && normalizedUid && storedOwnerUid && storedOwnerUid !== normalizedUid) {
+      existing = generateFreshSessionId();
+      sessionStartedAt = Date.now();
+      sessionStorage.setItem(SESSION_STORAGE_KEY, existing);
+      sessionStorage.setItem(SESSION_OWNER_UID_KEY, normalizedUid);
+      return existing;
+    }
+
+    if (!existing) {
+      existing = generateFreshSessionId();
+      sessionStartedAt = Date.now();
+      sessionStorage.setItem(SESSION_STORAGE_KEY, existing);
+    }
+
+    if (normalizedUid && !storedOwnerUid) {
+      sessionStorage.setItem(SESSION_OWNER_UID_KEY, normalizedUid);
+    }
+
+    return existing;
   } catch {
-    return `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return generateFreshSessionId();
   }
+}
+
+function readLocalAnonymousHistory(): LocalAnonymousHistory {
+  if (typeof window === 'undefined') return { hadAnonymousSessions: false };
+  try {
+    const raw = localStorage.getItem(ANON_HISTORY_STORAGE_KEY);
+    if (!raw) return { hadAnonymousSessions: false };
+    const parsed = JSON.parse(raw) as Partial<LocalAnonymousHistory>;
+    return {
+      hadAnonymousSessions: Boolean(parsed?.hadAnonymousSessions),
+      lastAnonymousUid:
+        typeof parsed?.lastAnonymousUid === 'string' && parsed.lastAnonymousUid.trim()
+          ? parsed.lastAnonymousUid.trim()
+          : undefined,
+    };
+  } catch {
+    return { hadAnonymousSessions: false };
+  }
+}
+
+function recordLocalAnonymousActivity(anonymousUid?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prev = readLocalAnonymousHistory();
+    const cleanUid =
+      typeof anonymousUid === 'string' &&
+      anonymousUid.trim() &&
+      anonymousUid.trim() !== 'anon' &&
+      !anonymousUid.trim().startsWith('local_')
+        ? anonymousUid.trim().slice(0, 128)
+        : prev.lastAnonymousUid;
+    const next: LocalAnonymousHistory = {
+      hadAnonymousSessions: true,
+      ...(cleanUid ? { lastAnonymousUid: cleanUid } : {}),
+    };
+    localStorage.setItem(ANON_HISTORY_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readRecordedIdentityLinks(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LINKED_IDENTITIES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        result[key] = val;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function markIdentityLinkRecorded(pairKey: string, linkedAt: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = readRecordedIdentityLinks();
+    existing[pairKey] = linkedAt;
+    localStorage.setItem(LINKED_IDENTITIES_STORAGE_KEY, JSON.stringify(existing));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function buildIdentityLinkId(visitorId: string, googleUid: string): string {
+  const safeVis = String(visitorId || 'vis')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48);
+  const safeUid = String(googleUid || 'uid')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+  return `lnk_${safeVis}__${safeUid}`.slice(0, 128);
 }
 
 function deterministicFallbackHash(seed: string): string {
@@ -137,9 +311,6 @@ async function computeUserHash(rawSeed: string): Promise<string> {
   const cached = userHashCache.get(clean);
   if (cached) return cached;
 
-  const fallback = deterministicFallbackHash(`silenon_v1:${clean}`);
-  userHashCache.set(clean, fallback);
-
   try {
     if (typeof window !== 'undefined' && window.crypto?.subtle) {
       const data = new TextEncoder().encode(`silenon_v1:${clean}`);
@@ -153,48 +324,93 @@ async function computeUserHash(rawSeed: string): Promise<string> {
       return shaHash;
     }
   } catch {
-    // Use deterministic fallback hash
+    // Fall back to deterministic hash below
   }
+
+  const fallback = deterministicFallbackHash(`silenon_v1:${clean}`);
+  userHashCache.set(clean, fallback);
   return fallback;
+}
+
+function isValidRealUid(uid: string): boolean {
+  return Boolean(uid && uid !== 'anon' && !uid.startsWith('local_'));
+}
+
+async function ensureTelemetryAuthReady(): Promise<void> {
+  if (auth.currentUser) return;
+  if (typeof ensureTelemetryAnonymousAuth !== 'function') return;
+  try {
+    await ensureTelemetryAnonymousAuth();
+  } catch {
+    // Silent fallback to local queue
+  }
 }
 
 function resolveBaseIdentity(overrides?: {
   uid?: string;
   email?: string;
   displayName?: string;
-  provider?: 'google' | 'local';
+  provider?: TelemetryProvider;
 }): {
   uid: string;
   email: string;
   displayName: string;
-  provider: 'google' | 'local';
+  provider: TelemetryProvider;
   seed: string;
 } {
   const fbUser = auth.currentUser;
-  const rawEmail = String(overrides?.email || fbUser?.email || '').trim().slice(0, 150);
-  const rawUid = String(fbUser?.uid || overrides?.uid || '').trim().slice(0, 128);
+  const fbIsGoogle =
+    typeof isGoogleFirebaseUser === 'function'
+      ? isGoogleFirebaseUser(fbUser)
+      : Boolean(fbUser && !fbUser.isAnonymous);
+  const fbIsAnonymous = Boolean(fbUser && fbUser.isAnonymous);
+
+  const overrideEmail = String(overrides?.email || '').trim().slice(0, 150);
+  const fbEmail = fbIsGoogle ? String(fbUser?.email || '').trim().slice(0, 150) : '';
+  const rawEmail = overrideEmail || fbEmail;
+
   const isGoogle =
     overrides?.provider === 'google' ||
-    Boolean(rawEmail) ||
-    Boolean(rawUid && rawUid !== 'anon' && !rawUid.startsWith('local_'));
+    (fbIsGoogle && overrides?.provider !== 'anonymous' && overrides?.provider !== 'local') ||
+    Boolean(rawEmail);
 
-  if (!isGoogle) {
+  if (isGoogle) {
+    const rawUid = String((fbIsGoogle ? fbUser?.uid : '') || overrides?.uid || '').trim().slice(0, 128);
+    const hasValidUid = isValidRealUid(rawUid);
     return {
-      uid: 'anon',
+      uid: hasValidUid ? rawUid : 'anon',
       email: '',
       displayName: 'Anônimo',
-      provider: 'local',
+      provider: hasValidUid ? 'google' : 'local',
+      seed: rawEmail.toLowerCase() || (hasValidUid ? rawUid : 'anon'),
+    };
+  }
+
+  const anonUid = String(
+    (fbIsAnonymous ? fbUser?.uid : '') ||
+      (overrides?.provider === 'anonymous' ? overrides?.uid || '' : '')
+  )
+    .trim()
+    .slice(0, 128);
+
+  if (isValidRealUid(anonUid)) {
+    recordLocalAnonymousActivity(anonUid);
+    return {
+      uid: anonUid,
+      email: '',
+      displayName: 'Anônimo',
+      provider: 'anonymous',
       seed: 'anon',
     };
   }
 
-  const hasValidUid = Boolean(rawUid && rawUid !== 'anon' && !rawUid.startsWith('local_'));
+  recordLocalAnonymousActivity();
   return {
-    uid: hasValidUid ? rawUid : 'anon',
+    uid: 'anon',
     email: '',
     displayName: 'Anônimo',
-    provider: hasValidUid ? 'google' : 'local',
-    seed: rawEmail.toLowerCase() || rawUid || 'anon',
+    provider: 'local',
+    seed: 'anon',
   };
 }
 
@@ -202,10 +418,10 @@ async function resolveAnonymousIdentity(overrides?: {
   uid?: string;
   email?: string;
   displayName?: string;
-  provider?: 'google' | 'local';
+  provider?: TelemetryProvider;
 }) {
   const base = resolveBaseIdentity(overrides);
-  const userHash = await computeUserHash(base.seed);
+  const userHash = base.provider === 'google' ? await computeUserHash(base.seed) : 'anon';
   return {
     uid: base.uid,
     email: base.email,
@@ -219,13 +435,23 @@ function resolveAnonymousIdentitySync(overrides?: {
   uid?: string;
   email?: string;
   displayName?: string;
-  provider?: 'google' | 'local';
+  provider?: TelemetryProvider;
 }) {
   const base = resolveBaseIdentity(overrides);
   let userHash = 'anon';
-  if (base.seed && base.seed !== 'anon' && !base.seed.startsWith('local_')) {
-    userHash = userHashCache.get(base.seed) || deterministicFallbackHash(`silenon_v1:${base.seed}`);
-    userHashCache.set(base.seed, userHash);
+  if (base.provider === 'google' && base.seed && base.seed !== 'anon' && !base.seed.startsWith('local_')) {
+    const cached = userHashCache.get(base.seed);
+    if (cached) {
+      userHash = cached;
+    } else {
+      userHash = deterministicFallbackHash(`silenon_v1:${base.seed}`);
+      if (typeof window !== 'undefined' && window.crypto?.subtle) {
+        // Warm SHA-256 asynchronously without poisoning the cache with fallback hash
+        void computeUserHash(base.seed);
+      } else {
+        userHashCache.set(base.seed, userHash);
+      }
+    }
   }
   return {
     uid: base.uid,
@@ -266,7 +492,6 @@ function detectIsPwa(): boolean {
   return false;
 }
 
-const sessionStartedAt = Date.now();
 let heartbeatIntervalId: number | null = null;
 let appOpenRecordedInSession = false;
 const reportedCrashFingerprints = new Set<string>();
@@ -337,24 +562,29 @@ function ensureQueueLoaded(): void {
   }
 }
 
+function persistQueueNow(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cutoff = Date.now() - QUEUE_TTL_MS;
+    inMemoryQueue = inMemoryQueue
+      .filter((item) => item && typeof item.createdAt === 'number' && item.createdAt >= cutoff)
+      .slice(-MAX_QUEUE_ITEMS);
+    if (inMemoryQueue.length === 0) {
+      localStorage.removeItem(TELEMETRY_QUEUE_KEY);
+    } else {
+      localStorage.setItem(TELEMETRY_QUEUE_KEY, encodeQueuePayload(inMemoryQueue));
+    }
+  } catch {
+    // In-memory queue remains active
+  }
+}
+
 function persistQueueSoon(): void {
   if (pendingIdlePersist || typeof window === 'undefined') return;
   pendingIdlePersist = true;
   scheduleIdleTask(() => {
     pendingIdlePersist = false;
-    try {
-      const cutoff = Date.now() - QUEUE_TTL_MS;
-      inMemoryQueue = inMemoryQueue
-        .filter((item) => item && typeof item.createdAt === 'number' && item.createdAt >= cutoff)
-        .slice(-MAX_QUEUE_ITEMS);
-      if (inMemoryQueue.length === 0) {
-        localStorage.removeItem(TELEMETRY_QUEUE_KEY);
-      } else {
-        localStorage.setItem(TELEMETRY_QUEUE_KEY, encodeQueuePayload(inMemoryQueue));
-      }
-    } catch {
-      // In-memory queue remains active
-    }
+    persistQueueNow();
   });
 }
 
@@ -369,11 +599,15 @@ function enqueueTelemetryEvent(event: TelemetryEventDoc): void {
   persistQueueSoon();
 }
 
-function removeEventsFromQueue(eventIds: string[]): void {
+function removeEventsFromQueue(eventIds: string[], immediate = false): void {
   if (eventIds.length === 0) return;
   const idSet = new Set(eventIds);
   inMemoryQueue = inMemoryQueue.filter((item) => !idSet.has(item.eventId));
-  persistQueueSoon();
+  if (immediate) {
+    persistQueueNow();
+  } else {
+    persistQueueSoon();
+  }
 }
 
 function buildDailyIncrementForEvent(type: TelemetryEventType, dateKey: string, now: number): Record<string, unknown> {
@@ -390,15 +624,36 @@ function buildDailyIncrementForEvent(type: TelemetryEventType, dateKey: string, 
   return dailyIncrement;
 }
 
+async function getOptionalAuthHeader(): Promise<Record<string, string>> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || typeof currentUser.getIdToken !== 'function') {
+    return {};
+  }
+  try {
+    const token = await currentUser.getIdToken();
+    if (token) {
+      return { Authorization: `Bearer ${token}` };
+    }
+  } catch {
+    // Proceed without auth header
+  }
+  return {};
+}
+
 async function sendViaIngestEndpoint(payload: {
   session?: TelemetrySessionDoc;
   events?: TelemetryEventDoc[];
+  identityLink?: TelemetryIdentityLinkDoc;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   try {
+    const authHeader = await getOptionalAuthHeader();
     const res = await fetch('/api/telemetry/ingest', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeader,
+      },
       body: JSON.stringify(payload),
       keepalive: true,
     });
@@ -440,18 +695,35 @@ export async function flushTelemetryQueue(): Promise<void> {
 
   isFlushingQueue = true;
   try {
+    await ensureTelemetryAuthReady();
+    const activeAuthUid = auth.currentUser?.uid || '';
+    const activeIsAnonymous = Boolean(auth.currentUser?.isAnonymous);
+
     const maxBatches = 10;
     let batchesSent = 0;
     while (inMemoryQueue.length > 0 && batchesSent < maxBatches) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         break;
       }
-      const batch = inMemoryQueue.slice(0, 25);
+      const rawBatch = inMemoryQueue.slice(0, 25);
+      // Enrich queued offline events that lacked an auth UID once Firebase Auth is available,
+      // while preserving original 'local'/'anonymous' provider classification.
+      const batch = activeAuthUid
+        ? rawBatch.map((ev) =>
+            !isValidRealUid(ev.uid)
+              ? {
+                  ...ev,
+                  uid: activeAuthUid,
+                  provider: ev.provider === 'local' && activeIsAnonymous ? ('anonymous' as const) : ev.provider,
+                }
+              : ev
+          )
+        : rawBatch;
       const ok = await sendViaIngestEndpoint({ events: batch });
       if (!ok) {
         break;
       }
-      removeEventsFromQueue(batch.map((e) => e.eventId));
+      removeEventsFromQueue(rawBatch.map((e) => e.eventId));
       batchesSent += 1;
     }
   } finally {
@@ -465,12 +737,12 @@ function buildSessionPayloadSync(
     uid?: string;
     email?: string;
     displayName?: string;
-    provider?: 'google' | 'local';
+    provider?: TelemetryProvider;
   }
 ): TelemetrySessionDoc {
-  const sessionId = getOrCreateSessionId();
   const visitorId = getOrCreateVisitorId();
   const { uid, email, displayName, provider, userHash } = resolveAnonymousIdentitySync(overrides);
+  const sessionId = getOrCreateSessionId(uid);
   const now = Date.now();
   return {
     sessionId,
@@ -480,7 +752,7 @@ function buildSessionPayloadSync(
     displayName,
     provider,
     userHash,
-    appVersion: String(APP_VERSION || '1.7.8').slice(0, 32),
+    appVersion: String(APP_VERSION || '1.7.92').slice(0, 32),
     deviceType: detectDeviceType(),
     isPwa: detectIsPwa(),
     online,
@@ -492,17 +764,84 @@ function buildSessionPayloadSync(
   };
 }
 
+export async function registerTelemetryIdentityLink(params: {
+  googleUid: string;
+  email?: string;
+  previousAnonymousUid?: string;
+}): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const googleUid = String(params.googleUid || '').trim().slice(0, 128);
+  if (!isValidRealUid(googleUid)) return;
+
+  const visitorId = getOrCreateVisitorId();
+  const pairKey = `${visitorId}::${googleUid}`;
+  const recordedLinks = readRecordedIdentityLinks();
+  if (recordedLinks[pairKey]) {
+    return;
+  }
+
+  const localAnonHistory = readLocalAnonymousHistory();
+  const previousAnonymousUid =
+    (params.previousAnonymousUid && isValidRealUid(params.previousAnonymousUid)
+      ? params.previousAnonymousUid.trim().slice(0, 128)
+      : localAnonHistory.lastAnonymousUid) || '';
+
+  const now = Date.now();
+  const dateKey = getTodayDateKey();
+  const linkId = buildIdentityLinkId(visitorId, googleUid);
+  const userHash = await computeUserHash(
+    String(params.email || '').trim().toLowerCase() || googleUid
+  );
+
+  const linkDoc: TelemetryIdentityLinkDoc = {
+    linkId,
+    visitorId,
+    googleUid,
+    uid: googleUid,
+    ...(previousAnonymousUid ? { previousAnonymousUid } : {}),
+    userHash,
+    linkedAt: now,
+    dateKey,
+  };
+
+  markIdentityLinkRecorded(pairKey, now);
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+
+  try {
+    await setDoc(doc(db, 'telemetry_identity_links', linkId), linkDoc, { merge: true });
+  } catch {
+    await sendViaIngestEndpoint({ identityLink: linkDoc });
+  }
+
+  if (localAnonHistory.hadAnonymousSessions || previousAnonymousUid) {
+    const detail = previousAnonymousUid
+      ? `visitor_link:${visitorId}->${googleUid} (anon:${previousAnonymousUid})`
+      : `visitor_link:${visitorId}->${googleUid}`;
+    void trackTelemetryEvent('identity_link', detail, {
+      uid: googleUid,
+      email: params.email || '',
+      provider: 'google',
+    });
+  }
+}
+
 export async function upsertTelemetrySession(overrides?: {
   uid?: string;
   email?: string;
   displayName?: string;
-  provider?: 'google' | 'local';
+  provider?: TelemetryProvider;
   online?: boolean;
 }): Promise<void> {
   if (typeof window === 'undefined') return;
-  const sessionId = getOrCreateSessionId();
+  if (overrides?.provider !== 'google') {
+    await ensureTelemetryAuthReady();
+  }
   const visitorId = getOrCreateVisitorId();
   const { uid, email, displayName, provider, userHash } = await resolveAnonymousIdentity(overrides);
+  const sessionId = getOrCreateSessionId(uid);
   const now = Date.now();
   const payload: TelemetrySessionDoc = {
     sessionId,
@@ -512,7 +851,7 @@ export async function upsertTelemetrySession(overrides?: {
     displayName,
     provider,
     userHash,
-    appVersion: String(APP_VERSION || '1.7.8').slice(0, 32),
+    appVersion: String(APP_VERSION || '1.7.92').slice(0, 32),
     deviceType: detectDeviceType(),
     isPwa: detectIsPwa(),
     online: overrides?.online !== false,
@@ -541,15 +880,18 @@ export async function trackTelemetryEvent(
     uid?: string;
     email?: string;
     displayName?: string;
-    provider?: 'google' | 'local';
+    provider?: TelemetryProvider;
   }
 ): Promise<void> {
   if (typeof window === 'undefined') return;
+  if (identityOverrides?.provider !== 'google') {
+    await ensureTelemetryAuthReady();
+  }
   const now = Date.now();
   const dateKey = getTodayDateKey();
-  const sessionId = getOrCreateSessionId();
   const visitorId = getOrCreateVisitorId();
   const { uid, email, provider, userHash } = await resolveAnonymousIdentity(identityOverrides);
+  const sessionId = getOrCreateSessionId(uid);
   const eventId = `evt_${now}_${Math.random().toString(36).slice(2, 8)}`;
 
   const eventPayload: TelemetryEventDoc = {
@@ -583,9 +925,25 @@ export async function trackTelemetryEvent(
   }
 }
 
+let lastHideFlushAt = 0;
+const HIDE_FLUSH_DEDUP_WINDOW_MS = 2000;
+
 function flushOnHideOrPageHide(): void {
   if (typeof window === 'undefined') return;
   ensureQueueLoaded();
+  // Always flush local queue synchronously before unload even if offline
+  persistQueueNow();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastHideFlushAt < HIDE_FLUSH_DEDUP_WINDOW_MS) {
+    return;
+  }
+  lastHideFlushAt = now;
+
   const session = buildSessionPayloadSync(false);
   const pendingBatch = inMemoryQueue.slice(0, 35);
   const body = JSON.stringify({
@@ -605,7 +963,10 @@ function flushOnHideOrPageHide(): void {
 
   if (sentViaBeacon) {
     if (pendingBatch.length > 0) {
-      removeEventsFromQueue(pendingBatch.map((e) => e.eventId));
+      removeEventsFromQueue(
+        pendingBatch.map((e) => e.eventId),
+        true
+      );
     }
     return;
   }
@@ -621,7 +982,10 @@ function flushOnHideOrPageHide(): void {
         if (!res.ok || res.status === 429 || pendingBatch.length === 0) return;
         const data = (await res.json().catch(() => null)) as { status?: string } | null;
         if (data?.status === 'ok') {
-          removeEventsFromQueue(pendingBatch.map((e) => e.eventId));
+          removeEventsFromQueue(
+            pendingBatch.map((e) => e.eventId),
+            true
+          );
         }
       })
       .catch(() => {});
@@ -635,14 +999,18 @@ export function startTelemetryLifecycle(): () => void {
 
   ensureQueueLoaded();
 
-  if (!appOpenRecordedInSession) {
-    appOpenRecordedInSession = true;
-    void upsertTelemetrySession({ online: true });
-    void trackTelemetryEvent('app_open', 'Abertura do aplicativo');
-  } else {
-    void upsertTelemetrySession({ online: true });
-    void flushTelemetryQueue();
-  }
+  const bootstrapTelemetry = async () => {
+    await ensureTelemetryAuthReady();
+    if (!appOpenRecordedInSession) {
+      appOpenRecordedInSession = true;
+      await upsertTelemetrySession({ online: true });
+      await trackTelemetryEvent('app_open', 'Abertura do aplicativo');
+    } else {
+      await upsertTelemetrySession({ online: true });
+      await flushTelemetryQueue();
+    }
+  };
+  void bootstrapTelemetry();
 
   if (heartbeatIntervalId !== null) {
     window.clearInterval(heartbeatIntervalId);
@@ -726,6 +1094,418 @@ export function startTelemetryLifecycle(): () => void {
   };
 }
 
+/**
+ * Unifies sessions, events, and explicit visitorId -> googleUid links into canonical people.
+ * Rules:
+ * - Sessions/events that already carry a Google uid ALWAYS remain under that googleUid (never stolen by another Google login on the same browser).
+ * - Anonymous/local sessions/events on a visitorId are linked to the matching googleUid via explicit identity links or observed Google login on that visitorId.
+ * - Multi-device logins (e.g. Phone A pre+post login + Phone B) collapse into a single canonicalUserId = googleUid.
+ * - Pure anonymous visitors remain grouped by canonicalUserId = visitorId.
+ */
+export function buildUnifiedTelemetrySummary(params: {
+  sessions: TelemetrySessionDoc[];
+  events: TelemetryEventDoc[];
+  identityLinks?: TelemetryIdentityLinkDoc[];
+  nowTick: number;
+  onlineThresholdMs: number;
+}): UnifiedTelemetrySummary {
+  const { sessions, events, identityLinks = [], nowTick, onlineThresholdMs } = params;
+
+  const isDirectGoogleRecord = (rec: {
+    provider?: TelemetryProvider;
+    uid?: string;
+    email?: string;
+  }): boolean => {
+    return Boolean(
+      (rec.provider === 'google' || Boolean(rec.email && rec.email.trim())) &&
+        rec.uid &&
+        isValidRealUid(rec.uid)
+    );
+  };
+
+  interface VisitorLinkRecord {
+    googleUid: string;
+    linkedAt: number;
+    previousAnonymousUid?: string;
+  }
+
+  // Build visitorId -> chronological Google identity links AND anonUid -> googleUid map
+  const visitorLinksMap = new Map<string, VisitorLinkRecord[]>();
+  const anonUidToGoogleUid = new Map<string, string>();
+  const googleUidDisplayMeta = new Map<string, { displayName: string; email: string }>();
+
+  const registerLinkCandidate = (
+    visitorId: string,
+    googleUid: string,
+    linkedAt: number,
+    previousAnonymousUid?: string
+  ) => {
+    if (!visitorId || !isValidRealUid(googleUid)) return;
+    if (previousAnonymousUid && isValidRealUid(previousAnonymousUid) && previousAnonymousUid !== googleUid) {
+      if (!anonUidToGoogleUid.has(previousAnonymousUid)) {
+        anonUidToGoogleUid.set(previousAnonymousUid, googleUid);
+      }
+    }
+    let list = visitorLinksMap.get(visitorId);
+    if (!list) {
+      list = [];
+      visitorLinksMap.set(visitorId, list);
+    }
+    const existing = list.find((item) => item.googleUid === googleUid);
+    if (existing) {
+      if (linkedAt > 0 && linkedAt < existing.linkedAt) {
+        existing.linkedAt = linkedAt;
+      }
+      if (!existing.previousAnonymousUid && previousAnonymousUid) {
+        existing.previousAnonymousUid = previousAnonymousUid;
+      }
+    } else {
+      list.push({
+        googleUid,
+        linkedAt: linkedAt > 0 ? linkedAt : Number.MAX_SAFE_INTEGER,
+        ...(previousAnonymousUid ? { previousAnonymousUid } : {}),
+      });
+    }
+  };
+
+  // 1. Explicit identity links from telemetry_identity_links
+  for (const link of identityLinks) {
+    if (!link?.visitorId || !link?.googleUid) continue;
+    registerLinkCandidate(link.visitorId, link.googleUid, link.linkedAt, link.previousAnonymousUid);
+  }
+
+  // 2. Explicit identity_link events & google_login / google events
+  for (const ev of events) {
+    if (ev.type === 'identity_link' && ev.detail) {
+      const m = ev.detail.match(/visitor_link:([^\s->]+)->([^\s(]+)(?:\s*\(anon:([^)]+)\))?/);
+      if (m) {
+        registerLinkCandidate(m[1], m[2], ev.createdAt, m[3]);
+      }
+    }
+    if (isDirectGoogleRecord(ev)) {
+      registerLinkCandidate(ev.visitorId, ev.uid, ev.createdAt);
+      if (ev.email?.trim()) {
+        const prev = googleUidDisplayMeta.get(ev.uid) || { displayName: '', email: '' };
+        if (!prev.email) prev.email = ev.email.trim();
+        googleUidDisplayMeta.set(ev.uid, prev);
+      }
+    }
+  }
+
+  // 3. Google sessions
+  for (const s of sessions) {
+    if (isDirectGoogleRecord(s)) {
+      registerLinkCandidate(s.visitorId, s.uid, s.startedAt || s.lastSeenAt);
+      const prev = googleUidDisplayMeta.get(s.uid) || { displayName: '', email: '' };
+      if (s.displayName && s.displayName.trim() && s.displayName !== 'Anônimo' && !prev.displayName) {
+        prev.displayName = s.displayName.trim();
+      }
+      if (s.email && s.email.trim() && !prev.email) {
+        prev.email = s.email.trim();
+      }
+      googleUidDisplayMeta.set(s.uid, prev);
+    }
+  }
+
+  // Sort links chronologically per visitorId
+  visitorLinksMap.forEach((list) => {
+    list.sort((a, b) => a.linkedAt - b.linkedAt);
+  });
+
+  const resolveCanonicalForAnonymous = (
+    visitorId: string,
+    anonUid: string | undefined,
+    timestampMs: number
+  ): { canonicalUserId: string; isGoogleUser: boolean; googleUid?: string } => {
+    if (anonUid && anonUidToGoogleUid.has(anonUid)) {
+      const gUid = anonUidToGoogleUid.get(anonUid)!;
+      return { canonicalUserId: gUid, isGoogleUser: true, googleUid: gUid };
+    }
+    const links = visitorLinksMap.get(visitorId);
+    if (!links || links.length === 0) {
+      return { canonicalUserId: visitorId, isGoogleUser: false };
+    }
+    // Single Google user ever linked to this device -> unify all anonymous sessions on this device
+    if (links.length === 1) {
+      const gUid = links[0].googleUid;
+      return { canonicalUserId: gUid, isGoogleUser: true, googleUid: gUid };
+    }
+    // Shared browser with multiple Google accounts: attach pre-login anonymous activity
+    // to the first Google login that followed it, without stealing sessions across accounts
+    const nextLogin = links.find((l) => l.linkedAt >= timestampMs);
+    if (nextLogin) {
+      return { canonicalUserId: nextLogin.googleUid, isGoogleUser: true, googleUid: nextLogin.googleUid };
+    }
+    return { canonicalUserId: visitorId, isGoogleUser: false };
+  };
+
+  interface UserAccumulator {
+    canonicalUserId: string;
+    isGoogleUser: boolean;
+    googleUid?: string;
+    displayName: string;
+    email: string;
+    visitorIds: Set<string>;
+    onlineVisitorIds: Set<string>;
+    anonymousSessionsCount: number;
+    googleSessionsCount: number;
+    eventsCount: number;
+    anonymousEventsCount: number;
+    googleEventsCount: number;
+    lastSeenAt: number;
+    latestAppVersion?: string;
+    deviceTypes: Set<'mobile' | 'desktop'>;
+  }
+
+  const usersMap = new Map<string, UserAccumulator>();
+  const ensureUser = (canonicalUserId: string, isGoogleUser: boolean, googleUid?: string): UserAccumulator => {
+    let acc = usersMap.get(canonicalUserId);
+    if (!acc) {
+      const meta = googleUid ? googleUidDisplayMeta.get(googleUid) : undefined;
+      acc = {
+        canonicalUserId,
+        isGoogleUser,
+        googleUid,
+        displayName: meta?.displayName || '',
+        email: meta?.email || '',
+        visitorIds: new Set<string>(),
+        onlineVisitorIds: new Set<string>(),
+        anonymousSessionsCount: 0,
+        googleSessionsCount: 0,
+        eventsCount: 0,
+        anonymousEventsCount: 0,
+        googleEventsCount: 0,
+        lastSeenAt: 0,
+        deviceTypes: new Set<'mobile' | 'desktop'>(),
+      };
+      usersMap.set(canonicalUserId, acc);
+    } else if (isGoogleUser && !acc.isGoogleUser) {
+      acc.isGoogleUser = true;
+      acc.googleUid = googleUid || acc.googleUid;
+    }
+    return acc;
+  };
+
+  const onlineDeviceIds = new Set<string>();
+  const onlinePersonKeys = new Set<string>();
+  const hashToOnlineDevices = new Map<string, Set<string>>();
+  const hashToAllDevices = new Map<string, Set<string>>();
+  const sessionCanonicalMap = new Map<string, string>();
+  let totalAnonymousSessionsCount = 0;
+  let totalGoogleSessionsCount = 0;
+
+  for (const s of sessions) {
+    const devId = s.visitorId || s.sessionId;
+    const isGoogleSess = isDirectGoogleRecord(s);
+    const resolved = isGoogleSess
+      ? { canonicalUserId: s.uid, isGoogleUser: true, googleUid: s.uid }
+      : resolveCanonicalForAnonymous(devId, s.uid, s.startedAt || s.lastSeenAt || 0);
+
+    sessionCanonicalMap.set(s.sessionId, resolved.canonicalUserId);
+
+    const acc = ensureUser(resolved.canonicalUserId, resolved.isGoogleUser, resolved.googleUid);
+    acc.visitorIds.add(devId);
+    if (s.deviceType === 'mobile' || s.deviceType === 'desktop') {
+      acc.deviceTypes.add(s.deviceType);
+    }
+    if (isGoogleSess) {
+      acc.googleSessionsCount += 1;
+      totalGoogleSessionsCount += 1;
+      if (s.displayName && s.displayName.trim() && s.displayName !== 'Anônimo' && !acc.displayName) {
+        acc.displayName = s.displayName.trim();
+      }
+      if (s.email && s.email.trim() && !acc.email) {
+        acc.email = s.email.trim();
+      }
+    } else {
+      acc.anonymousSessionsCount += 1;
+      totalAnonymousSessionsCount += 1;
+    }
+
+    const seenTs = s.lastSeenAt || s.startedAt || 0;
+    if (seenTs >= acc.lastSeenAt) {
+      acc.lastSeenAt = seenTs;
+      if (s.appVersion) {
+        acc.latestAppVersion = s.appVersion;
+      }
+    }
+
+    const uHash = s.userHash && s.userHash !== 'anon' ? s.userHash : null;
+    if (uHash) {
+      if (!hashToAllDevices.has(uHash)) {
+        hashToAllDevices.set(uHash, new Set());
+      }
+      hashToAllDevices.get(uHash)!.add(devId);
+    }
+
+    const isLiveOnline = Boolean(s.online && nowTick - (s.lastSeenAt || 0) <= onlineThresholdMs);
+    if (isLiveOnline) {
+      onlineDeviceIds.add(devId);
+      onlinePersonKeys.add(resolved.canonicalUserId);
+      acc.onlineVisitorIds.add(devId);
+      if (uHash) {
+        if (!hashToOnlineDevices.has(uHash)) {
+          hashToOnlineDevices.set(uHash, new Set());
+        }
+        hashToOnlineDevices.get(uHash)!.add(devId);
+      }
+    }
+  }
+
+  // Ensure explicit identity links with no recent session still preserve visitorId linkage
+  for (const link of identityLinks) {
+    if (!link?.googleUid || !link?.visitorId) continue;
+    const acc = usersMap.get(link.googleUid);
+    if (acc) {
+      acc.visitorIds.add(link.visitorId);
+    }
+  }
+
+  const modeCounts: Record<string, number> = {
+    practice: 0,
+    srs: 0,
+    error_notebook: 0,
+    map: 0,
+    simulado: 0,
+    metrics: 0,
+  };
+  let totalModeViews = 0;
+  const aiErrorCounts = new Map<string, number>();
+  let totalAiErrors = 0;
+  const crashEvents: TelemetryEventDoc[] = [];
+
+  for (const ev of events) {
+    const devId = ev.visitorId || ev.sessionId || 'unknown';
+    const isGoogleEv = isDirectGoogleRecord(ev);
+    const resolved = isGoogleEv
+      ? { canonicalUserId: ev.uid, isGoogleUser: true, googleUid: ev.uid }
+      : sessionCanonicalMap.has(ev.sessionId)
+        ? (() => {
+            const cid = sessionCanonicalMap.get(ev.sessionId)!;
+            const existingUser = usersMap.get(cid);
+            return {
+              canonicalUserId: cid,
+              isGoogleUser: Boolean(existingUser?.isGoogleUser),
+              googleUid: existingUser?.googleUid,
+            };
+          })()
+        : resolveCanonicalForAnonymous(devId, ev.uid, ev.createdAt || 0);
+
+    const acc = ensureUser(resolved.canonicalUserId, resolved.isGoogleUser, resolved.googleUid);
+    acc.visitorIds.add(devId);
+    acc.eventsCount += 1;
+    if (isGoogleEv) {
+      acc.googleEventsCount += 1;
+    } else {
+      acc.anonymousEventsCount += 1;
+    }
+    if ((ev.createdAt || 0) > acc.lastSeenAt) {
+      acc.lastSeenAt = ev.createdAt || 0;
+    }
+
+    if (ev.type === 'mode_view') {
+      const key = String(ev.detail || '').trim();
+      if (key) {
+        modeCounts[key] = (modeCounts[key] || 0) + 1;
+        totalModeViews += 1;
+      }
+    } else if (ev.type === 'ai_model_error') {
+      const key = String(ev.detail || 'unknown:error').trim();
+      aiErrorCounts.set(key, (aiErrorCounts.get(key) || 0) + 1);
+      totalAiErrors += 1;
+    } else if (ev.type === 'app_crash') {
+      crashEvents.push(ev);
+    }
+  }
+
+  const unifiedUsers: UnifiedTelemetryUser[] = Array.from(usersMap.values())
+    .map((acc): UnifiedTelemetryUser => {
+      const shortId = acc.canonicalUserId.length > 14
+        ? `${acc.canonicalUserId.slice(0, 8)}…${acc.canonicalUserId.slice(-4)}`
+        : acc.canonicalUserId;
+      const displayLabel = acc.isGoogleUser
+        ? acc.displayName || acc.email || `Google (${shortId})`
+        : `Visitante (${shortId})`;
+
+      return {
+        canonicalUserId: acc.canonicalUserId,
+        isGoogleUser: acc.isGoogleUser,
+        googleUid: acc.googleUid,
+        displayLabel,
+        email: acc.email,
+        visitorIds: Array.from(acc.visitorIds),
+        deviceCount: acc.visitorIds.size,
+        onlineDeviceCount: acc.onlineVisitorIds.size,
+        isOnline: acc.onlineVisitorIds.size > 0,
+        anonymousSessionsCount: acc.anonymousSessionsCount,
+        googleSessionsCount: acc.googleSessionsCount,
+        totalSessionsCount: acc.anonymousSessionsCount + acc.googleSessionsCount,
+        eventsCount: acc.eventsCount,
+        anonymousEventsCount: acc.anonymousEventsCount,
+        googleEventsCount: acc.googleEventsCount,
+        lastSeenAt: acc.lastSeenAt,
+        latestAppVersion: acc.latestAppVersion,
+        deviceTypes: Array.from(acc.deviceTypes),
+      };
+    })
+    .sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return b.lastSeenAt - a.lastSeenAt;
+    });
+
+  const canonicalDeviceCounts = new Map<string, number>();
+  let googleUsersCount = 0;
+  let anonymousOnlyUsersCount = 0;
+  let multiDeviceUsersCount = 0;
+
+  for (const user of unifiedUsers) {
+    canonicalDeviceCounts.set(user.canonicalUserId, user.deviceCount);
+    if (user.isGoogleUser) {
+      googleUsersCount += 1;
+    } else {
+      anonymousOnlyUsersCount += 1;
+    }
+    if (user.deviceCount >= 2) {
+      multiDeviceUsersCount += 1;
+    }
+  }
+
+  const totalUniqueUsersCount = unifiedUsers.length;
+  const googleLoginConversionRate =
+    totalUniqueUsersCount > 0 ? (googleUsersCount / totalUniqueUsersCount) * 100 : 0;
+
+  const multiDeviceHashes = new Map<string, number>();
+  hashToAllDevices.forEach((devSet, hash) => {
+    if (devSet.size >= 2) {
+      multiDeviceHashes.set(hash, devSet.size);
+    }
+  });
+
+  const aiErrorEntries = Array.from(aiErrorCounts.entries()).sort((a, b) => b[1] - a[1]);
+
+  return {
+    onlineDevicesCount: onlineDeviceIds.size,
+    estimatedUniquePeopleCount: onlinePersonKeys.size,
+    totalUniqueUsersCount,
+    googleUsersCount,
+    anonymousOnlyUsersCount,
+    googleLoginConversionRate,
+    multiDeviceUsersCount,
+    totalAnonymousSessionsCount,
+    totalGoogleSessionsCount,
+    unifiedUsers,
+    multiDeviceHashes,
+    hashToOnlineDevices,
+    canonicalDeviceCounts,
+    sessionCanonicalMap,
+    modeCounts,
+    totalModeViews,
+    aiErrorEntries,
+    totalAiErrors,
+    crashEvents,
+  };
+}
+
 export function subscribeTelemetrySessions(
   onUpdate: (sessions: TelemetrySessionDoc[]) => void,
   onError?: (err: Error) => void
@@ -736,12 +1516,36 @@ export function subscribeTelemetrySessions(
   const q = query(
     collection(db, 'telemetry_sessions'),
     orderBy('lastSeenAt', 'desc'),
-    limit(60)
+    limit(120)
   );
   return onSnapshot(
     q,
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as TelemetrySessionDoc);
+      onUpdate(list);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeTelemetryIdentityLinks(
+  onUpdate: (links: TelemetryIdentityLinkDoc[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!isTelemetryAdminUser(auth.currentUser?.email)) {
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'telemetry_identity_links'),
+    orderBy('linkedAt', 'desc'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as TelemetryIdentityLinkDoc);
       onUpdate(list);
     },
     (err) => {
@@ -779,7 +1583,7 @@ export function subscribeTelemetryEvents(
   const q = query(
     collection(db, 'telemetry_events'),
     orderBy('createdAt', 'desc'),
-    limit(120)
+    limit(200)
   );
   return onSnapshot(
     q,

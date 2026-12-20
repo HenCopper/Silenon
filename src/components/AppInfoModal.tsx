@@ -72,6 +72,27 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    return () => {
+      if (versionClickTimerRef.current !== null) {
+        window.clearTimeout(versionClickTimerRef.current);
+        versionClickTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showPurgeConfirm && !isDisableTipsModalOpen) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, showPurgeConfirm, isDisableTipsModalOpen, onClose]);
+
   const handleVersionTap = () => {
     versionClickCountRef.current += 1;
     if (versionClickTimerRef.current !== null) {
@@ -87,6 +108,19 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
       versionClickCountRef.current = 0;
       versionClickTimerRef.current = null;
     }, 1000);
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setActiveTab((prev) => (prev === 'general' ? 'advanced' : 'general'));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setActiveTab('general');
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setActiveTab('advanced');
+    }
   };
 
   if (!isOpen) return null;
@@ -125,25 +159,30 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
       onClick={onClose}
     >
       <div 
-        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90vh] max-h-[90dvh] rounded-modal shadow-2xl flex flex-col overflow-hidden relative"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="app-info-modal-title"
+        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90dvh] rounded-modal shadow-2xl flex flex-col overflow-hidden relative"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Unified Header & Underline Tabs */}
         <div className="relative z-10 bg-surface shrink-0">
-          <div className="px-5 pt-4 pb-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="px-5 pt-4 pb-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
               <SilenonLogo size={36} />
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-primary theme-text-primary leading-none">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 id="app-info-modal-title" className="text-base font-bold text-primary theme-text-primary leading-none">
                     Configurações do Silenon
                   </h3>
-                  <span
+                  <button
+                    type="button"
                     onClick={handleVersionTap}
-                    className="text-[10px] font-semibold px-2 py-0.5 rounded-pill bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border select-none"
+                    aria-label={`Versão ${APP_VERSION}`}
+                    className="text-[10px] font-semibold px-2 py-0.5 rounded-pill bg-accent-subtle text-accent-subtle-text border border-accent-subtle-border select-none cursor-pointer"
                   >
                     v{APP_VERSION}
-                  </span>
+                  </button>
                 </div>
                 <p className="text-xs text-secondary theme-text-secondary mt-1">
                   Simples no silício
@@ -152,25 +191,30 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
               aria-label="Fechar janela"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
 
           <div
             role="tablist"
             aria-label="Seções de configurações"
+            onKeyDown={handleTabKeyDown}
             className="px-5 flex items-center gap-5"
           >
             <button
               type="button"
               role="tab"
+              id="app-info-tab-general"
+              aria-controls="app-info-panel-general"
               aria-selected={activeTab === 'general'}
+              tabIndex={activeTab === 'general' ? 0 : -1}
               onClick={() => setActiveTab('general')}
-              className={`pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[36px] pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'general'
                   ? 'border-b-2 border-accent text-primary'
                   : 'border-b-2 border-transparent text-muted hover:text-primary'
@@ -181,9 +225,12 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
             <button
               type="button"
               role="tab"
+              id="app-info-tab-advanced"
+              aria-controls="app-info-panel-advanced"
               aria-selected={activeTab === 'advanced'}
+              tabIndex={activeTab === 'advanced' ? 0 : -1}
               onClick={() => setActiveTab('advanced')}
-              className={`pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[36px] pb-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'advanced'
                   ? 'border-b-2 border-accent text-primary'
                   : 'border-b-2 border-transparent text-muted hover:text-primary'
@@ -204,11 +251,16 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="px-5 pt-5 pb-5 overflow-y-auto space-y-4 text-xs">
+        <div
+          role="tabpanel"
+          id={activeTab === 'general' ? 'app-info-panel-general' : 'app-info-panel-advanced'}
+          aria-labelledby={activeTab === 'general' ? 'app-info-tab-general' : 'app-info-tab-advanced'}
+          className="px-5 pt-5 pb-5 overflow-y-auto space-y-4 text-xs"
+        >
           {activeTab === 'general' ? (
             <>
           {/* PAINEL DE CONTROLE (GRADE 2 COLUNAS) */}
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -217,7 +269,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
               <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <Database className="w-4 h-4" />
+                <Database className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
@@ -239,7 +291,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
               <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <KeyRound className="w-4 h-4" />
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
@@ -261,7 +313,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
               <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <Keyboard className="w-4 h-4" />
+                <Keyboard className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
@@ -283,7 +335,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               className="flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
             >
               <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <UserCheck className="w-4 h-4" />
+                <UserCheck className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
@@ -321,7 +373,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                <MessageSquareWarning className="w-4 h-4" />
+                <MessageSquareWarning className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold text-primary text-xs truncate">
@@ -334,29 +386,30 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 )}
               </div>
             </div>
-            <ExternalLink className="w-3.5 h-3.5 text-muted group-hover:text-accent transition-colors shrink-0" />
+            <ExternalLink className="w-3.5 h-3.5 text-muted group-hover:text-accent transition-colors shrink-0" aria-hidden="true" />
           </a>
 
           {/* SECTION 1: INSTALAR APLICATIVO */}
           <div className="p-4 rounded-card border border-accent-subtle-border bg-accent-subtle/30 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-semibold text-primary theme-text-primary flex items-center gap-1.5 text-[13px]">
-                <Smartphone className="w-4 h-4 text-accent" />
+                <Smartphone className="w-4 h-4 text-accent" aria-hidden="true" />
                 Instalar Aplicativo
               </span>
 
               {isInstalled ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-success-bg text-success border border-success-border">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Instalado
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Instalado
                 </span>
               ) : showTips ? (
-                <span
+                <button
+                  type="button"
                   onClick={() => setIsDisableTipsModalOpen(true)}
                   className="text-[11px] text-muted theme-text-muted hover:text-secondary transition-colors cursor-pointer select-none"
                   title="Clique para configurar a exibição de dicas"
                 >
                   Tela Cheia no Aparelho
-                </span>
+                </button>
               ) : null}
             </div>
 
@@ -376,9 +429,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   id="modal-pwa-install-action-btn"
                   type="button"
                   onClick={handleInstallClick}
-                  className="w-full py-2.5 px-4 rounded-control font-semibold theme-btn-accent text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:opacity-95 transition-all"
+                  className="w-full min-h-[36px] py-2.5 px-4 rounded-control font-semibold theme-btn-accent text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:opacity-95 transition-all"
                 >
-                  <Download className="w-4 h-4" />
+                  <Download className="w-4 h-4" aria-hidden="true" />
                   <span>Instalar Silenon no Aparelho</span>
                 </button>
               </>
@@ -394,9 +447,9 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   id="modal-pwa-how-to-install-btn"
                   type="button"
                   onClick={() => setShowManualInstallGuide((prev) => !prev)}
-                  className="w-full py-2.5 px-4 rounded-control font-semibold theme-btn-secondary text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  className="w-full min-h-[36px] py-2.5 px-4 rounded-control font-semibold theme-btn-secondary text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
                 >
-                  <Download className="w-4 h-4 text-accent" />
+                  <Download className="w-4 h-4 text-accent" aria-hidden="true" />
                   <span>{showManualInstallGuide ? 'Ocultar instruções' : 'Como instalar'}</span>
                 </button>
 
@@ -431,7 +484,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
 
             {installFeedback && (
               <div className="p-2.5 rounded-control bg-surface-subtle border border-border text-primary text-xs flex items-center gap-2 animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-success" />
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-success" aria-hidden="true" />
                 <span>{installFeedback}</span>
               </div>
             )}
@@ -466,7 +519,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer disabled:opacity-60 group"
               >
                 <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                  <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-primary text-xs truncate">
@@ -485,7 +538,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                 className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-danger-border transition-colors text-left cursor-pointer group"
               >
                 <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:text-danger group-hover:border-danger-border transition-colors">
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-primary text-xs truncate">
@@ -508,7 +561,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
                   className="w-full flex items-center gap-3 p-3 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover transition-colors text-left cursor-pointer group"
                 >
                   <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-accent group-hover:border-accent/40 transition-colors">
-                    <Presentation className="w-4 h-4" />
+                    <Presentation className="w-4 h-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-primary text-xs truncate">
@@ -525,7 +578,7 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
               <div className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-subtle">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-control bg-surface border border-border flex items-center justify-center shrink-0 text-success">
-                    <HardDrive className="w-4 h-4" />
+                    <HardDrive className="w-4 h-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-primary text-xs truncate">
@@ -539,12 +592,12 @@ export const AppInfoModal: React.FC<AppInfoModalProps> = ({
 
                 {isOnline ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-success-bg text-success border border-success-border shrink-0">
-                    <span className="w-2 h-2 rounded-pill bg-success animate-pulse"></span>
+                    <span className="w-2 h-2 rounded-pill bg-success motion-safe:animate-pulse" aria-hidden="true"></span>
                     Conectado
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill text-[11px] font-semibold bg-warning-bg text-warning border border-warning-border shrink-0">
-                    <WifiOff className="w-3.5 h-3.5" />
+                    <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
                     Offline
                   </span>
                 )}

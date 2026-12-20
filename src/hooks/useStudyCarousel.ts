@@ -51,7 +51,6 @@ export function saveLastActiveStudyMode(mode: StudyMode | string): void {
 interface UseStudyCarouselOptions {
   isDevEnvironment: boolean;
   onBeforeModeChange?: (currentMode: StudyMode) => void;
-  onModeChanged?: (newMode: StudyMode) => void;
 }
 
 export function useStudyCarousel({
@@ -125,10 +124,27 @@ export function useStudyCarousel({
     enableContentSwipe: false,
     transitionDurationMs: 320,
     measureDeps: [currentMode],
-    onTrackDragUpdate: (_pos, dragging) => {
-      for (const slide of slideRefs.current) {
+    onTrackDragUpdate: (pos, dragging) => {
+      const slides = slideRefs.current;
+      const maxIndex = Math.max(0, MODE_KEYS.length - 1);
+      const clampedPos = Math.max(0, Math.min(maxIndex, pos));
+      const leftIndex = Math.floor(clampedPos);
+      const rightIndex = Math.ceil(clampedPos);
+      const settledIndex = Math.round(clampedPos);
+
+      for (let i = 0; i < slides.length; i++) {
+        const slide = slides[i];
         if (!slide) continue;
-        slide.style.contentVisibility = dragging ? 'visible' : '';
+        const nextVisibility = dragging
+          ? i === leftIndex || i === rightIndex
+            ? 'visible'
+            : 'auto'
+          : i === settledIndex
+            ? 'visible'
+            : 'auto';
+        if (slide.style.contentVisibility !== nextVisibility) {
+          slide.style.contentVisibility = nextVisibility;
+        }
       }
     },
     onBeforeIndexChange: () => {
@@ -169,7 +185,7 @@ export function useStudyCarousel({
         window.history.replaceState(null, '', url.toString());
       } else if (url.searchParams.has('mode')) {
         url.searchParams.delete('mode');
-        window.history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
       }
     }
   }, [currentMode]);

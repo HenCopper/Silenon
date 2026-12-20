@@ -209,23 +209,23 @@
         },
         "uid": {
           "type": "string",
-          "description": "Anonymous UID marker (always anon)",
+          "description": "Firebase Auth UID (Google or Anonymous Auth)",
           "maxLength": 128
         },
         "email": {
           "type": "string",
-          "description": "Anonymous empty email field",
+          "description": "Optional email field (empty for privacy-preserving telemetry)",
           "maxLength": 150
         },
         "displayName": {
           "type": "string",
-          "description": "Anonymous display label",
+          "description": "Display label",
           "maxLength": 100
         },
         "provider": {
           "type": "string",
           "description": "Session authentication provider marker",
-          "enum": ["google", "local"]
+          "enum": ["google", "anonymous", "local"]
         },
         "userHash": {
           "type": "string",
@@ -333,6 +333,7 @@
           "enum": [
             "app_open",
             "google_login",
+            "identity_link",
             "question_answered",
             "simulado_completed",
             "quat_used",
@@ -355,18 +356,18 @@
         },
         "uid": {
           "type": "string",
-          "description": "Anonymous UID marker (always anon)",
+          "description": "Firebase Auth UID (Google or Anonymous Auth)",
           "maxLength": 128
         },
         "email": {
           "type": "string",
-          "description": "Anonymous empty email field",
+          "description": "Optional email field",
           "maxLength": 150
         },
         "provider": {
           "type": "string",
           "description": "Provider status",
-          "enum": ["google", "local"]
+          "enum": ["google", "anonymous", "local"]
         },
         "userHash": {
           "type": "string",
@@ -389,6 +390,53 @@
         }
       },
       "required": ["eventId", "type", "sessionId", "visitorId", "uid", "email", "provider", "detail", "createdAt", "dateKey"]
+    },
+    "TelemetryIdentityLink": {
+      "title": "TelemetryIdentityLink",
+      "description": "Explicit visitorId to Google UID identity link for multi-device and pre-login telemetry unification",
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "type": "string",
+          "description": "Deterministic link document ID",
+          "maxLength": 128
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Persistent device visitor identifier",
+          "maxLength": 128
+        },
+        "googleUid": {
+          "type": "string",
+          "description": "Authenticated Google Firebase Auth UID",
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID matching googleUid",
+          "maxLength": 128
+        },
+        "previousAnonymousUid": {
+          "type": "string",
+          "description": "Optional prior Anonymous Auth UID observed before Google login",
+          "maxLength": 128
+        },
+        "userHash": {
+          "type": "string",
+          "description": "Deterministic privacy-preserving user hash",
+          "maxLength": 32
+        },
+        "linkedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when link was recorded"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "YYYY-MM-DD local date key",
+          "maxLength": 10
+        }
+      },
+      "required": ["linkId", "visitorId", "googleUid", "uid", "linkedAt", "dateKey"]
     }
   },
   "firestore": {
@@ -415,6 +463,10 @@
     "/telemetry_events/{eventId}": {
       "schema": "TelemetryEvent",
       "description": "Live usage event stream (admin-only reads)"
+    },
+    "/telemetry_identity_links/{linkId}": {
+      "schema": "TelemetryIdentityLink",
+      "description": "Explicit visitorId -> googleUid identity links (admin-only reads)"
     }
   }
 }

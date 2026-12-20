@@ -1,6 +1,7 @@
 import { GoogleGenAI, LiveServerMessage, Modality, Session } from '@google/genai';
 import { recordUniversalLog } from './aiTelemetry';
 import { resolveGeminiLiveApiKeys } from './geminiLiveTranscribe';
+import { QUAT_LIVE_AUDIO_MODEL } from './ai/aiTypesAndModels';
 import {
   base64ToUint8Array,
   DEFAULT_LIVE_OUTPUT_SAMPLE_RATE,
@@ -8,7 +9,7 @@ import {
   pcm16MonoBytesToWavBase64,
 } from './audioPcmUtils';
 
-export const GEMINI_LIVE_AUDIO_MODEL = 'gemini-3.8-live';
+export const GEMINI_LIVE_AUDIO_MODEL = QUAT_LIVE_AUDIO_MODEL;
 
 export interface LiveAudioSynthesisResult {
   audioBase64: string;
@@ -17,10 +18,30 @@ export interface LiveAudioSynthesisResult {
   upstreamModelUsed: string;
 }
 
+function createLiveAbortError(): DOMException {
+  return new DOMException('Síntese de áudio via Gemini Live cancelada.', 'AbortError');
+}
+
+function isAuthStatusError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const status = (err as { status?: unknown }).status;
+    if (status === 401 || status === 403) return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b(401|403)\b|unauthorized|forbidden|permission_denied|unauthenticated|api.?key.?not.?valid/i.test(
+    msg
+  );
+}
+
 async function runSpeechSynthesisAttempt(
   activeTokenOrKey: string,
-  cleanText: string
+  cleanText: string,
+  signal?: AbortSignal
 ): Promise<LiveAudioSynthesisResult> {
+  if (signal?.aborted) {
+    throw createLiveAbortError();
+  }
+
   const ai = new GoogleGenAI({
     apiKey: activeTokenOrKey,
     httpOptions: { apiVersion: 'v1beta' },
@@ -42,10 +63,23 @@ async function runSpeechSynthesisAttempt(
       session = null;
     };
 
+    const cleanupAll = () => {
+      window.clearTimeout(cleanupTimeout);
+      signal?.removeEventListener('abort', handleAbort);
+      closeSessionSafely();
+    };
+
+    const handleAbort = () => {
+      if (finished) return;
+      finished = true;
+      cleanupAll();
+      reject(createLiveAbortError());
+    };
+
     const cleanupTimeout = window.setTimeout(() => {
       if (finished) return;
       finished = true;
-      closeSessionSafely();
+      cleanupAll();
       if (pcmChunks.length > 0) {
         const wavBase64 = pcm16MonoBytesToWavBase64(pcmChunks, detectedSampleRate);
         if (wavBase64) {
@@ -61,19 +95,25 @@ async function runSpeechSynthesisAttempt(
       reject(new Error('Tempo limite na síntese de áudio via Gemini Live API.'));
     }, 30000);
 
+    if (signal) {
+      if (signal.aborted) {
+        handleAbort();
+        return;
+      }
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
     const finishWithError = (errMsg: string) => {
       if (finished) return;
       finished = true;
-      window.clearTimeout(cleanupTimeout);
-      closeSessionSafely();
+      cleanupAll();
       reject(new Error(errMsg));
     };
 
     const finishWithAudio = () => {
       if (finished) return;
       finished = true;
-      window.clearTimeout(cleanupTimeout);
-      closeSessionSafely();
+      cleanupAll();
 
       const wavBase64 = pcm16MonoBytesToWavBase64(pcmChunks, detectedSampleRate);
       if (!wavBase64) {
@@ -211,24 +251,43 @@ async function runSpeechSynthesisAttempt(
 }
 
 export async function synthesizeSpeechViaGeminiLive(
-  textToSpeak: string
+  textToSpeak: string,
+  signal?: AbortSignal
 ): Promise<LiveAudioSynthesisResult> {
+  if (signal?.aborted) {
+    throw createLiveAbortError();
+  }
+
   const cleanText = String(textToSpeak || '').trim();
   if (!cleanText) {
     throw new Error('Texto vazio para síntese de voz via Gemini Live API.');
   }
 
   const creds = await resolveGeminiLiveApiKeys();
+  if (signal?.aborted) {
+    throw createLiveAbortError();
+  }
+
   const keysToTry = creds.fallbackKey
     ? [creds.primaryKey, creds.fallbackKey]
     : [creds.primaryKey];
 
   let lastError: unknown = null;
   for (let i = 0; i < keysToTry.length; i++) {
+    if (signal?.aborted) {
+      throw createLiveAbortError();
+    }
     try {
-      return await runSpeechSynthesisAttempt(keysToTry[i], cleanText);
+      return await runSpeechSynthesisAttempt(keysToTry[i], cleanText, signal);
     } catch (err) {
       lastError = err;
+      if (
+        signal?.aborted ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        isAuthStatusError(err)
+      ) {
+        throw err;
+      }
     }
   }
 

@@ -288,7 +288,7 @@ export function useHorizontalCarousel({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeActiveIndex, itemCount, ...measureDeps]);
+  }, [itemCount, ...measureDeps]);
 
   const finishSwipeGesture = useCallback(
     (clientX: number, cancelled: boolean) => {

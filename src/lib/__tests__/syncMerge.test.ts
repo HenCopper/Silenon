@@ -215,7 +215,7 @@ describe('syncMerge deterministic cloud/local merging', () => {
     expect(fullMerged.srsItems[5].total_reviews).toBe(3);
   });
 
-  it('merges local and cloud databases without duplicating existing banks and updates larger custom banks', () => {
+  it('merges local and cloud databases preserving distinct content, local enrichments, and deletion tombstones', () => {
     const localDefault: QuestionDatabase = {
       id: 'default_main',
       name: 'ENEM 2024',
@@ -223,10 +223,18 @@ describe('syncMerge deterministic cloud/local merging', () => {
       created_at: 1000,
       is_default: true,
     };
+    const enrichedQuestion: Question = {
+      ...makeQuestion(2, 'custom_1'),
+      resolution: {
+        deduced_answer: 'A',
+        cot_reasoning: 'Resolução detalhada enriquecida localmente com passo a passo completo.',
+        pedagogical_explanation: 'Comentário pedagógico aprofundado.',
+      },
+    };
     const localCustom: QuestionDatabase = {
       id: 'custom_1',
       name: 'Meu Caderno',
-      questions: [makeQuestion(2, 'custom_1')],
+      questions: [enrichedQuestion],
       created_at: 2000,
       is_default: false,
     };
@@ -234,15 +242,28 @@ describe('syncMerge deterministic cloud/local merging', () => {
     const cloudCustomUpdated: QuestionDatabase = {
       id: 'custom_1',
       name: 'Meu Caderno',
-      questions: [makeQuestion(2, 'custom_1'), makeQuestion(3, 'custom_1')],
+      questions: [
+        {
+          ...makeQuestion(2, 'custom_1'),
+          resolution: { deduced_answer: 'A', cot_reasoning: '', pedagogical_explanation: '' },
+        },
+        makeQuestion(3, 'custom_1'),
+      ],
       created_at: 3000,
       is_default: false,
     };
-    const cloudDuplicateSig: QuestionDatabase = {
-      id: 'different_id_same_sig',
+    const cloudSameContentDuplicate: QuestionDatabase = {
+      id: 'different_id_same_content',
       name: '  enem 2024  ',
-      questions: [makeQuestion(99, 'different_id_same_sig')],
+      questions: [makeQuestion(1, 'different_id_same_content')],
       created_at: 4000,
+      is_default: false,
+    };
+    const cloudDistinctContentSameNameLen: QuestionDatabase = {
+      id: 'different_id_distinct_content',
+      name: '  enem 2024  ',
+      questions: [makeQuestion(99, 'different_id_distinct_content')],
+      created_at: 4500,
       is_default: false,
     };
     const cloudNewBank: QuestionDatabase = {
@@ -252,16 +273,36 @@ describe('syncMerge deterministic cloud/local merging', () => {
       created_at: 5000,
       is_default: false,
     };
+    const cloudDeletedBank: QuestionDatabase = {
+      id: 'deleted_by_user',
+      name: 'Banco Excluído',
+      questions: [makeQuestion(77, 'deleted_by_user')],
+      created_at: 6000,
+      is_default: false,
+    };
 
     const merged = mergeCloudDatabasesWithLocal(
       [localDefault, localCustom],
-      [cloudCustomUpdated, cloudDuplicateSig, cloudNewBank]
+      [
+        cloudCustomUpdated,
+        cloudSameContentDuplicate,
+        cloudDistinctContentSameNameLen,
+        cloudNewBank,
+        cloudDeletedBank,
+      ],
+      ['deleted_by_user']
     );
 
-    expect(merged).toHaveLength(3);
+    expect(merged).toHaveLength(4);
     expect(merged.find((d) => d.id === 'default_main')?.questions).toHaveLength(1);
-    expect(merged.find((d) => d.id === 'custom_1')?.questions).toHaveLength(2);
+    const mergedCustom = merged.find((d) => d.id === 'custom_1');
+    expect(mergedCustom?.questions).toHaveLength(2);
+    expect(mergedCustom?.questions[0]?.resolution.cot_reasoning).toContain(
+      'enriquecida localmente'
+    );
     expect(merged.find((d) => d.id === 'custom_cloud_only')?.name).toBe('FUVEST 2025');
-    expect(merged.find((d) => d.id === 'different_id_same_sig')).toBeUndefined();
+    expect(merged.find((d) => d.id === 'different_id_same_content')).toBeUndefined();
+    expect(merged.find((d) => d.id === 'different_id_distinct_content')).toBeDefined();
+    expect(merged.find((d) => d.id === 'deleted_by_user')).toBeUndefined();
   });
 });

@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Loader2, Check, X } from 'lucide-react';
+import { Loader2, Check, X, AlertCircle, SearchX } from 'lucide-react';
 import { LocalStorageManager } from './lib/storage';
 import { getQuestionContentHash } from './lib/duplicateEngine';
 import { applyThemeToDOM } from './hooks/useTheme';
@@ -253,22 +253,8 @@ export default function App() {
       setUserAccount(normalizedAccount);
       setSelectedLanguageOption(nextLang);
       LocalStorageManager.saveUserAccount(normalizedAccount);
-      try {
-        localStorage.setItem(FOREIGN_LANGUAGE_STORAGE_KEY, nextLang);
-      } catch {
-        // ignore storage restrictions
-      }
-      setFilters((prev) => {
-        if (
-          (prev.subject === 'Inglês' || prev.subject === 'Espanhol') &&
-          prev.subject !== nextLang
-        ) {
-          return { ...prev, subject: 'all' };
-        }
-        return prev;
-      });
     },
-    [setUserAccount, setFilters]
+    [setUserAccount]
   );
 
   React.useEffect(() => {
@@ -345,38 +331,28 @@ export default function App() {
       activateImmediately: boolean
     ) => {
       const preparedQuestions = prepareQuestionsWithLanguageOption(newDb.questions);
-
       handleAddDatabase({ ...newDb, questions: preparedQuestions }, activateImmediately);
+    },
+    [handleAddDatabase, prepareQuestionsWithLanguageOption]
+  );
 
-      setDatabases((prevDbs) => {
-        if (prevDbs.length === 0) return prevDbs;
-        const lastDb = prevDbs[prevDbs.length - 1];
-        if (!lastDb || lastDb.questions.length !== preparedQuestions.length) return prevDbs;
-        let didPatch = false;
-        const patchedQuestions = lastDb.questions.map((q, idx) => {
-          const langOpt = preparedQuestions[idx]?.metadata?.language_option;
-          if (langOpt && q.metadata?.language_option !== langOpt) {
-            didPatch = true;
-            return {
-              ...q,
-              metadata: {
-                ...q.metadata,
-                language_option: langOpt,
-              },
-            };
-          }
-          return q;
-        });
-        if (!didPatch) return prevDbs;
-        const updatedDbs = [
-          ...prevDbs.slice(0, -1),
-          { ...lastDb, questions: patchedQuestions },
-        ];
-        LocalStorageManager.saveDatabases(updatedDbs);
-        return updatedDbs;
+  const handleUpdateDatabaseFromCatalogWithLanguageOption = React.useCallback(
+    (
+      databaseId: string,
+      updated: {
+        questions: Question[];
+        catalog_version?: string;
+        filename?: string;
+        name?: string;
+      }
+    ) => {
+      const preparedQuestions = prepareQuestionsWithLanguageOption(updated.questions);
+      handleUpdateDatabaseFromCatalog(databaseId, {
+        ...updated,
+        questions: preparedQuestions,
       });
     },
-    [handleAddDatabase, prepareQuestionsWithLanguageOption, setDatabases]
+    [handleUpdateDatabaseFromCatalog, prepareQuestionsWithLanguageOption]
   );
 
   const scrollPracticeSlideToTop = React.useCallback(() => {
@@ -394,6 +370,10 @@ export default function App() {
   }, [setCurrentIndex, validFilteredQuestions.length, scrollPracticeSlideToTop]);
 
   const attemptOpenAdminDebugRef = React.useRef<() => void>(() => {});
+
+  const effectiveFirebaseEmail = firebaseUserEmail || auth.currentUser?.email || null;
+  const isTelemetryAdmin = isTelemetryAdminUser(effectiveFirebaseEmail);
+  const canOpenAdminDebug = isTelemetryAdmin || isDevEnvironment;
 
   // 4. Modal Windows & Pause State Hook
   const {
@@ -420,7 +400,11 @@ export default function App() {
     isPracticeTimerPaused,
     isErrorTimerPaused,
     isSimuladoTimerPaused,
-  } = useModals({ currentMode });
+  } = useModals({
+    currentMode,
+    externalOverlaysOpen:
+      isWelcomeOnboardingOpen || isInAppGuardVisible || isDebugVoiceOnboardingOpen,
+  });
 
   const canPauseMode =
     currentMode === 'practice' ||
@@ -441,6 +425,7 @@ export default function App() {
     onNavigateNextQuestion: handleNextQuestion,
     onToggleBookmark: () => handleToggleBookmark(validCurrentQuestion),
     onAttemptOpenAdminDebug: () => attemptOpenAdminDebugRef.current(),
+    isAdminEligible: canOpenAdminDebug,
     isBYOKModalOpen,
     isShortcutsOpen,
     isDatabaseManagerOpen,
@@ -461,10 +446,6 @@ export default function App() {
     setIsBYOKModalOpen(true);
   };
 
-  const effectiveFirebaseEmail = firebaseUserEmail || auth.currentUser?.email || null;
-  const isTelemetryAdmin = isTelemetryAdminUser(effectiveFirebaseEmail);
-  const canOpenAdminDebug = isTelemetryAdmin || isDevEnvironment;
-
   const handleAttemptOpenAdminDebug = React.useCallback(() => {
     const emailNow = firebaseUserEmail || auth.currentUser?.email || null;
     if (!isTelemetryAdminUser(emailNow) && !isDevEnvironment) return;
@@ -483,13 +464,14 @@ export default function App() {
   }, [userAccount.id, isReportRoute, setIsUserAccountModalOpen, setIsAppInfoOpen]);
 
   const handleNavigateToReport = React.useCallback(() => {
+    setIsUserAccountModalOpen(false);
     setIsAppInfoOpen(false);
     if (typeof window !== 'undefined') {
       const targetUrl = `/report?mode=${encodeURIComponent(currentMode)}`;
       window.history.pushState({}, '', targetUrl);
       setCurrentPath('/report');
     }
-  }, [currentMode, setIsAppInfoOpen]);
+  }, [currentMode, setIsAppInfoOpen, setIsUserAccountModalOpen]);
 
   const handleReturnFromReport = React.useCallback(
     (returnMode: StudyMode) => {
@@ -684,6 +666,7 @@ export default function App() {
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     let cancelled = false;
+    let bannerTimerId: number | null = null;
 
     const importSharedZipFile = async (file: File) => {
       if (cancelled) return;
@@ -700,7 +683,9 @@ export default function App() {
           status: 'success',
           message: `Banco "${imported.name}" (${imported.questions.length} questões) importado!`,
         });
-        window.setTimeout(() => {
+        if (bannerTimerId !== null) window.clearTimeout(bannerTimerId);
+        bannerTimerId = window.setTimeout(() => {
+          bannerTimerId = null;
           setZipImportBanner((curr) => (curr?.status === 'success' ? null : curr));
         }, 4500);
       } catch (err: unknown) {
@@ -775,6 +760,9 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (bannerTimerId !== null) {
+        window.clearTimeout(bannerTimerId);
+      }
     };
   }, []);
 
@@ -784,6 +772,27 @@ export default function App() {
       syncWindow(validFilteredQuestions, validCurrentIndex);
     }
   }, [currentMode, validFilteredQuestions, validCurrentIndex]);
+
+  // Pending target question selected from Error Notebook (resolved after filters update validFilteredQuestions)
+  const pendingPracticeQuestionTargetRef = React.useRef<{
+    sequenceId: number;
+    contentHash: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    const target = pendingPracticeQuestionTargetRef.current;
+    if (!target) return;
+    if (currentMode !== 'practice' || filters.status !== 'wrong') return;
+
+    const idx = validFilteredQuestions.findIndex(
+      (item) =>
+        item.sequence_id === target.sequenceId ||
+        getQuestionContentHash(item) === target.contentHash
+    );
+    pendingPracticeQuestionTargetRef.current = null;
+    setCurrentIndex(idx >= 0 ? idx : 0);
+    scrollPracticeSlideToTop();
+  }, [currentMode, filters.status, validFilteredQuestions, setCurrentIndex, scrollPracticeSlideToTop]);
 
   // Pre-mount loading tips stock sync, next-tip staging & silent AI replenishment
   const prevTipStateRef = React.useRef<{ profileId: string; errorSignature: string } | null>(null);
@@ -944,7 +953,8 @@ export default function App() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     const CATALOG_SYNC_DATE_KEY = 'silenon_catalog_auto_sync_date_v1';
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const localNow = new Date();
+    const todayKey = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
 
     try {
       if (localStorage.getItem(CATALOG_SYNC_DATE_KEY) === todayKey) {
@@ -958,6 +968,7 @@ export default function App() {
     catalogAutoSyncAttemptedRef.current = true;
 
     let cancelled = false;
+    const abortController = new AbortController();
     let startTimerId: number | null = null;
     let idleId: number | null = null;
     let toastTimerId: number | null = null;
@@ -968,13 +979,13 @@ export default function App() {
     };
 
     const runSilentCatalogSync = async () => {
-      if (cancelled) return;
+      if (cancelled || abortController.signal.aborted) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       try {
         const { fetchHubCatalog, extractFilenameFromUrl } = await import('./lib/hubCatalog');
-        const catalogItems = await fetchHubCatalog();
-        if (cancelled) return;
+        const catalogItems = await fetchHubCatalog(abortController.signal);
+        if (cancelled || abortController.signal.aborted) return;
 
         const installedDatabases = LocalStorageManager.getDatabases();
         if (installedDatabases.length === 0 || catalogItems.length === 0) {
@@ -990,7 +1001,7 @@ export default function App() {
         let hadNetworkFailure = false;
 
         for (const db of installedDatabases) {
-          if (cancelled) return;
+          if (cancelled || abortController.signal.aborted) return;
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
             hadNetworkFailure = true;
             break;
@@ -1014,7 +1025,10 @@ export default function App() {
           }
 
           try {
-            const response = await fetch(matchedItem.zipUrl, { cache: 'no-cache' });
+            const response = await fetch(matchedItem.zipUrl, {
+              cache: 'no-cache',
+              signal: abortController.signal,
+            });
             if (!response.ok) {
               hadNetworkFailure = true;
               continue;
@@ -1027,7 +1041,7 @@ export default function App() {
             }
 
             const blob = await response.blob();
-            if (cancelled) return;
+            if (cancelled || abortController.signal.aborted) return;
 
             const filename = extractFilenameFromUrl(matchedItem.zipUrl);
             const file = new File([blob], filename, {
@@ -1036,7 +1050,11 @@ export default function App() {
 
             const { importQuestionBankFromZip } = await import('./lib/zipBankImporter');
             const imported = await importQuestionBankFromZip(file);
-            if (cancelled) return;
+            if (cancelled || abortController.signal.aborted) {
+              const { deleteDatabaseMedia } = await import('./lib/mediaBlobStorage');
+              void deleteDatabaseMedia(imported.databaseId).catch(() => {});
+              return;
+            }
 
             const preparedQuestions = prepareQuestionsWithLanguageOptionRef.current(imported.questions);
             handleUpdateDatabaseFromCatalogRef.current(db.id, {
@@ -1047,11 +1065,12 @@ export default function App() {
             });
             updatedNames.push(db.name || matchedItem.title || imported.name);
           } catch {
+            if (cancelled || abortController.signal.aborted) return;
             hadNetworkFailure = true;
           }
         }
 
-        if (!cancelled && !hadNetworkFailure) {
+        if (!cancelled && !abortController.signal.aborted && !hadNetworkFailure) {
           try {
             localStorage.setItem(CATALOG_SYNC_DATE_KEY, todayKey);
           } catch {
@@ -1059,7 +1078,7 @@ export default function App() {
           }
         }
 
-        if (updatedNames.length > 0 && !cancelled) {
+        if (updatedNames.length > 0 && !cancelled && !abortController.signal.aborted) {
           void trackTelemetryEvent(
             'feature_used',
             `catalog_auto_update:${updatedNames.length}`
@@ -1079,7 +1098,7 @@ export default function App() {
     };
 
     const scheduleSync = () => {
-      if (cancelled) return;
+      if (cancelled || abortController.signal.aborted) return;
       if (typeof win.requestIdleCallback === 'function') {
         idleId = win.requestIdleCallback(
           () => {
@@ -1097,6 +1116,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      abortController.abort();
       if (startTimerId !== null) {
         window.clearTimeout(startTimerId);
       }
@@ -1264,9 +1284,9 @@ export default function App() {
                     >
                       {/* Questions View */}
                       {isLoadingDefaultBanks ? (
-                        <div className="theme-card border border-border rounded-xl p-10 text-center space-y-3 shadow-xs">
-                          <div className="w-12 h-12 bg-surface-subtle text-accent border border-border rounded-lg flex items-center justify-center mx-auto">
-                            <Loader2 className="w-6 h-6 animate-spin" />
+                        <div className="theme-card border border-border rounded-card p-10 text-center space-y-3 shadow-xs">
+                          <div className="w-12 h-12 bg-surface-subtle text-accent border border-border rounded-control flex items-center justify-center mx-auto">
+                            <Loader2 aria-hidden="true" className="w-6 h-6 animate-spin motion-reduce:animate-none" />
                           </div>
                           <h3 className="font-semibold text-base text-primary theme-text-primary">
                             Carregando bancos iniciais...
@@ -1276,9 +1296,9 @@ export default function App() {
                           </p>
                         </div>
                       ) : defaultBanksError && databases.length === 0 ? (
-                        <div className="theme-card border border-border rounded-xl p-10 text-center space-y-3 shadow-xs">
-                          <div className="w-12 h-12 bg-danger-bg text-danger border border-danger-border rounded-lg flex items-center justify-center mx-auto text-xl font-bold">
-                            !
+                        <div className="theme-card border border-border rounded-card p-10 text-center space-y-3 shadow-xs">
+                          <div className="w-12 h-12 bg-danger-bg text-danger border border-danger-border rounded-control flex items-center justify-center mx-auto">
+                            <AlertCircle aria-hidden="true" className="w-6 h-6" />
                           </div>
                           <h3 className="font-semibold text-base text-primary theme-text-primary">
                             Erro ao carregar bancos padrão
@@ -1287,16 +1307,17 @@ export default function App() {
                             {defaultBanksError}
                           </p>
                           <button
+                            type="button"
                             onClick={() => void handleRetryDefaultBanks()}
-                            className="px-4 py-2 theme-btn-accent font-medium rounded-lg text-xs transition-colors cursor-pointer"
+                            className="min-h-[36px] px-4 py-2 theme-btn-accent font-medium rounded-control text-xs transition-colors cursor-pointer"
                           >
                             Tentar Novamente
                           </button>
                         </div>
                       ) : validFilteredQuestions.length === 0 ? (
-                        <div className="theme-card border border-border rounded-xl p-10 text-center space-y-3 shadow-xs">
-                          <div className="w-12 h-12 bg-surface-subtle text-muted border border-border rounded-lg flex items-center justify-center mx-auto text-xl font-bold">
-                            ∅
+                        <div className="theme-card border border-border rounded-card p-10 text-center space-y-3 shadow-xs">
+                          <div className="w-12 h-12 bg-surface-subtle text-muted border border-border rounded-control flex items-center justify-center mx-auto">
+                            <SearchX aria-hidden="true" className="w-6 h-6" />
                           </div>
                           <h3 className="font-semibold text-base text-primary theme-text-primary">
                             Nenhuma questão encontrada
@@ -1305,6 +1326,7 @@ export default function App() {
                             Nenhum registro corresponde aos filtros selecionados.
                           </p>
                           <button
+                            type="button"
                             onClick={() =>
                               setFilters({
                                 database_id: 'all',
@@ -1316,7 +1338,7 @@ export default function App() {
                                 searchQuery: '',
                               })
                             }
-                            className="px-4 py-2 theme-btn-accent font-medium rounded-lg text-xs transition-colors cursor-pointer"
+                            className="min-h-[36px] px-4 py-2 theme-btn-accent font-medium rounded-control text-xs transition-colors cursor-pointer"
                           >
                             Restaurar Todos os Filtros
                           </button>
@@ -1325,9 +1347,15 @@ export default function App() {
                         <div className="space-y-3 w-full">
                           {/* Compact Blind Mode Finalize / Result Bar (never shown redundantly at 0 marked) */}
                           {((isBlindMode && Object.keys(blindAnswers).length > 0) || blindSummaryBanner) && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-border text-xs">
+                            <div
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-card border text-xs ${
+                                !isBlindMode && blindSummaryBanner
+                                  ? 'bg-success-bg border-success-border'
+                                  : 'bg-surface border-border'
+                              }`}
+                            >
                               {isBlindMode && Object.keys(blindAnswers).length > 0 ? (
-                                <div className="flex items-center justify-between gap-2 w-full">
+                                <div className="flex flex-wrap items-center justify-between gap-2 w-full">
                                   <span className="text-[11px] text-secondary font-medium tabular-nums">
                                     {Object.keys(blindAnswers).length}{' '}
                                     {Object.keys(blindAnswers).length === 1
@@ -1337,14 +1365,14 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={handleFinalizeBlindMode}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-btn-accent text-[11px] font-semibold cursor-pointer shadow-xs transition-opacity hover:opacity-95"
+                                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 rounded-control theme-btn-accent text-xs font-semibold cursor-pointer shadow-xs transition-opacity hover:opacity-95"
                                   >
-                                    <Check className="w-3.5 h-3.5" />
+                                    <Check aria-hidden="true" className="w-3.5 h-3.5" />
                                     <span>Finalizar e revelar gabarito</span>
                                   </button>
                                 </div>
                               ) : blindSummaryBanner ? (
-                                <div className="flex items-center justify-between gap-2 w-full text-[11px] text-success font-semibold">
+                                <div className="flex items-center justify-between gap-2 w-full text-xs text-success font-semibold">
                                   <span>
                                     Gabarito revelado: {blindSummaryBanner.correct}/
                                     {blindSummaryBanner.total} acertos (+{blindSummaryBanner.earnedXP} XP)
@@ -1352,10 +1380,10 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => setBlindSummaryBanner(null)}
-                                    className="p-0.5 rounded-md text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                                    className="min-w-[36px] min-h-[36px] rounded-control inline-flex items-center justify-center text-success hover:bg-surface-hover/50 transition-colors cursor-pointer shrink-0"
                                     aria-label="Fechar resumo"
                                   >
-                                    <X className="w-3.5 h-3.5" />
+                                    <X aria-hidden="true" className="w-4 h-4" />
                                   </button>
                                 </div>
                               ) : null}
@@ -1457,6 +1485,10 @@ export default function App() {
                             questions={validQuestions}
                             lastAnswers={lastAnswerMap}
                             onStartPracticeQuestion={(q) => {
+                              pendingPracticeQuestionTargetRef.current = {
+                                sequenceId: q.sequence_id,
+                                contentHash: getQuestionContentHash(q),
+                              };
                               setFilters({
                                 database_id: 'all',
                                 subject: 'all',
@@ -1467,13 +1499,6 @@ export default function App() {
                                 searchQuery: '',
                               });
                               handleSelectMode('practice');
-                              const targetHash = getQuestionContentHash(q);
-                              const idx = validFilteredQuestions.findIndex(
-                                (item) =>
-                                  item.sequence_id === q.sequence_id ||
-                                  getQuestionContentHash(item) === targetHash
-                              );
-                              setCurrentIndex(idx >= 0 ? idx : 0);
                               scrollPracticeSlideToTop();
                             }}
                             onExit={() => handleSelectMode('practice')}
@@ -1522,6 +1547,7 @@ export default function App() {
                       {(shouldMountSecondarySlides || currentMode === 'map') && (
                         <React.Suspense fallback={null}>
                           <MapPreviewView
+                            isActive={currentMode === 'map'}
                             onBackToPractice={() => handleSelectMode('practice')}
                           />
                         </React.Suspense>
@@ -1603,7 +1629,7 @@ export default function App() {
             );
           }
 
-          if (currentMode === 'kitchen_sink') {
+          if (currentMode === 'kitchen_sink' && isDevEnvironment) {
             return (
               <div className="flex-1 min-h-0 h-full overflow-y-auto overflow-x-hidden overscroll-y-contain pb-24 lg:pb-8 px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4">
                 <div className="max-w-7xl mx-auto w-full">
@@ -1701,6 +1727,7 @@ export default function App() {
         onDismissCatalogUpdateToast={() => setCatalogUpdateToast(null)}
         onSelectDatabase={handleSelectDatabase}
         onAddDatabase={handleAddDatabaseWithLanguageOption}
+        onUpdateDatabaseFromCatalog={handleUpdateDatabaseFromCatalogWithLanguageOption}
         onRenameDatabase={handleRenameDatabase}
         onDeleteDatabase={handleDeleteDatabase}
         onRestoreDefaultDatabases={handleRestoreDefaultDatabases}

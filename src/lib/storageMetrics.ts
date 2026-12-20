@@ -22,12 +22,14 @@ export async function checkStorageMetrics(): Promise<StorageMetricsInfo> {
   let isPersisted = false;
   const canPersist = typeof navigator !== 'undefined' && 'storage' in navigator && typeof navigator.storage.persist === 'function';
 
-  // Detect browser engine for custom storage guidance
+  // Detect browser engine for custom storage guidance (iOS browsers all run on WebKit)
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   let browserType: 'Chromium' | 'Firefox' | 'Safari' | 'Other' = 'Other';
-  if (/Firefox/i.test(ua)) {
+  if (/FxiOS|CriOS|EdgiOS|OPiOS|iPhone|iPad|iPod/i.test(ua)) {
+    browserType = 'Safari';
+  } else if (/Firefox/i.test(ua)) {
     browserType = 'Firefox';
-  } else if (/Safari/i.test(ua) && !/Chrome/i.test(ua)) {
+  } else if (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR/i.test(ua)) {
     browserType = 'Safari';
   } else if (/Chrome|Edg|OPR|Brave/i.test(ua)) {
     browserType = 'Chromium';
@@ -51,10 +53,11 @@ export async function checkStorageMetrics(): Promise<StorageMetricsInfo> {
   if (usageBytes === 0 && typeof localStorage !== 'undefined') {
     try {
       let totalLength = 0;
-      for (const key in localStorage) {
-        if (Object.prototype.hasOwnProperty.call(localStorage, key)) {
-          totalLength += (localStorage[key]?.length || 0) + key.length;
-        }
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        const val = localStorage.getItem(key) || '';
+        totalLength += val.length + key.length;
       }
       usageBytes = totalLength * 2; // UTF-16 characters = 2 bytes approx
       quotaBytes = quotaBytes || 5 * 1024 * 1024; // Standard 5MB LocalStorage default fallback

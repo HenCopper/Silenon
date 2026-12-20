@@ -1,7 +1,7 @@
 import { Question, QuestionDatabase, SRSItem, UserAnswerRecord, UserBookmark, SimuladoResult, UserStatistics, ThemeMode, UserAccount } from '../types/question';
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
-import { getQuestionContentHash } from './duplicateEngine';
-import { deleteHeavyKv, getHeavyKv, setHeavyKv } from './heavyKvStorage';
+import { getLegacyQuestionContentHash, getQuestionContentHash } from './duplicateEngine';
+import { deleteHeavyKv, getHeavyKv, getHeavyKvResult, setHeavyKv } from './heavyKvStorage';
 import { recordAppHealthIssue } from './debugMonitor';
 import {
   MergeableStudyProgress,
@@ -43,6 +43,7 @@ const STORAGE_KEYS = {
   USER_PROFILES: 'memoriz_user_profiles_v1',
   LAST_QUESTION: 'memoriz_last_question_index_v1',
   UNANSWERED_TIMES: 'memoriz_unanswered_times_v1',
+  DELETED_DATABASES: 'silenon_deleted_databases_v1',
 };
 
 function parseStoredJson<T>(raw: string, contextKey: string): T | null {
@@ -805,22 +806,33 @@ export class LocalStorageManager {
     }
 
     const loadPromise = (async (): Promise<QuestionDatabase[]> => {
+      let idbReadFailed = false;
       try {
-        const idbValue = await getHeavyKv<QuestionDatabase[]>(STORAGE_KEYS.DATABASES);
-        if (Array.isArray(idbValue)) {
-          this.databasesCache = idbValue;
-          this.databasesHydratedFromIdb = true;
-          try {
-            if (localStorage.getItem(STORAGE_KEYS.DATABASES) !== null) {
-              localStorage.removeItem(STORAGE_KEYS.DATABASES);
+        const idbResult = await getHeavyKvResult<QuestionDatabase[]>(STORAGE_KEYS.DATABASES);
+        if (idbResult.ok) {
+          if (idbResult.found && Array.isArray(idbResult.value)) {
+            this.databasesCache = idbResult.value;
+            this.databasesHydratedFromIdb = true;
+            try {
+              if (localStorage.getItem(STORAGE_KEYS.DATABASES) !== null) {
+                localStorage.removeItem(STORAGE_KEYS.DATABASES);
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
+            return idbResult.value;
           }
-          return idbValue;
+        } else {
+          idbReadFailed = true;
+          if (this.databasesCache !== null) {
+            return this.databasesCache;
+          }
         }
       } catch {
-        // fallback below
+        idbReadFailed = true;
+        if (this.databasesCache !== null) {
+          return this.databasesCache;
+        }
       }
 
       // Migrate legacy localStorage DATABASES payload explicitly during hydration
@@ -900,6 +912,10 @@ export class LocalStorageManager {
         const initialList = [defaultDb];
         this.saveDatabases(initialList);
         return initialList;
+      }
+
+      if (idbReadFailed) {
+        return this.databasesCache ?? [];
       }
 
       this.databasesHydratedFromIdb = true;
@@ -1078,6 +1094,7 @@ export class LocalStorageManager {
     };
 
     const updated = [...existingDatabases, createdDatabase];
+    this.unmarkDatabaseDeleted(dbId);
     this.saveDatabases(updated);
     return { updatedDatabases: updated, newDatabaseId: dbId };
   }
@@ -1113,6 +1130,14 @@ export class LocalStorageManager {
       if (hashKey && !byContentHash.has(hashKey)) {
         byContentHash.set(hashKey, eq);
       }
+      const computedHash = getQuestionContentHash(eq);
+      if (computedHash && !byContentHash.has(computedHash)) {
+        byContentHash.set(computedHash, eq);
+      }
+      const legacyHash = getLegacyQuestionContentHash(eq);
+      if (legacyHash && !byContentHash.has(legacyHash)) {
+        byContentHash.set(legacyHash, eq);
+      }
     }
 
     const usedSequenceIds = new Set<number>();
@@ -1128,9 +1153,11 @@ export class LocalStorageManager {
     const updatedQuestions: Question[] = payload.questions.map((rawQ, idx) => {
       const refKey = String(rawQ.metadata?.reference_code || '').trim().toUpperCase();
       const hashKey = rawQ.content_hash || getQuestionContentHash(rawQ);
+      const legacyHashKey = getLegacyQuestionContentHash(rawQ);
       const matchedExisting =
         (refKey && byRefCode.get(refKey)) ||
         (hashKey && byContentHash.get(hashKey)) ||
+        (legacyHashKey && byContentHash.get(legacyHashKey)) ||
         targetDb.questions[idx];
 
       let assignedSeqId: number;
@@ -1219,11 +1246,56 @@ export class LocalStorageManager {
     return updated;
   }
 
+  static getDeletedDatabaseIds(): string[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DELETED_DATABASES);
+      if (!raw) return [];
+      const parsed = parseStoredJson<unknown>(raw, STORAGE_KEYS.DELETED_DATABASES);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  static saveDeletedDatabaseIds(ids: Iterable<string>): string[] {
+    const normalized = Array.from(
+      new Set(
+        Array.from(ids)
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(-200);
+    try {
+      localStorage.setItem(STORAGE_KEYS.DELETED_DATABASES, JSON.stringify(normalized));
+    } catch {
+      // ignore storage quota errors
+    }
+    return normalized;
+  }
+
+  static markDatabaseDeleted(id: string): string[] {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return this.getDeletedDatabaseIds();
+    const current = this.getDeletedDatabaseIds();
+    if (current.includes(cleanId)) return current;
+    return this.saveDeletedDatabaseIds([...current, cleanId]);
+  }
+
+  static unmarkDatabaseDeleted(id: string): string[] {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return this.getDeletedDatabaseIds();
+    const current = this.getDeletedDatabaseIds();
+    if (!current.includes(cleanId)) return current;
+    return this.saveDeletedDatabaseIds(current.filter((item) => item !== cleanId));
+  }
+
   static deleteDatabase(
     id: string,
     existingDatabases: QuestionDatabase[]
   ): QuestionDatabase[] {
     const filtered = existingDatabases.filter(db => db.id !== id);
+    this.markDatabaseDeleted(id);
     this.saveDatabases(filtered);
     return filtered;
   }

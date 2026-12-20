@@ -16,30 +16,84 @@ export function normalizeContentString(str: string): string {
     .trim();
 }
 
+function computeFnv1a64Hex(input: string): string {
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    lo ^= ch & 0xff;
+    hi ^= (ch >>> 8) & 0xff;
+    // Multiply 64-bit state by FNV prime 0x00000100000001B3 using 32-bit math
+    const loMul = Math.imul(lo, 0x01b3);
+    const hiMul = (Math.imul(hi, 0x01b3) + Math.imul(lo, 0x0100) + ((lo >>> 0) * 0x01b3 >= 0x100000000 ? Math.floor(((lo >>> 0) * 0x01b3) / 0x100000000) : 0)) | 0;
+    lo = loMul | 0;
+    hi = hiMul | 0;
+  }
+  return `${(hi >>> 0).toString(16).padStart(8, '0')}${(lo >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function normalizeMediaUrlForHash(url?: string): string {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed) return '';
+  // Strip transient databaseId prefix from idb://media/<dbId>/<path> so identical media across imports matches
+  const idbMatch = trimmed.match(/^idb:\/\/media\/[^/]+\/(.+)$/);
+  return idbMatch ? `media:${idbMatch[1]}` : trimmed;
+}
+
 /**
- * Computes a deterministic content hash/fingerprint for a Question.
- * Questions with identical stem, options (letters + text), context content, and answer
- * will have the exact same hash across different databases and sequence_ids.
+ * Legacy full-text content hash preserved for backward-compatible matching with previously stored records.
  */
-export function getQuestionContentHash(q: Question): string {
+export function getLegacyQuestionContentHash(q: Question): string {
   if (!q) return '';
 
-  // 1. Stem text
   const stem = normalizeContentString(q.stem?.full_text || '');
-
-  // 2. Context content if present
   const context = normalizeContentString(q.associated_context?.content || '');
-
-  // 3. Options sorted and normalized
   const options = (q.options || [])
     .map(opt => `${(opt.letter || '').toLowerCase()}:${normalizeContentString(opt.text || '')}`)
     .sort()
     .join('||');
-
-  // 4. Correct answer
   const answer = (q.resolution?.deduced_answer || '').toLowerCase().trim();
 
   return `${context}§§§${stem}§§§${options}§§§${answer}`;
+}
+
+/**
+ * Computes a compact, deterministic 64-bit content hash/fingerprint for a Question.
+ * Incorporates context, stem, media signatures, options (text + media), and deduced answer.
+ */
+export function getQuestionContentHash(q: Question): string {
+  if (!q) return '';
+
+  const stem = normalizeContentString(q.stem?.full_text || '');
+  const context = normalizeContentString(q.associated_context?.content || '');
+  const mediaSig = Array.isArray(q.media)
+    ? q.media
+        .map((m) => normalizeMediaUrlForHash(m?.url) || normalizeContentString(m?.alt_text || ''))
+        .filter(Boolean)
+        .sort()
+        .join('|')
+    : '';
+
+  const options = (q.options || [])
+    .map((opt) => {
+      const optMediaUrls: string[] = [];
+      if (opt.media_url) optMediaUrls.push(normalizeMediaUrlForHash(opt.media_url));
+      if (Array.isArray(opt.media)) {
+        for (const m of opt.media) {
+          const u = normalizeMediaUrlForHash(m?.url);
+          if (u) optMediaUrls.push(u);
+        }
+      }
+      const optMediaSig = Array.from(new Set(optMediaUrls)).sort().join(',');
+      return `${(opt.letter || '').toLowerCase()}:${normalizeContentString(opt.text || '')}${optMediaSig ? `#${optMediaSig}` : ''}`;
+    })
+    .sort()
+    .join('||');
+
+  const answer = (q.resolution?.deduced_answer || '').toLowerCase().trim();
+  const canonicalPayload = `${context}§§§${stem}§§§${mediaSig}§§§${options}§§§${answer}`;
+  return `h2_${computeFnv1a64Hex(canonicalPayload)}`;
 }
 
 /**
@@ -56,7 +110,9 @@ export function buildTwinMap(questions: Question[]): Map<number, number[]> {
 
     const existing = hashToSeqIds.get(hash);
     if (existing) {
-      existing.push(q.sequence_id);
+      if (!existing.includes(q.sequence_id)) {
+        existing.push(q.sequence_id);
+      }
     } else {
       hashToSeqIds.set(hash, [q.sequence_id]);
     }

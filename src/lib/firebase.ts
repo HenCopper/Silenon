@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { 
   getAuth, 
   signInWithPopup, 
+  signInAnonymously,
   signOut, 
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -142,6 +143,60 @@ export function getFriendlyAuthErrorMessage(error: unknown): string {
 }
 
 // 5. Firebase Auth Helpers
+export function isGoogleFirebaseUser(user: FirebaseUser | null | undefined): user is FirebaseUser {
+  return Boolean(user && !user.isAnonymous);
+}
+
+let pendingAnonymousAuthPromise: Promise<FirebaseUser | null> | null = null;
+let anonymousAuthUnavailable = false;
+
+/**
+ * Ensures there is an authenticated Firebase Auth session (Google or Anonymous)
+ * so telemetry writes satisfy request.auth != null for 100% of users.
+ * Waits for initial auth state hydration first so persisted Google sessions are never overwritten.
+ * Fails silently when offline or if Anonymous Auth is disabled, falling back to the local queue.
+ */
+export async function ensureTelemetryAnonymousAuth(): Promise<FirebaseUser | null> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  if (anonymousAuthUnavailable) {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+  if (pendingAnonymousAuthPromise) {
+    return pendingAnonymousAuthPromise;
+  }
+
+  pendingAnonymousAuthPromise = (async () => {
+    try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+      if (auth.currentUser) {
+        return auth.currentUser;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return null;
+      }
+      const credential = await signInAnonymously(auth);
+      return credential.user || auth.currentUser || null;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        anonymousAuthUnavailable = true;
+      }
+      return auth.currentUser || null;
+    } finally {
+      pendingAnonymousAuthPromise = null;
+    }
+  })();
+
+  return pendingAnonymousAuthPromise;
+}
+
 export async function signInWithGoogleReal(): Promise<FirebaseUser> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
@@ -207,6 +262,7 @@ interface DatabasesIndexDoc {
   userId?: string;
   lastSyncedAt?: string;
   databaseIds?: unknown[];
+  deletedDatabaseIds?: unknown[];
   chunkCounts?: Record<string, number>;
 }
 
@@ -625,6 +681,18 @@ export async function loadUserDataFromFirestore(userId: string): Promise<SyncedC
 // 7. Question Databases Cloud Synchronization (Chunked <= 650,000 chars per Firestore doc)
 const MAX_DB_CHUNK_CHARS = 650_000;
 const MAX_INLINE_DATA_URI_LENGTH = 2048;
+const syncedDatabaseSignatureCache = new Map<string, string>();
+
+function computeFastDbSignature(serialized: string, totalChunks: number): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < serialized.length; i++) {
+    const ch = serialized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ((ch << 5) | (ch >>> 3)), 0x85ebca6b);
+  }
+  return `${totalChunks}:${serialized.length}:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+}
 
 export function toFirestoreSafeId(rawId: string): string {
   const cleaned = String(rawId || '')
@@ -676,7 +744,8 @@ function stripHeavyInlineDataUrlsFromQuestion(q: Question): Question {
 
 export async function syncDatabasesToFirestore(
   userId: string,
-  databases: QuestionDatabase[]
+  databases: QuestionDatabase[],
+  deletedDatabaseIds?: string[]
 ): Promise<{ lastSyncedAt: string; syncedCount: number }> {
   if (!userId) {
     throw new Error('Usuário não autenticado para sincronizar bancos.');
@@ -706,12 +775,13 @@ export async function syncDatabasesToFirestore(
   const databaseIds: string[] = [];
   const chunkCounts: Record<string, number> = {};
   const usedSafeIds = new Set<string>();
+  const pendingSignatures = new Map<string, string>();
 
   type BatchWriteOp =
     | { type: 'set'; docId: string; data: Record<string, unknown> }
     | { type: 'delete'; docId: string };
 
-  const writeOps: BatchWriteOp[] = [];
+  const chunkWriteOps: BatchWriteOp[] = [];
 
   for (const database of databases) {
     if (!database || !Array.isArray(database.questions)) continue;
@@ -729,44 +799,56 @@ export async function syncDatabasesToFirestore(
 
     const serialized = JSON.stringify(sanitizedDb);
     const totalChunks = Math.max(1, Math.ceil(serialized.length / MAX_DB_CHUNK_CHARS));
+    const cacheKey = `${userId}::${safeId}`;
+    const signature = computeFastDbSignature(serialized, totalChunks);
+    const alreadySyncedRemotely =
+      syncedDatabaseSignatureCache.get(cacheKey) === signature &&
+      previousDatabaseIds.includes(safeId) &&
+      Number(previousChunkCounts[safeId]) === totalChunks;
 
-    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
-      const chunkPayload = serialized.slice(
-        chunkIdx * MAX_DB_CHUNK_CHARS,
-        (chunkIdx + 1) * MAX_DB_CHUNK_CHARS
-      );
-      const chunkDocId = `db_${safeId}_${chunkIdx}`;
+    if (!alreadySyncedRemotely) {
+      for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        const chunkPayload = serialized.slice(
+          chunkIdx * MAX_DB_CHUNK_CHARS,
+          (chunkIdx + 1) * MAX_DB_CHUNK_CHARS
+        );
+        const chunkDocId = `db_${safeId}_${chunkIdx}`;
 
-      writeOps.push({
-        type: 'set',
-        docId: chunkDocId,
-        data: {
-          userId,
-          lastSyncedAt: timestamp,
-          dbId: String(database.id || safeId).slice(0, 128),
-          safeId,
-          chunkIndex: chunkIdx,
-          totalChunks,
-          payload: chunkPayload,
-        },
-      });
+        chunkWriteOps.push({
+          type: 'set',
+          docId: chunkDocId,
+          data: {
+            userId,
+            lastSyncedAt: timestamp,
+            dbId: String(database.id || safeId).slice(0, 128),
+            safeId,
+            chunkIndex: chunkIdx,
+            totalChunks,
+            payload: chunkPayload,
+          },
+        });
+      }
     }
 
+    pendingSignatures.set(cacheKey, signature);
     databaseIds.push(safeId);
     chunkCounts[safeId] = totalChunks;
   }
 
-  // Queue databases_index document
-  writeOps.push({
-    type: 'set',
-    docId: 'databases_index',
-    data: {
-      userId,
-      lastSyncedAt: timestamp,
-      databaseIds,
-      chunkCounts,
-    },
-  });
+  const activeRawIds = new Set(
+    databases
+      .filter((d) => d && typeof d.id === 'string')
+      .map((d) => d.id.trim())
+  );
+  const normalizedDeletedIds = Array.isArray(deletedDatabaseIds)
+    ? Array.from(
+        new Set(
+          deletedDatabaseIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => id.length > 0 && !activeRawIds.has(id))
+        )
+      ).slice(-200)
+    : [];
 
   // Queue cleanup of removed database chunks or extra chunks from shrunken databases
   const deleteOps: BatchWriteOp[] = [];
@@ -781,9 +863,10 @@ export async function syncDatabasesToFirestore(
     }
   }
 
+  // 1. Commit ALL chunk documents first so databases_index never references incomplete chunks
   const MAX_BATCH_OPS = 500;
-  for (let i = 0; i < writeOps.length; i += MAX_BATCH_OPS) {
-    const slice = writeOps.slice(i, i + MAX_BATCH_OPS);
+  for (let i = 0; i < chunkWriteOps.length; i += MAX_BATCH_OPS) {
+    const slice = chunkWriteOps.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(db);
     for (const op of slice) {
       const ref = doc(db, 'users', userId, 'sync', op.docId);
@@ -800,6 +883,30 @@ export async function syncDatabasesToFirestore(
     }
   }
 
+  // 2. Commit databases_index only after all chunk batches have committed cleanly
+  try {
+    await setDoc(doc(db, 'users', userId, 'sync', 'databases_index'), {
+      userId,
+      lastSyncedAt: timestamp,
+      databaseIds,
+      ...(normalizedDeletedIds.length > 0 ? { deletedDatabaseIds: normalizedDeletedIds } : {}),
+      chunkCounts,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, indexDocPath);
+  }
+
+  // Update session signature cache only after index + chunks succeeded
+  for (const [cacheKey, sig] of pendingSignatures.entries()) {
+    syncedDatabaseSignatureCache.set(cacheKey, sig);
+  }
+  for (const prevSafeId of previousDatabaseIds) {
+    if (!usedSafeIds.has(prevSafeId)) {
+      syncedDatabaseSignatureCache.delete(`${userId}::${prevSafeId}`);
+    }
+  }
+
+  // 3. Clean up stale chunks asynchronously without failing the sync
   for (let i = 0; i < deleteOps.length; i += MAX_BATCH_OPS) {
     const slice = deleteOps.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(db);
@@ -816,8 +923,10 @@ export async function syncDatabasesToFirestore(
   return { lastSyncedAt: timestamp, syncedCount: databaseIds.length };
 }
 
-export async function loadDatabasesFromFirestore(userId: string): Promise<QuestionDatabase[]> {
-  if (!userId) return [];
+export async function loadDatabasesSnapshotFromFirestore(
+  userId: string
+): Promise<{ databases: QuestionDatabase[]; deletedDatabaseIds: string[] }> {
+  if (!userId) return { databases: [], deletedDatabaseIds: [] };
 
   const indexDocPath = `users/${userId}/sync/databases_index`;
   let indexData: DatabasesIndexDoc | null = null;
@@ -825,19 +934,23 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
   try {
     const indexSnap = await getDoc(doc(db, 'users', userId, 'sync', 'databases_index'));
     if (!indexSnap.exists()) {
-      return [];
+      return { databases: [], deletedDatabaseIds: [] };
     }
     indexData = indexSnap.data() as DatabasesIndexDoc;
   } catch (error: unknown) {
     handleFirestoreError(error, OperationType.GET, indexDocPath);
   }
 
+  const deletedDatabaseIds: string[] = Array.isArray(indexData?.deletedDatabaseIds)
+    ? indexData.deletedDatabaseIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+
   const safeIds: string[] = Array.isArray(indexData?.databaseIds)
     ? indexData.databaseIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
     : [];
 
   if (safeIds.length === 0) {
-    return [];
+    return { databases: [], deletedDatabaseIds };
   }
 
   const fetchChunkData = async (chunkDocId: string): Promise<DatabaseChunkDoc | null> => {
@@ -916,7 +1029,15 @@ export async function loadDatabasesFromFirestore(userId: string): Promise<Questi
     })
   );
 
-  return results.filter((item): item is QuestionDatabase => item !== null);
+  return {
+    databases: results.filter((item): item is QuestionDatabase => item !== null),
+    deletedDatabaseIds,
+  };
+}
+
+export async function loadDatabasesFromFirestore(userId: string): Promise<QuestionDatabase[]> {
+  const snapshot = await loadDatabasesSnapshotFromFirestore(userId);
+  return snapshot.databases;
 }
 
 // 8. Encrypted AI Keys Vault in Firestore (users/{userId}/sync/encrypted_keys)

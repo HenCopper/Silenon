@@ -736,12 +736,12 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
     ...(lockedMeta.recentErrorQuestionIds || []).filter((id) => id !== targetQ.sequence_id),
   ].slice(0, 40);
 
+  // Record cooldown timestamp before AI call without consuming daily quota or marking question covered yet
   writeMeta(profileId, {
+    ...lockedMeta,
     lastAttemptAt: Date.now(),
-    lastErrorSignature: errorSignature || lockedMeta.lastErrorSignature,
     dailyDateKey: todayKey,
-    dailyCount: lockedDailyCount + 1,
-    recentErrorQuestionIds: nextRecentIds,
+    dailyCount: lockedDailyCount,
   });
 
   try {
@@ -811,6 +811,15 @@ export async function maybeReplenishLoadingTipsInBackground(params: {
     }
 
     saveLoadingTipsStock(profileId, mergedStock);
+
+    // Consume daily quota and mark error question covered only after valid tip is persisted
+    writeMeta(profileId, {
+      lastAttemptAt: Date.now(),
+      lastErrorSignature: errorSignature || lockedMeta.lastErrorSignature,
+      dailyDateKey: todayKey,
+      dailyCount: lockedDailyCount + 1,
+      recentErrorQuestionIds: nextRecentIds,
+    });
 
     // Stage one of the newly generated unseen tips for the next load
     const { selected } = pickBestTipFromStock(mergedStock, errorWeights, bankTags);

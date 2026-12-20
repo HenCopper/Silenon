@@ -11,14 +11,16 @@ import { LocalStorageManager } from '../lib/storage';
 import { hasAnyAIKey } from '../lib/aiOrchestrator';
 import { 
   auth, 
+  ensureTelemetryAnonymousAuth,
+  isGoogleFirebaseUser,
   onAuthStateChanged, 
   syncUserDataToFirestore,
   syncDatabasesToFirestore,
-  loadDatabasesFromFirestore,
+  loadDatabasesSnapshotFromFirestore,
   mergeCloudDatabasesWithLocal,
   loadEncryptedKeysFromFirestore
 } from '../lib/firebase';
-import { upsertTelemetrySession } from '../lib/telemetry';
+import { registerTelemetryIdentityLink, upsertTelemetrySession } from '../lib/telemetry';
 
 interface SyncDataPayload {
   stats: UserStatistics;
@@ -30,15 +32,35 @@ interface SyncDataPayload {
   onEncryptedVaultDetected?: () => void;
 }
 
+function computeDatabasesSyncSignature(
+  databases: QuestionDatabase[],
+  deletedIds: string[]
+): string {
+  const dbPart = [...databases]
+    .map(
+      (db) =>
+        `${db.id}:${db.name || ''}:${db.filename || ''}:${db.catalog_version || ''}:${db.questions?.length || 0}:${db.created_at || 0}:${db.is_default ? '1' : '0'}`
+    )
+    .sort()
+    .join('|');
+  const delPart = [...deletedIds].sort().join(',');
+  return `${dbPart}##${delPart}`;
+}
+
 export function useUserAccount(syncData?: SyncDataPayload) {
   const [userAccount, setUserAccount] = useState<UserAccount>(() => {
     return LocalStorageManager.getUserAccount();
   });
   const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(() => {
-    return auth.currentUser?.email || null;
+    return isGoogleFirebaseUser(auth.currentUser) ? auth.currentUser.email || null : null;
   });
+  const [hydratedCloudUid, setHydratedCloudUid] = useState<string | null>(null);
 
   const hydratedUidRef = useRef<string | null>(null);
+  const lastSyncedDbSignatureRef = useRef<string | null>(null);
+  const lastAnonymousUidRef = useRef<string | undefined>(
+    auth.currentUser?.isAnonymous ? auth.currentUser.uid : undefined
+  );
   const callbacksRef = useRef<{
     onDatabasesRestored?: (databases: QuestionDatabase[]) => void;
     onEncryptedVaultDetected?: () => void;
@@ -51,9 +73,19 @@ export function useUserAccount(syncData?: SyncDataPayload) {
 
   // Firebase Auth state listener + initial cloud hydration for databases & encrypted keys vault
   useEffect(() => {
+    let isMounted = true;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setFirebaseUserEmail(firebaseUser?.email || null);
-      if (firebaseUser) {
+      if (!isMounted) return;
+      const isGoogleUser = Boolean(firebaseUser && !firebaseUser.isAnonymous);
+      setFirebaseUserEmail(isGoogleUser ? firebaseUser?.email || null : null);
+
+      if (firebaseUser && !firebaseUser.isAnonymous) {
+        const previousAnonymousUid = lastAnonymousUidRef.current;
+        void registerTelemetryIdentityLink({
+          googleUid: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          previousAnonymousUid,
+        });
         void upsertTelemetrySession({
           uid: firebaseUser.uid,
           email: firebaseUser.email || '',
@@ -82,25 +114,54 @@ export function useUserAccount(syncData?: SyncDataPayload) {
 
         if (hydratedUidRef.current !== firebaseUser.uid) {
           hydratedUidRef.current = firebaseUser.uid;
+          setHydratedCloudUid(null);
 
-          // 1. Load & merge question banks from Firestore
+          // 1. Load & merge question banks from Firestore while respecting explicit deletions
           try {
-            const cloudDbs = await loadDatabasesFromFirestore(firebaseUser.uid);
-            if (cloudDbs.length > 0) {
-              const localDbs = LocalStorageManager.getDatabases();
-              const merged = mergeCloudDatabasesWithLocal(localDbs, cloudDbs);
+            const { databases: cloudDbs, deletedDatabaseIds: cloudDeletedIds } =
+              await loadDatabasesSnapshotFromFirestore(firebaseUser.uid);
+
+            const localDeletedIds = LocalStorageManager.getDeletedDatabaseIds();
+            const combinedDeletedIds = LocalStorageManager.saveDeletedDatabaseIds([
+              ...localDeletedIds,
+              ...cloudDeletedIds,
+            ]);
+            const cloudDeletedSet = new Set(cloudDeletedIds);
+
+            const localDbs = LocalStorageManager.getDatabases();
+            const filteredLocalDbs =
+              cloudDeletedSet.size > 0
+                ? localDbs.filter((dbItem) => !cloudDeletedSet.has(dbItem.id))
+                : localDbs;
+
+            if (cloudDbs.length > 0 || filteredLocalDbs.length !== localDbs.length) {
+              const merged = mergeCloudDatabasesWithLocal(
+                filteredLocalDbs,
+                cloudDbs,
+                combinedDeletedIds
+              );
               LocalStorageManager.saveDatabases(merged);
-              callbacksRef.current.onDatabasesRestored?.(merged);
+              if (isMounted) {
+                callbacksRef.current.onDatabasesRestored?.(merged);
+              }
             }
+            lastSyncedDbSignatureRef.current = computeDatabasesSyncSignature(
+              cloudDbs,
+              cloudDeletedIds
+            );
           } catch (err) {
             console.warn('Could not load question databases from Firestore:', err);
+          } finally {
+            if (isMounted && auth.currentUser?.uid === firebaseUser.uid) {
+              setHydratedCloudUid(firebaseUser.uid);
+            }
           }
 
           // 2. If device has no local AI keys, check if an encrypted key vault exists in Firestore
           if (!hasAnyAIKey()) {
             try {
               const vault = await loadEncryptedKeysFromFirestore(firebaseUser.uid);
-              if (vault) {
+              if (vault && isMounted) {
                 callbacksRef.current.onEncryptedVaultDetected?.();
               }
             } catch (err) {
@@ -108,15 +169,42 @@ export function useUserAccount(syncData?: SyncDataPayload) {
             }
           }
         }
+      } else if (firebaseUser && firebaseUser.isAnonymous) {
+        lastAnonymousUidRef.current = firebaseUser.uid;
+        hydratedUidRef.current = null;
+        lastSyncedDbSignatureRef.current = null;
+        setHydratedCloudUid(null);
+        void upsertTelemetrySession({
+          uid: firebaseUser.uid,
+          provider: 'anonymous',
+          online: true,
+        });
       } else {
         hydratedUidRef.current = null;
-        void upsertTelemetrySession({
-          provider: 'local',
-          online: true,
+        lastSyncedDbSignatureRef.current = null;
+        setHydratedCloudUid(null);
+        void ensureTelemetryAnonymousAuth().then((anonUser) => {
+          if (!isMounted) return;
+          if (anonUser && anonUser.isAnonymous) {
+            lastAnonymousUidRef.current = anonUser.uid;
+            void upsertTelemetrySession({
+              uid: anonUser.uid,
+              provider: 'anonymous',
+              online: true,
+            });
+          } else if (!anonUser) {
+            void upsertTelemetrySession({
+              provider: 'local',
+              online: true,
+            });
+          }
         });
       }
     });
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
 
   // Background debounce sync of study progress to Firestore when user is authenticated with Google
@@ -125,10 +213,14 @@ export function useUserAccount(syncData?: SyncDataPayload) {
     if (!syncData) return;
     const { stats, srsItems, answers, bookmarks } = syncData;
 
-    if (auth.currentUser && userAccount.provider === 'google' && userAccount.isCloudSyncEnabled) {
+    if (
+      isGoogleFirebaseUser(auth.currentUser) &&
+      userAccount.provider === 'google' &&
+      userAccount.isCloudSyncEnabled
+    ) {
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
       syncTimeoutRef.current = setTimeout(() => {
-        if (auth.currentUser) {
+        if (isGoogleFirebaseUser(auth.currentUser)) {
           syncUserDataToFirestore(auth.currentUser, userAccount, {
             stats,
             srsItems,
@@ -151,26 +243,47 @@ export function useUserAccount(syncData?: SyncDataPayload) {
     syncData?.bookmarks
   ]);
 
-  // Background debounce sync of question databases to Firestore when databases change
+  // Background debounce sync of question databases to Firestore ONLY after initial cloud hydration finishes
   const dbSyncTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   useEffect(() => {
     const databases = syncData?.databases;
-    if (!databases || databases.length === 0) return;
+    if (!databases) return;
 
-    if (auth.currentUser && userAccount.provider === 'google' && userAccount.isCloudSyncEnabled) {
+    const currentUid = isGoogleFirebaseUser(auth.currentUser) ? auth.currentUser.uid : null;
+    if (
+      currentUid &&
+      hydratedCloudUid === currentUid &&
+      userAccount.provider === 'google' &&
+      userAccount.isCloudSyncEnabled
+    ) {
+      const deletedIds = LocalStorageManager.getDeletedDatabaseIds();
+      const nextSignature = computeDatabasesSyncSignature(databases, deletedIds);
+      if (lastSyncedDbSignatureRef.current === nextSignature) {
+        return;
+      }
+
       if (dbSyncTimeoutRef.current) clearTimeout(dbSyncTimeoutRef.current);
       dbSyncTimeoutRef.current = setTimeout(() => {
-        if (auth.currentUser) {
-          syncDatabasesToFirestore(auth.currentUser.uid, databases).catch((err) => {
-            console.warn('Background Firestore databases sync error:', err);
-          });
+        if (isGoogleFirebaseUser(auth.currentUser) && auth.currentUser.uid === currentUid) {
+          const freshDeletedIds = LocalStorageManager.getDeletedDatabaseIds();
+          const freshSignature = computeDatabasesSyncSignature(databases, freshDeletedIds);
+          if (lastSyncedDbSignatureRef.current === freshSignature) {
+            return;
+          }
+          syncDatabasesToFirestore(currentUid, databases, freshDeletedIds)
+            .then(() => {
+              lastSyncedDbSignatureRef.current = freshSignature;
+            })
+            .catch((err) => {
+              console.warn('Background Firestore databases sync error:', err);
+            });
         }
       }, 2500);
     }
     return () => {
       if (dbSyncTimeoutRef.current) clearTimeout(dbSyncTimeoutRef.current);
     };
-  }, [userAccount, syncData?.databases]);
+  }, [userAccount, syncData?.databases, hydratedCloudUid]);
 
   return {
     userAccount,

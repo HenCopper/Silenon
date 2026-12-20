@@ -3,9 +3,10 @@ import { StudyMode } from '../types/question';
 
 interface UseModalsOptions {
   currentMode: StudyMode;
+  externalOverlaysOpen?: boolean;
 }
 
-export function useModals({ currentMode }: UseModalsOptions) {
+export function useModals({ currentMode, externalOverlaysOpen = false }: UseModalsOptions) {
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState<boolean>(false);
   const [isDatabaseManagerOpen, setIsDatabaseManagerOpen] = useState<boolean>(false);
@@ -17,7 +18,7 @@ export function useModals({ currentMode }: UseModalsOptions) {
   const [isAdminDebugOpen, setIsAdminDebugOpen] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
 
-  // Trava de Scroll Centralizada para qualquer modal, menu ou pausa
+  // Trava de Scroll Centralizada para qualquer modal, menu, overlay externo ou pausa
   const isAnyModalOrOverlayOpen = Boolean(
     isSidebarOpen ||
     isShortcutsOpen ||
@@ -28,7 +29,8 @@ export function useModals({ currentMode }: UseModalsOptions) {
     isBYOKModalOpen ||
     isGlobalAssistantOpen ||
     isAdminDebugOpen ||
-    isPaused
+    isPaused ||
+    externalOverlaysOpen
   );
 
   useEffect(() => {
@@ -47,17 +49,19 @@ export function useModals({ currentMode }: UseModalsOptions) {
     }
   }, [isAnyModalOrOverlayOpen]);
 
-  // Base pause state whenever screen is paused or any modal is open
+  // Base pause state whenever screen is paused or any modal/overlay is open
   const isBasePaused =
     isPaused ||
     isSidebarOpen ||
     isShortcutsOpen ||
     isDatabaseManagerOpen ||
+    isAppInfoOpen ||
     isXPPerformanceOpen ||
     isUserAccountModalOpen ||
     isBYOKModalOpen ||
     isGlobalAssistantOpen ||
     isAdminDebugOpen ||
+    Boolean(externalOverlaysOpen) ||
     currentMode === 'kitchen_sink';
 
   // Mode-specific pause states
@@ -86,6 +90,7 @@ export function useModals({ currentMode }: UseModalsOptions) {
     setIsAdminDebugOpen,
     isPaused,
     setIsPaused,
+    isAnyModalOrOverlayOpen,
     isBasePaused,
     isPracticeTimerPaused,
     isErrorTimerPaused,

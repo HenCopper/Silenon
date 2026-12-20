@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { AlertCircle, RotateCcw } from 'lucide-react';
 import { acquireMediaUrl, getCachedMediaUrlSync } from '../lib/mediaWindowCache';
 import { sanitizeSvgMarkup } from '../lib/striveSvgPipeline';
 import { SmartQuestionImage } from './SmartQuestionImage';
@@ -96,6 +97,7 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
   const svgContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [trackedKey, setTrackedKey] = useState<string>(`${kind}::${url}`);
+  const [retryCount, setRetryCount] = useState<number>(0);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => getCachedMediaUrlSync(url));
   const [isLoading, setIsLoading] = useState<boolean>(() => {
     if (!url || !url.trim()) return false;
@@ -117,6 +119,7 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
   const nextKey = `${kind}::${url}`;
   if (trackedKey !== nextKey) {
     setTrackedKey(nextKey);
+    setRetryCount(0);
     const trimmed = url?.trim() || '';
     const syncHit = trimmed ? getCachedMediaUrlSync(trimmed) : null;
     const cachedSvg = kind === 'svg' && trimmed ? getCachedSvgSync(trimmed, syncHit) : null;
@@ -174,7 +177,7 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     return () => {
       active = false;
     };
-  }, [url]);
+  }, [url, retryCount]);
 
   useEffect(() => {
     let active = true;
@@ -202,7 +205,13 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     preloadSvgMarkup(resolvedUrl, url)
       .then((normalized) => {
         if (!active) return;
-        setSvgMarkup(normalized);
+        if (normalized) {
+          setSvgMarkup(normalized);
+          setHasError(false);
+        } else {
+          setSvgMarkup(null);
+          setHasError(true);
+        }
       })
       .finally(() => {
         if (active) {
@@ -213,7 +222,7 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     return () => {
       active = false;
     };
-  }, [kind, resolvedUrl, url]);
+  }, [kind, resolvedUrl, url, retryCount]);
 
   // Trace-by-trace SVG animation (< 500ms total: max 350ms staggered delay + 120ms duration = 470ms)
   useLayoutEffect(() => {
@@ -280,11 +289,19 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     };
   }, [kind, svgMarkup, url, resolvedUrl]);
 
+  const handleRetryLoad = () => {
+    if (url) svgMarkupCache.delete(url);
+    if (resolvedUrl) svgMarkupCache.delete(resolvedUrl);
+    setHasError(false);
+    setSvgMarkup(null);
+    setRetryCount((prev) => prev + 1);
+  };
+
   if (!url || !url.trim()) return null;
 
   if (isLoading || (kind === 'svg' && isSvgLoading)) {
     return (
-      <div className="w-full py-6 px-4 rounded-lg bg-surface-subtle border border-border flex items-center justify-center text-xs text-muted animate-pulse">
+      <div className="w-full py-6 px-4 rounded-control bg-surface-subtle border border-border flex items-center justify-center text-xs text-muted animate-pulse motion-reduce:animate-none">
         Carregando mídia...
       </div>
     );
@@ -292,8 +309,29 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
 
   if (hasError || (!resolvedUrl && !svgMarkup)) {
     return (
-      <div className="w-full py-3 px-4 rounded-lg bg-surface-subtle border border-border text-xs text-muted italic text-center">
-        {alt || 'Mídia indisponível no pacote local.'}
+      <div
+        role="alert"
+        className="w-full py-4 px-4 rounded-control bg-danger-bg/40 border border-danger-border text-xs text-center space-y-2.5"
+      >
+        <div className="inline-flex items-center justify-center gap-1.5 text-danger font-medium">
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Falha ao carregar mídia da questão.</span>
+        </div>
+        {alt && (
+          <p className="text-[11px] text-secondary leading-relaxed max-w-md mx-auto">
+            Descrição: {alt}
+          </p>
+        )}
+        <div>
+          <button
+            type="button"
+            onClick={handleRetryLoad}
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover text-primary border border-border text-xs font-medium transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Recarregar mídia</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -301,7 +339,14 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
   if (kind === 'audio' && resolvedUrl) {
     return (
       <div className={`w-full space-y-1.5 ${className || ''}`}>
-        <audio controls preload="metadata" className="w-full" src={resolvedUrl} />
+        <audio
+          key={`${resolvedUrl}::${retryCount}`}
+          controls
+          preload="metadata"
+          className="w-full"
+          src={resolvedUrl}
+          onError={() => setHasError(true)}
+        />
         {alt && <p className="text-xs text-muted italic text-center">{alt}</p>}
       </div>
     );
@@ -311,11 +356,13 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     return (
       <div className={`w-full space-y-1.5 ${className || ''}`}>
         <video
+          key={`${resolvedUrl}::${retryCount}`}
           controls
           playsInline
           preload="metadata"
-          className="w-full max-h-96 rounded-lg bg-canvas border border-border"
+          className="w-full max-h-96 rounded-control bg-canvas border border-border"
           src={resolvedUrl}
+          onError={() => setHasError(true)}
         />
         {alt && <p className="text-xs text-muted italic text-center">{alt}</p>}
       </div>
@@ -326,7 +373,7 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
     return (
       <div
         ref={svgContainerRef}
-        key={`${url}::${resolvedUrl || ''}`}
+        key={`${url}::${resolvedUrl || ''}::${retryCount}`}
         role="img"
         aria-label={alt || 'Figura vetorial da questão'}
         className={`w-full flex items-center justify-center bg-transparent text-primary theme-text-primary [&_svg]:w-full [&_svg]:h-auto [&_svg]:max-h-96 [&_svg]:mx-auto [&_svg]:block ${className || ''}`}
@@ -339,11 +386,13 @@ export const QuestionMediaRenderer: React.FC<QuestionMediaRendererProps> = ({
 
   return (
     <SmartQuestionImage
+      key={`${resolvedUrl}::${retryCount}`}
       src={resolvedUrl}
       alt={alt || undefined}
       source={source || undefined}
       className={className}
       lazy={lazy}
+      onError={() => setHasError(true)}
     />
   );
 };

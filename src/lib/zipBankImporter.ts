@@ -4,6 +4,7 @@ import { buildIdbMediaUrl, deleteDatabaseMedia, normalizeMediaPath, saveMediaBlo
 import { normalizeQuestionToSchemaV2 } from './schemaV2Migrator';
 import { beginDebugOperation, endDebugOperation, recordAppHealthIssue } from './debugMonitor';
 import { resolveQuestionLanguageOption } from './questionLanguage';
+import { sanitizeSvgMarkup } from './striveSvgPipeline';
 
 export { resolveQuestionLanguageOption };
 
@@ -515,7 +516,10 @@ function mapPortugueseQuestaoJsonToQuestion(
       exam_board: String(raw.banca ?? raw.metadata?.exam_board ?? manifestDefaults?.exam_board ?? 'Geral'),
       institution: String(raw.instituicao ?? raw.metadata?.institution ?? manifestDefaults?.institution ?? 'Fonte / Origem'),
       exam_name: String(raw.prova ?? raw.metadata?.exam_name ?? manifestDefaults?.exam_name ?? 'Estudo Geral'),
-      year: Number(raw.ano ?? raw.metadata?.year ?? manifestDefaults?.year ?? new Date().getFullYear()),
+      year: (() => {
+        const candidate = Number(raw.ano ?? raw.metadata?.year ?? manifestDefaults?.year);
+        return Number.isInteger(candidate) && candidate > 0 ? candidate : 0;
+      })(),
       role: String(raw.cargo ?? raw.metadata?.role ?? manifestDefaults?.role ?? 'Geral'),
       language: String(raw.idioma ?? raw.metadata?.language ?? manifestDefaults?.language ?? 'pt-BR'),
       ...(language_option ? { language_option } : {}),
@@ -646,6 +650,18 @@ function rewriteRootQuestionBankMedia(
   return normalized;
 }
 
+const MAX_ZIP_ENTRIES = 5000;
+const MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024; // 200 MiB total uncompressed ceiling
+const MAX_SINGLE_ZIP_ENTRY_BYTES = 50 * 1024 * 1024; // 50 MiB per entry ceiling
+const MEDIA_BATCH_MAX_ITEMS = 8;
+const MEDIA_BATCH_MAX_BYTES = 6 * 1024 * 1024; // 6 MiB per IndexedDB batch flush
+
+function getDeclaredUncompressedSize(zipObj: JSZip.JSZipObject): number {
+  const internalData = (zipObj as unknown as { _data?: { uncompressedSize?: number } })._data;
+  const size = internalData?.uncompressedSize;
+  return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 0;
+}
+
 export async function importQuestionBankFromZip(file: File): Promise<ImportedZipBankResult> {
   const opId = `zip_import_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   beginDebugOperation(opId, `zipBankImporter: ${file?.name || 'pacote.zip'}`);
@@ -663,6 +679,45 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       if (k.startsWith('__MACOSX/') || k.includes('/._') || k.endsWith('.DS_Store')) return false;
       return true;
     });
+
+    // Zip-bomb guard: validate entry count and declared uncompressed size BEFORE extracting anything
+    if (rawEntryKeys.length > MAX_ZIP_ENTRIES) {
+      throw new Error(
+        `O arquivo ZIP contém arquivos demais (${rawEntryKeys.length} entradas; máximo permitido: ${MAX_ZIP_ENTRIES}).`
+      );
+    }
+
+    let declaredTotalUncompressedBytes = 0;
+    for (const key of rawEntryKeys) {
+      const entrySize = getDeclaredUncompressedSize(zip.files[key]);
+      if (entrySize > MAX_SINGLE_ZIP_ENTRY_BYTES) {
+        throw new Error(
+          `Um arquivo interno do ZIP excede o limite máximo permitido (${Math.round(MAX_SINGLE_ZIP_ENTRY_BYTES / (1024 * 1024))} MB).`
+        );
+      }
+      declaredTotalUncompressedBytes += entrySize;
+      if (declaredTotalUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `O arquivo ZIP excede o tamanho descomprimido máximo permitido (${Math.round(MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024))} MB).`
+        );
+      }
+    }
+
+    // Track real extracted bytes as well so spoofed ZIP headers cannot bypass the ceiling
+    let actualExtractedBytes = 0;
+    const accountExtractedBytes = (bytes: number) => {
+      if (bytes > MAX_SINGLE_ZIP_ENTRY_BYTES) {
+        throw new Error(
+          `Um arquivo interno do ZIP excede o limite máximo permitido (${Math.round(MAX_SINGLE_ZIP_ENTRY_BYTES / (1024 * 1024))} MB).`
+        );
+      }
+      actualExtractedBytes += bytes;
+      if (actualExtractedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `O conteúdo extraído do ZIP excedeu o limite máximo permitido (${Math.round(MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024))} MB).`
+        );
+      }
+    };
 
     // Detect if all files share a single top-level directory prefix (e.g., "enem_2025/manifest.json")
     let commonRootPrefix = '';
@@ -696,8 +751,12 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
     if (manifestObj) {
       try {
         const text = await manifestObj.async('string');
+        accountExtractedBytes(text.length);
         manifest = JSON.parse(text);
       } catch (e) {
+        if (e instanceof Error && e.message.includes('limite máximo permitido')) {
+          throw e;
+        }
         console.warn('[zipBankImporter] Aviso ao ler manifest.json:', e);
       }
     }
@@ -719,6 +778,7 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
         const folderPath = relPath.slice(0, relPath.lastIndexOf('/'));
         try {
           const jsonText = await zipObj.async('string');
+          accountExtractedBytes(jsonText.length);
           const rawQuestao = JSON.parse(jsonText);
           if (
             rawQuestao &&
@@ -738,6 +798,9 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
           );
           questions.push(mapped);
         } catch (err) {
+          if (err instanceof Error && err.message.includes('limite máximo permitido')) {
+            throw err;
+          }
           console.warn(`[zipBankImporter] Erro ao processar ${relPath}:`, err);
         }
       }
@@ -751,6 +814,7 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
 
       if (rootBankObj) {
         const jsonText = await rootBankObj.async('string');
+        accountExtractedBytes(jsonText.length);
         const parsed = JSON.parse(jsonText);
         const list = Array.isArray(parsed)
           ? parsed
@@ -799,9 +863,9 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       );
     }
 
-    // 3. Extract and store media blobs in IndexedDB in incremental batches of 20 items
-    const MEDIA_BATCH_SIZE = 20;
+    // 3. Extract and store media blobs in IndexedDB in byte-bounded incremental batches without duplicating buffers
     const mediaEntries: Array<{ path: string; blob: Blob; mimeType: string }> = [];
+    let pendingBatchBytes = 0;
     let mediaProcessedCount = 0;
     for (const [relPath, zipObj] of relativeToZipObject.entries()) {
       const ext = getFileExtension(relPath);
@@ -809,22 +873,44 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       if (!mimeType) continue;
 
       mediaProcessedCount++;
-      if (mediaProcessedCount % 15 === 0) {
+      if (mediaProcessedCount % 10 === 0) {
         await yieldToMainThread();
       }
 
-      const rawBlob = await zipObj.async('blob');
-      const typedBlob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
+      let typedBlob: Blob;
+      if (ext === 'svg' || mimeType === 'image/svg+xml') {
+        const rawSvgText = await zipObj.async('string');
+        accountExtractedBytes(rawSvgText.length);
+        const sanitizedSvg = sanitizeSvgMarkup(rawSvgText);
+        if (!sanitizedSvg) {
+          console.warn(`[zipBankImporter] SVG inseguro ou inválido ignorado: ${relPath}`);
+          continue;
+        }
+        typedBlob = new Blob([sanitizedSvg], { type: 'image/svg+xml' });
+      } else {
+        const rawBlob = await zipObj.async('blob');
+        accountExtractedBytes(rawBlob.size);
+        // Zero-copy MIME re-typing via Blob.prototype.slice avoids duplicating binary buffers in RAM
+        typedBlob =
+          rawBlob.type === mimeType
+            ? rawBlob
+            : typeof rawBlob.slice === 'function'
+              ? rawBlob.slice(0, rawBlob.size, mimeType)
+              : new Blob([rawBlob], { type: mimeType });
+      }
+
       mediaEntries.push({
         path: relPath,
         blob: typedBlob,
         mimeType,
       });
+      pendingBatchBytes += typedBlob.size;
 
-      if (mediaEntries.length >= MEDIA_BATCH_SIZE) {
+      if (mediaEntries.length >= MEDIA_BATCH_MAX_ITEMS || pendingBatchBytes >= MEDIA_BATCH_MAX_BYTES) {
         mediaWrittenToIdb = true;
         await saveMediaBlobsBatch(databaseId, mediaEntries);
         mediaEntries.length = 0;
+        pendingBatchBytes = 0;
       }
     }
 
@@ -832,6 +918,7 @@ export async function importQuestionBankFromZip(file: File): Promise<ImportedZip
       mediaWrittenToIdb = true;
       await saveMediaBlobsBatch(databaseId, mediaEntries);
       mediaEntries.length = 0;
+      pendingBatchBytes = 0;
     }
 
     const fallbackName = file.name.replace(/\.(zip|json)$/i, '');

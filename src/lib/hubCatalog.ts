@@ -18,8 +18,32 @@ export interface HubCatalogItem {
   sourceUrl?: string;
 }
 
+const HUB_CATALOG_TIMEOUT_MS = 10_000;
+
 export async function fetchHubCatalog(signal?: AbortSignal): Promise<HubCatalogItem[]> {
-  const response = await fetch(HUB_CATALOG_URL, { cache: 'no-cache', signal });
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), HUB_CATALOG_TIMEOUT_MS);
+
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      globalThis.clearTimeout(timeoutId);
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(HUB_CATALOG_URL, { cache: 'no-cache', signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
   if (!response.ok) {
     throw new Error(`Não foi possível carregar o catálogo (HTTP ${response.status}).`);
   }
@@ -39,9 +63,17 @@ export async function fetchHubCatalog(signal?: AbortSignal): Promise<HubCatalogI
     )
     .map((item) => {
       const rawUrl = item.zipUrl.trim();
-      const resolvedZipUrl = /^https?:\/\//i.test(rawUrl)
-        ? rawUrl
-        : new URL(rawUrl, HUB_CATALOG_URL).href;
+      let resolvedZipUrl = '';
+      try {
+        const parsedUrl = /^https?:\/\//i.test(rawUrl)
+          ? new URL(rawUrl)
+          : new URL(rawUrl, HUB_CATALOG_URL);
+        if (parsedUrl.protocol === 'https:') {
+          resolvedZipUrl = parsedUrl.href;
+        }
+      } catch {
+        resolvedZipUrl = '';
+      }
       const normalizedVersion =
         typeof item.version === 'string' && item.version.trim()
           ? item.version.trim()
@@ -53,7 +85,8 @@ export async function fetchHubCatalog(signal?: AbortSignal): Promise<HubCatalogI
         ...(normalizedVersion ? { version: normalizedVersion } : {}),
         zipUrl: resolvedZipUrl,
       };
-    });
+    })
+    .filter((item) => item.zipUrl.startsWith('https://'));
 }
 
 export function extractFilenameFromUrl(url: string): string {
@@ -74,6 +107,19 @@ function detectExamDay(text: string, explicitDay?: number): 1 | 2 | null {
   return null;
 }
 
+type ExamEdition = 'ppl' | 'reaplicacao' | 'digital' | 'regular';
+
+function detectExamEdition(text: string): ExamEdition {
+  const lower = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/\bppl\b/.test(lower)) return 'ppl';
+  if (/\breaplicacao\b|\b2a?\s*aplicacao\b|\bsegunda\s*aplicacao\b/.test(lower)) return 'reaplicacao';
+  if (/\bdigital\b/.test(lower)) return 'digital';
+  return 'regular';
+}
+
 export function findInstalledDatabaseForCatalogItem(
   item: HubCatalogItem,
   databases: QuestionDatabase[]
@@ -82,10 +128,9 @@ export function findInstalledDatabaseForCatalogItem(
   const targetFilename = extractFilenameFromUrl(item.zipUrl).trim().toLowerCase();
   const targetStem = targetFilename.replace(/\.zip$/i, '');
   const targetTitleLower = item.title.trim().toLowerCase();
-  const targetDay = detectExamDay(
-    `${targetId} ${targetTitleLower} ${targetFilename}`,
-    item.day
-  );
+  const targetSignature = `${targetId} ${targetTitleLower} ${targetFilename}`;
+  const targetDay = detectExamDay(targetSignature, item.day);
+  const targetEdition = detectExamEdition(targetSignature);
 
   return databases.find((db) => {
     if (!db) return false;
@@ -110,9 +155,12 @@ export function findInstalledDatabaseForCatalogItem(
     ) {
       const dbRefCode = String(db.questions?.[0]?.metadata?.reference_code || '');
       const dbExamName = String(db.questions?.[0]?.metadata?.exam_name || '');
-      const dbDay = detectExamDay(
-        `${dbIdLower} ${dbNameLower} ${dbFilenameLower} ${dbRefCode} ${dbExamName}`
-      );
+      const dbSignature = `${dbIdLower} ${dbNameLower} ${dbFilenameLower} ${dbRefCode} ${dbExamName}`;
+      const dbEdition = detectExamEdition(dbSignature);
+      if (dbEdition !== targetEdition) {
+        return false;
+      }
+      const dbDay = detectExamDay(dbSignature);
       if (targetDay !== null && dbDay !== null) {
         return targetDay === dbDay;
       }

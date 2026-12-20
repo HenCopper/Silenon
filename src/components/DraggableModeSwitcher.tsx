@@ -109,10 +109,9 @@ export const DraggableModeSwitcher: React.FC<DraggableModeSwitcherProps> = ({
       stopPointerDownPropagation={true}
       useFadeOpacity={true}
       title={title}
-      containerClassName={`relative flex items-center w-full select-none touch-none ${
+      containerClassName={`relative flex items-center w-full select-none touch-none shadow-inner ${
         isBottomBar ? 'p-0.5 rounded-card theme-card-subtle' : 'p-1 rounded-card theme-card-subtle'
       }`}
-      containerStyle={{ boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.05)' }}
       indicatorClassName="absolute bg-surface text-primary theme-text-primary shadow-xs border border-border/70 pointer-events-none rounded-control"
       buttonClassName={(isActive) =>
         isBottomBar

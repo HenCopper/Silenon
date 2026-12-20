@@ -34,12 +34,9 @@ service cloud.firestore {
     }
 
     function isValidTelemetryUidAndProvider(data) {
-      return data.provider is string && data.provider in ['google', 'local']
-        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
-        && (
-          (data.uid == 'anon' && data.provider == 'local')
-          || (isSignedIn() && data.uid == request.auth.uid)
-        );
+      return isSignedIn()
+        && data.provider is string && data.provider in ['google', 'anonymous', 'local']
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() > 0 && data.uid.size() <= 128;
     }
 
     function isValidTelemetrySession(data, sessionId) {
@@ -62,8 +59,8 @@ service cloud.firestore {
         && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'desktop']))
         && (!('isPwa' in data) || (data.isPwa is bool))
         && data.online is bool
-        && data.startedAt is number && data.startedAt > 0
-        && data.lastSeenAt is number && data.lastSeenAt > 0
+        && data.startedAt is number && data.startedAt > 0 && data.startedAt <= 9999999999999
+        && data.lastSeenAt is number && data.lastSeenAt > 0 && data.lastSeenAt <= 9999999999999
         && isValidDateKey(data.dateKey)
         && data.userAgent is string && data.userAgent.size() <= 300
         && data.path is string && data.path.size() <= 120;
@@ -76,13 +73,22 @@ service cloud.firestore {
           'simuladosCompleted', 'quatUses', 'striveUses', 'lastEventAt'
         ])
         && data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey)
-        && data.lastEventAt is number && data.lastEventAt > 0
-        && (!('appOpens' in data) || (data.appOpens is number && data.appOpens >= 0))
-        && (!('googleLogins' in data) || (data.googleLogins is number && data.googleLogins >= 0))
-        && (!('questionsAnswered' in data) || (data.questionsAnswered is number && data.questionsAnswered >= 0))
-        && (!('simuladosCompleted' in data) || (data.simuladosCompleted is number && data.simuladosCompleted >= 0))
-        && (!('quatUses' in data) || (data.quatUses is number && data.quatUses >= 0))
-        && (!('striveUses' in data) || (data.striveUses is number && data.striveUses >= 0));
+        && data.lastEventAt is number && data.lastEventAt > 0 && data.lastEventAt <= 9999999999999
+        && (!('appOpens' in data) || (data.appOpens is number && data.appOpens >= 0 && data.appOpens <= 100000000))
+        && (!('googleLogins' in data) || (data.googleLogins is number && data.googleLogins >= 0 && data.googleLogins <= 100000000))
+        && (!('questionsAnswered' in data) || (data.questionsAnswered is number && data.questionsAnswered >= 0 && data.questionsAnswered <= 100000000))
+        && (!('simuladosCompleted' in data) || (data.simuladosCompleted is number && data.simuladosCompleted >= 0 && data.simuladosCompleted <= 100000000))
+        && (!('quatUses' in data) || (data.quatUses is number && data.quatUses >= 0 && data.quatUses <= 100000000))
+        && (!('striveUses' in data) || (data.striveUses is number && data.striveUses >= 0 && data.striveUses <= 100000000));
+    }
+
+    function isValidInitialDailyCounter(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0 && data[field] <= 100);
+    }
+
+    function isMonotonicDailyCounter(field) {
+      return (!(field in existing()) && (!(field in incoming()) || (incoming()[field] is number && incoming()[field] >= 0 && incoming()[field] <= 100)))
+        || (field in existing() && field in incoming() && incoming()[field] is number && existing()[field] is number && incoming()[field] >= existing()[field] && incoming()[field] <= existing()[field] + 100);
     }
 
     function isValidTelemetryEvent(data, eventId) {
@@ -96,7 +102,7 @@ service cloud.firestore {
         ])
         && data.eventId is string && data.eventId == eventId && data.eventId.size() <= 128
         && data.type is string && data.type in [
-          'app_open', 'google_login', 'question_answered',
+          'app_open', 'google_login', 'identity_link', 'question_answered',
           'simulado_completed', 'quat_used', 'strive_used',
           'mode_view', 'ai_model_error', 'feature_used', 'app_crash'
         ]
@@ -106,7 +112,24 @@ service cloud.firestore {
         && isValidTelemetryUidAndProvider(data)
         && (!('userHash' in data) || (data.userHash is string && data.userHash.size() > 0 && data.userHash.size() <= 32))
         && data.detail is string && data.detail.size() <= 240
-        && data.createdAt is number && data.createdAt > 0
+        && data.createdAt is number && data.createdAt > 0 && data.createdAt <= 9999999999999
+        && isValidDateKey(data.dateKey);
+    }
+
+    function isValidTelemetryIdentityLink(data, linkId) {
+      return isSignedIn()
+        && data.keys().hasAll(['linkId', 'visitorId', 'googleUid', 'uid', 'linkedAt', 'dateKey'])
+        && data.keys().hasOnly([
+          'linkId', 'visitorId', 'googleUid', 'uid',
+          'previousAnonymousUid', 'userHash', 'linkedAt', 'dateKey'
+        ])
+        && data.linkId is string && data.linkId == linkId && data.linkId.size() > 0 && data.linkId.size() <= 128
+        && data.visitorId is string && data.visitorId.size() > 0 && data.visitorId.size() <= 128
+        && data.googleUid is string && data.googleUid == request.auth.uid && data.googleUid.size() > 0 && data.googleUid.size() <= 128
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() > 0 && data.uid.size() <= 128
+        && (!('previousAnonymousUid' in data) || (data.previousAnonymousUid is string && data.previousAnonymousUid.size() <= 128))
+        && (!('userHash' in data) || (data.userHash is string && data.userHash.size() > 0 && data.userHash.size() <= 32))
+        && data.linkedAt is number && data.linkedAt > 0 && data.linkedAt <= 9999999999999
         && isValidDateKey(data.dateKey);
     }
 
@@ -145,6 +168,7 @@ service cloud.firestore {
           'totalChunks',
           'payload',
           'databaseIds',
+          'deletedDatabaseIds',
           'chunkCounts',
           'saltB64',
           'ivB64',
@@ -162,6 +186,7 @@ service cloud.firestore {
         && (!('totalChunks' in data) || (data.totalChunks is number && data.totalChunks >= 1))
         && (!('payload' in data) || (data.payload is string && data.payload.size() <= 900000))
         && (!('databaseIds' in data) || (data.databaseIds is list && data.databaseIds.size() <= 200 && (data.databaseIds.size() == 0 || data.databaseIds[0] is string)))
+        && (!('deletedDatabaseIds' in data) || (data.deletedDatabaseIds is list && data.deletedDatabaseIds.size() <= 200 && (data.deletedDatabaseIds.size() == 0 || data.deletedDatabaseIds[0] is string)))
         && (!('chunkCounts' in data) || data.chunkCounts is map)
         && (!('saltB64' in data) || (data.saltB64 is string && data.saltB64.size() <= 512))
         && (!('ivB64' in data) || (data.ivB64 is string && data.ivB64.size() <= 512))
@@ -191,25 +216,70 @@ service cloud.firestore {
       allow read, update, delete: if false;
     }
 
-    // Live Telemetry Sessions (writeable by app clients, readable ONLY by admin)
+    // Live Telemetry Sessions (writeable ONLY by authenticated Google or Anonymous users for their own session, readable ONLY by admin)
     match /telemetry_sessions/{sessionId} {
       allow get, list: if isAdmin();
-      allow create, update: if isValidId(sessionId) && isValidTelemetrySession(incoming(), sessionId);
+      allow create: if isSignedIn() && isValidId(sessionId) && isValidTelemetrySession(incoming(), sessionId);
+      allow update: if isSignedIn()
+        && isValidId(sessionId)
+        && isValidTelemetrySession(incoming(), sessionId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().sessionId == existing().sessionId
+        && incoming().visitorId == existing().visitorId
+        && incoming().startedAt == existing().startedAt;
       allow delete: if false;
     }
 
-    // Daily Telemetry Aggregates (incrementable by app clients, readable ONLY by admin)
+    // Daily Telemetry Aggregates (monotonic increments ONLY by authenticated users, readable ONLY by admin)
     match /telemetry_daily/{dateKey} {
       allow get, list: if isAdmin();
-      allow create, update: if isValidDateKey(dateKey) && isValidTelemetryDaily(incoming(), dateKey);
+      allow create: if isSignedIn()
+        && isValidDateKey(dateKey)
+        && isValidTelemetryDaily(incoming(), dateKey)
+        && isValidInitialDailyCounter(incoming(), 'appOpens')
+        && isValidInitialDailyCounter(incoming(), 'googleLogins')
+        && isValidInitialDailyCounter(incoming(), 'questionsAnswered')
+        && isValidInitialDailyCounter(incoming(), 'simuladosCompleted')
+        && isValidInitialDailyCounter(incoming(), 'quatUses')
+        && isValidInitialDailyCounter(incoming(), 'striveUses');
+      allow update: if isSignedIn()
+        && isValidDateKey(dateKey)
+        && isValidTelemetryDaily(incoming(), dateKey)
+        && incoming().dateKey == existing().dateKey
+        && isMonotonicDailyCounter('appOpens')
+        && isMonotonicDailyCounter('googleLogins')
+        && isMonotonicDailyCounter('questionsAnswered')
+        && isMonotonicDailyCounter('simuladosCompleted')
+        && isMonotonicDailyCounter('quatUses')
+        && isMonotonicDailyCounter('striveUses');
       allow delete: if false;
     }
 
-    // Live Telemetry Events Stream (append-only from app clients, readable ONLY by admin)
+    // Live Telemetry Events Stream (append-only from authenticated app clients, readable ONLY by admin)
     match /telemetry_events/{eventId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(eventId) && isValidTelemetryEvent(incoming(), eventId);
+      allow create: if isSignedIn() && isValidId(eventId) && isValidTelemetryEvent(incoming(), eventId);
       allow update, delete: if false;
+    }
+
+    // Explicit visitorId -> googleUid identity links (writeable ONLY by non-anonymous Google users for their own UID, readable ONLY by admin)
+    match /telemetry_identity_links/{linkId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && isValidId(linkId)
+        && isValidTelemetryIdentityLink(incoming(), linkId);
+      allow update: if isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && isValidId(linkId)
+        && isValidTelemetryIdentityLink(incoming(), linkId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().googleUid == existing().googleUid
+        && incoming().visitorId == existing().visitorId
+        && incoming().linkId == existing().linkId;
+      allow delete: if false;
     }
 
     // User Profile Document

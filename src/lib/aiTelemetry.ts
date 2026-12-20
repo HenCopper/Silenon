@@ -480,9 +480,10 @@ if (typeof window !== 'undefined') {
       }
 
       try {
-        const origConsoleError = console.error.bind(console);
-        console.error = (...args: any[]) => {
-          origConsoleError(...args);
+        if (!winAny.__silenonConsoleErrorSubscribers) {
+          winAny.__silenonConsoleErrorSubscribers = new Map<string, (args: unknown[]) => void>();
+        }
+        winAny.__silenonConsoleErrorSubscribers.set('aiTelemetry', (args: unknown[]) => {
           try {
             const formatted = args
               .map((arg) => {
@@ -524,7 +525,22 @@ if (typeof window !== 'undefined') {
           } catch {
             // Ignore logging recursion errors
           }
-        };
+        });
+
+        if (!winAny.__silenonConsoleErrorWrapped) {
+          winAny.__silenonConsoleErrorWrapped = true;
+          const origConsoleError = console.error.bind(console);
+          console.error = (...args: unknown[]) => {
+            origConsoleError(...args);
+            winAny.__silenonConsoleErrorSubscribers?.forEach((cb: (a: unknown[]) => void) => {
+              try {
+                cb(args);
+              } catch {
+                // Ignore subscriber errors
+              }
+            });
+          };
+        }
       } catch {
         // Ignore read-only console environments
       }
@@ -934,6 +950,29 @@ export function mapToStudentFriendlyError(rawError: unknown): StudentFriendlyErr
     title = 'Sinal Perdido';
     message = 'A conexão demorou para responder. Verifique sua internet e tente de novo.';
   } else if (
+    lower.includes('dados suficientes') ||
+    lower.includes('histórico suficiente') ||
+    lower.includes('poucos dados') ||
+    lower.includes('insuficiente') ||
+    lower.includes('insufficient data')
+  ) {
+    code = 'SLN-07';
+    title = 'Dados Insuficientes';
+    message = 'Resolva mais algumas questões ou interações antes de gerar esta análise.';
+  } else if (
+    lower.includes('json') ||
+    lower.includes('parse') ||
+    lower.includes('sintaxe') ||
+    lower.includes('malformad') ||
+    lower.includes('truncad') ||
+    lower.includes('unexpected token') ||
+    lower.includes('incomplet') ||
+    lower.includes('resposta vazia')
+  ) {
+    code = 'SLN-06';
+    title = 'Resposta Incompleta';
+    message = 'A resposta voltou incompleta desta vez. Tente enviar novamente.';
+  } else if (
     lower.includes('live api') ||
     lower.includes('audiobase64') ||
     lower.includes('síntese de voz') ||
@@ -954,7 +993,7 @@ export function mapToStudentFriendlyError(rawError: unknown): StudentFriendlyErr
     code,
     title,
     message,
-    displayText: `${title} (${code}) — ${message}`,
+    displayText: `${title} (${code}): ${message}`,
     rawDetail,
   };
 }

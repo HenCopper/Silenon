@@ -115,6 +115,7 @@ export async function saveMediaBlobsBatch(
     });
   } catch (err) {
     console.warn('[mediaBlobStorage] Erro ao salvar blobs de mídia:', err);
+    throw err instanceof Error ? err : new Error(String(err || 'Falha ao salvar lote de mídias no IndexedDB.'));
   }
 }
 

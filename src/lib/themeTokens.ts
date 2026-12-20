@@ -70,8 +70,8 @@ export const THEME_DESIGN_TOKENS: Record<ThemeMode, ThemeTokenSet> = {
     successBorder: 'rgba(16, 185, 129, 0.35)',
     successText: '#065f46',
     successContrast: '#ffffff',
-    dangerBg: 'rgba(244, 63, 94, 0.10)',
-    dangerBorder: 'rgba(244, 63, 94, 0.35)',
+    dangerBg: 'rgba(225, 29, 72, 0.10)',
+    dangerBorder: 'rgba(225, 29, 72, 0.35)',
     dangerText: '#9f1239',
     dangerContrast: '#ffffff',
     warningBg: 'rgba(180, 83, 9, 0.08)',
@@ -166,9 +166,9 @@ export const THEME_DESIGN_TOKENS: Record<ThemeMode, ThemeTokenSet> = {
     successBorder: 'rgba(16, 185, 129, 0.35)',
     successText: '#6ee7b7',
     successContrast: '#ffffff',
-    dangerBg: 'rgba(244, 63, 94, 0.15)',
-    dangerBorder: 'rgba(244, 63, 94, 0.35)',
-    dangerText: '#fda4af',
+    dangerBg: 'rgba(239, 68, 68, 0.18)',
+    dangerBorder: 'rgba(239, 68, 68, 0.45)',
+    dangerText: '#f87171',
     dangerContrast: '#ffffff',
     warningBg: 'rgba(245, 158, 11, 0.12)',
     warningBorder: 'rgba(245, 158, 11, 0.35)',
@@ -176,37 +176,3 @@ export const THEME_DESIGN_TOKENS: Record<ThemeMode, ThemeTokenSet> = {
     warningContrast: '#ffffff',
   },
 };
-
-/**
- * Standard semantic CSS class composites for rapid, zero-error UI development.
- * Using these means you never have to specify individual colors or dark: prefixes.
- */
-export const ThemeClasses = {
-  // Surfaces
-  card: 'theme-card',
-  cardSubtle: 'theme-card-subtle',
-  modal: 'theme-modal',
-  input: 'theme-input',
-
-  // Buttons
-  btnAccent: 'theme-btn-accent',
-  btnSecondary: 'theme-btn-secondary',
-  btnGhost: 'theme-btn-ghost',
-
-  // Badges & Chips
-  badgeAccent: 'theme-badge-accent',
-  badgeSubtle: 'theme-badge-subtle',
-  chipActive: 'theme-chip-active',
-  chipInactive: 'theme-chip-inactive',
-
-  // Typography
-  textPrimary: 'theme-text-primary',
-  textSecondary: 'theme-text-secondary',
-  textMuted: 'theme-text-muted',
-
-  // Options (Questions)
-  optionDefault: 'theme-option-default',
-  optionSelected: 'theme-option-selected',
-  optionCorrect: 'theme-option-correct',
-  optionWrong: 'theme-option-wrong',
-} as const;

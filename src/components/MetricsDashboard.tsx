@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import { UserStatistics, SRSItem, Question, UserAnswerRecord } from '../types/question';
 import {
   BarChart3,
@@ -53,11 +54,14 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
 }) => {
   const [hoveredMasteryId, setHoveredMasteryId] = useState<MasteryTierId | null>(null);
   const [subjectSort, setSubjectSort] = useState<SubjectSortMode>('lowest');
+  const prefersReducedMotion = Boolean(useReducedMotion());
 
   const uniqueQuestions = useMemo(() => deduplicateQuestions(questions), [questions]);
 
   const totalAnswered = stats?.total_answered || 0;
   const totalCorrect = stats?.total_correct || 0;
+  const streakDays =
+    typeof stats?.streak_days === 'number' && stats.streak_days >= 0 ? stats.streak_days : 0;
   const accuracy =
     totalAnswered > 0 ? Math.round((totalCorrect / totalAnswered) * 100) : 0;
 
@@ -253,15 +257,10 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
           </div>
           <div className="relative z-10">
             <div className="text-2xl sm:text-3xl md:text-2xl lg:text-3xl xl:text-4xl font-extrabold text-primary theme-text-primary tracking-tight tabular-nums">
-              {(stats?.streak_days ?? 1) === 1
-                ? '1 dia'
-                : `${stats?.streak_days ?? 1} dias`}
+              {streakDays === 1 ? '1 dia' : `${streakDays} dias`}
             </div>
-            <div className="text-[11px] sm:text-xs text-muted theme-text-muted mt-0.5 sm:mt-1 font-medium truncate tabular-nums">
-              Recorde:{' '}
-              {(stats?.streak_days ?? 1) === 1
-                ? '1 dia'
-                : `${stats?.streak_days ?? 1} dias`}
+            <div className="text-[11px] sm:text-xs text-muted theme-text-muted mt-0.5 sm:mt-1 font-medium truncate">
+              {streakDays > 0 ? 'Dias seguidos de estudo' : 'Resolva hoje para iniciar'}
             </div>
           </div>
         </div>
@@ -363,12 +362,9 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
             return (
               <div
                 key={tier.id}
-                tabIndex={0}
                 onMouseEnter={() => setHoveredMasteryId(tier.id)}
                 onMouseLeave={() => setHoveredMasteryId(null)}
-                onFocus={() => setHoveredMasteryId(tier.id)}
-                onBlur={() => setHoveredMasteryId(null)}
-                className={`py-2.5 px-2 -mx-2 rounded-control flex items-center justify-between gap-3 text-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                className={`py-2.5 px-2 -mx-2 rounded-control flex items-center justify-between gap-3 text-xs transition-colors ${
                   isHovered ? 'bg-surface-subtle/80' : ''
                 }`}
               >
@@ -465,7 +461,16 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
               : 'bg-danger';
 
             return (
-              <div key={row.subject} className="py-3 space-y-2">
+              <motion.div
+                key={row.subject}
+                layout={prefersReducedMotion ? false : 'position'}
+                transition={
+                  prefersReducedMotion
+                    ? { duration: 0 }
+                    : { type: 'spring', stiffness: 420, damping: 34, mass: 0.85 }
+                }
+                className="py-3 space-y-2"
+              >
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0 flex items-baseline gap-2">
                     <span
@@ -481,7 +486,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
 
                   <div className="flex items-center gap-3 shrink-0 tabular-nums">
                     <span className={`font-bold ${semanticTextClass}`}>
-                      {hasAttempts ? `${row.accuracy}%` : '—'}
+                      {hasAttempts ? `${row.accuracy}%` : '-'}
                     </span>
                     <span className="text-[11px] text-muted w-14 text-right">
                       {row.correct}/{row.answered}
@@ -503,7 +508,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
                     className="absolute top-[-2px] bottom-[-2px] left-[70%] w-px bg-primary/35 pointer-events-none"
                   />
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>

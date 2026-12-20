@@ -43,20 +43,33 @@ function stripSpoilerPhrases(txt: string): string {
     .trim();
 }
 
-function connectWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+function connectWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let timedOut = false;
     const timer = window.setTimeout(() => {
+      timedOut = true;
       reject(new Error(message));
     }, timeoutMs);
 
     promise
       .then((value) => {
         window.clearTimeout(timer);
+        if (timedOut) {
+          onLateResolve?.(value);
+          return;
+        }
         resolve(value);
       })
       .catch((err) => {
         window.clearTimeout(timer);
-        reject(err);
+        if (!timedOut) {
+          reject(err);
+        }
       });
   });
 }
@@ -219,6 +232,7 @@ export class OttoGeminiLiveSession {
   private isMuted = false;
 
   // Microphone capture nodes (16kHz PCM16)
+  private micGeneration = 0;
   private mediaStream: MediaStream | null = null;
   private captureAudioCtx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -333,7 +347,7 @@ export class OttoGeminiLiveSession {
     this.callbacks.onStatusChange?.('idle');
     throw lastError instanceof Error
       ? lastError
-      : new Error('Falha na conexão contínua com gemini-3.8-live.');
+      : new Error(`Falha na conexão contínua com ${GEMINI_LIVE_AUDIO_MODEL}.`);
   }
 
   private async openLiveSessionWithFallback(activeTokenOrKey: string): Promise<void> {
@@ -453,7 +467,14 @@ export class OttoGeminiLiveSession {
     const session = await connectWithTimeout(
       sessionPromise,
       15000,
-      'Tempo limite ao conectar sessão contínua no gemini-3.8-live.'
+      `Tempo limite ao conectar sessão contínua no ${GEMINI_LIVE_AUDIO_MODEL}.`,
+      (lateSession) => {
+        try {
+          lateSession.close();
+        } catch {
+          // Ignore late close errors
+        }
+      }
     );
 
     if (this.isClosed) {
@@ -886,11 +907,13 @@ export class OttoGeminiLiveSession {
     if (!this.isConnected()) {
       await this.connect();
     }
-    if (this.isMicActive) return;
+    if (this.isClosed || this.isMicActive) return;
 
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw new Error('Captura de microfone indisponível neste navegador.');
     }
+
+    const myGeneration = ++this.micGeneration;
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -901,7 +924,7 @@ export class OttoGeminiLiveSession {
       },
     });
 
-    if (this.isClosed) {
+    if (this.isClosed || this.micGeneration !== myGeneration) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -917,8 +940,27 @@ export class OttoGeminiLiveSession {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const audioCtx = new AudioCtx({ sampleRate: 16000 });
     this.captureAudioCtx = audioCtx;
+
+    const isStaleCapture = () =>
+      this.isClosed ||
+      !this.isMicActive ||
+      this.micGeneration !== myGeneration ||
+      this.captureAudioCtx !== audioCtx ||
+      audioCtx.state === 'closed';
+
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
+    }
+
+    if (isStaleCapture()) {
+      if (audioCtx.state !== 'closed') {
+        try {
+          void audioCtx.close();
+        } catch {
+          // Ignore
+        }
+      }
+      return;
     }
 
     const source = audioCtx.createMediaStreamSource(stream);
@@ -929,7 +971,9 @@ export class OttoGeminiLiveSession {
     this.silentGainNode = silentGain;
 
     const handleFloatFrame = (floatSamples: Float32Array) => {
-      if (this.isClosed || !this.isMicActive || this.isMuted) return;
+      if (this.isClosed || !this.isMicActive || this.isMuted || this.micGeneration !== myGeneration) {
+        return;
+      }
 
       // Client-side barge-in detection when user speaks while Otto is playing audio
       if (this.isPlayingAudio) {
@@ -956,15 +1000,26 @@ export class OttoGeminiLiveSession {
     };
 
     if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      let localBlobUrl: string | null = null;
       try {
         const blob = new Blob([AUDIO_WORKLET_PROCESSOR_CODE], {
           type: 'application/javascript',
         });
-        const blobUrl = URL.createObjectURL(blob);
-        this.workletBlobUrl = blobUrl;
-        await audioCtx.audioWorklet.addModule(blobUrl);
+        localBlobUrl = URL.createObjectURL(blob);
+        this.workletBlobUrl = localBlobUrl;
+        await audioCtx.audioWorklet.addModule(localBlobUrl);
 
-        if (this.isClosed || !this.isMicActive) return;
+        if (isStaleCapture()) {
+          if (this.workletBlobUrl === localBlobUrl) {
+            try {
+              URL.revokeObjectURL(localBlobUrl);
+            } catch {
+              // Ignore
+            }
+            this.workletBlobUrl = null;
+          }
+          return;
+        }
 
         const workletNode = new AudioWorkletNode(audioCtx, 'otto-live-pcm-capture-processor');
         this.workletNode = workletNode;
@@ -978,9 +1033,22 @@ export class OttoGeminiLiveSession {
         silentGain.connect(audioCtx.destination);
         return;
       } catch {
+        if (localBlobUrl) {
+          try {
+            URL.revokeObjectURL(localBlobUrl);
+          } catch {
+            // Ignore
+          }
+          if (this.workletBlobUrl === localBlobUrl) {
+            this.workletBlobUrl = null;
+          }
+        }
+        if (isStaleCapture()) return;
         // Fallback to ScriptProcessorNode below
       }
     }
+
+    if (isStaleCapture()) return;
 
     const processor = audioCtx.createScriptProcessor(4096, 1, 1);
     this.scriptProcessor = processor;
@@ -994,6 +1062,7 @@ export class OttoGeminiLiveSession {
   }
 
   public stopMicrophone(): void {
+    this.micGeneration += 1;
     this.isMicActive = false;
 
     if (this.workletNode) {

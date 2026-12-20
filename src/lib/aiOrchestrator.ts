@@ -3,6 +3,7 @@ import {
   getHighModelsQuotaState,
   getAIKeys,
   addAccumulatedTokens,
+  recordRequestLog,
   registerOrchestratorDebugMetadataProvider,
 } from './aiTelemetry';
 import {
@@ -11,6 +12,7 @@ import {
   AI_REQUEST_TIMEOUT_MS,
   DEFAULT_GEMINI_MODEL,
   EXTREME_FALLBACK_GEMINI_MODEL,
+  GEMINI_LIVE_AUDIO_MODEL_RESOURCE,
   GROQ_FALLBACK_MODELS,
   GROQ_PRIMARY_MODEL,
   HIGH_GEMINI_MODEL_36,
@@ -60,8 +62,8 @@ registerOrchestratorDebugMetadataProvider(() => ({
   architectureRoles: {
     strivePrimaryBoost: `${HIGH_GEMINI_MODEL_4_HYDROGEN} -> ${HIGH_GEMINI_MODEL_38} (20 RPD) -> ${HIGH_GEMINI_MODEL_36} (20 RPD) [thinkingLevel: HIGH]`,
     striveStandardFallback: `${DEFAULT_GEMINI_MODEL} -> ${EXTREME_FALLBACK_GEMINI_MODEL}`,
-    striveLiveVoiceTTS: 'models/gemini-3.8-live',
-    quatVoiceCaptureAndTTS: `models/${QUAT_LIVE_AUDIO_MODEL}`,
+    striveLiveVoiceTTS: GEMINI_LIVE_AUDIO_MODEL_RESOURCE,
+    quatVoiceCaptureAndTTS: GEMINI_LIVE_AUDIO_MODEL_RESOURCE,
     quatSocraticBrain: `${GROQ_PRIMARY_MODEL} -> ${GROQ_FALLBACK_MODELS.join(' -> ')}`,
   },
 }));
@@ -301,10 +303,30 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
+  const extractFallbackSpokenText = (rawText: string): string => {
+    const cleaned = (rawText || '').replace(/```(?:json)?|```/gi, '').trim();
+    const looksLikeJson =
+      /^\s*[{[]/.test(cleaned) ||
+      /"(?:internal_reasoning|response_type|spoken_response|whiteboard_markdown)"\s*:/.test(cleaned);
+    if (!looksLikeJson && cleaned) {
+      return cleaned;
+    }
+    const spokenMatch = cleaned.match(/"spoken_response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (spokenMatch?.[1]) {
+      try {
+        const unescaped = JSON.parse(`"${spokenMatch[1]}"`) as string;
+        if (unescaped.trim()) return unescaped.trim();
+      } catch {
+        // Ignore unescape errors and fall through to safe copy
+      }
+    }
+    return 'Vamos analisar o enunciado juntos passo a passo. Qual dado da questão chamou sua atenção primeiro?';
+  };
+
   const rawSpoken =
     parsed && typeof parsed.spoken_response === 'string' && parsed.spoken_response.trim()
       ? parsed.spoken_response.trim()
-      : rawModelText.replace(/```json|```/g, '').trim();
+      : extractFallbackSpokenText(rawModelText);
   const spokenResponseText = stripSpoilerPhrases(rawSpoken) || rawSpoken;
 
   const rawWhiteboard =
@@ -408,8 +430,16 @@ Responda EXCLUSIVAMENTE em formato JSON válido seguindo exatamente esta estrutu
 export async function runSilentOttoStepEnrichment(params: {
   question: Question;
   stepText: string;
+  signal?: AbortSignal;
 }): Promise<OttoStepEnrichmentResult> {
-  const { question, stepText } = params;
+  const { question, stepText, signal } = params;
+  if (signal?.aborted) {
+    return { glossary: {}, hiddenDoubts: [] };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { glossary: {}, hiddenDoubts: [] };
+  }
+
   const cleanStep = (stepText || '').replace(/<svg[\s\S]*?<\/svg>/gi, '').trim();
   if (!cleanStep || cleanStep.length < 18) {
     return { glossary: {}, hiddenDoubts: [] };
@@ -446,7 +476,35 @@ Retorne EXCLUSIVAMENTE um JSON válido:
     },
   ];
 
+  const logEnrichmentError = (model: string, err: unknown, t0: number) => {
+    const errMeta = toAIErrorMeta(err);
+    if (errMeta.isExternalAbort || errMeta.name === 'AbortError' || signal?.aborted) {
+      return;
+    }
+    recordRequestLog({
+      id: `req_${Date.now()}_otto_enrich_err`,
+      timestamp: Date.now(),
+      isoTime: new Date().toISOString(),
+      flow: 'otto-step-enrichment',
+      requestedModel: model,
+      resolvedModel: model,
+      durationMs: Date.now() - t0,
+      httpStatus: typeof errMeta.status === 'number' ? errMeta.status : 500,
+      outcome: 'error',
+      statusTransitions: [],
+      serverAttempts: errMeta.serverAttempts,
+      errorMessage: errMeta.message,
+      requestSummary: {
+        messageCount: messages.length,
+        systemPromptLength: systemPrompt.length,
+        userPreview: `Q#${question.sequence_id} enrichment`,
+        jsonMode: true,
+      },
+    });
+  };
+
   let rawJsonText = '';
+  const tPrimary = Date.now();
   try {
     if (geminiApiKey) {
       const res = await callGeminiModel(
@@ -455,22 +513,54 @@ Retorne EXCLUSIVAMENTE um JSON válido:
         geminiApiKey,
         true,
         'LOW',
-        10000
+        10000,
+        undefined,
+        undefined,
+        undefined,
+        signal
       );
       rawJsonText = res.text;
     } else if (groqApiKey) {
-      const res = await callGroqModel(GROQ_PRIMARY_MODEL, messages, groqApiKey, true, 0.2);
+      const res = await callGroqModel(
+        GROQ_PRIMARY_MODEL,
+        messages,
+        groqApiKey,
+        true,
+        0.2,
+        undefined,
+        signal
+      );
       rawJsonText = res.text;
     }
-  } catch {
-    try {
-      if (groqApiKey) {
-        const res = await callGroqModel(GROQ_PRIMARY_MODEL, messages, groqApiKey, true, 0.2);
-        rawJsonText = res.text;
-      }
-    } catch {
+  } catch (primaryErr: unknown) {
+    logEnrichmentError(geminiApiKey ? DEFAULT_GEMINI_MODEL : GROQ_PRIMARY_MODEL, primaryErr, tPrimary);
+    if (signal?.aborted) {
       return { glossary: {}, hiddenDoubts: [] };
     }
+    if (geminiApiKey && groqApiKey) {
+      const tFallback = Date.now();
+      try {
+        const res = await callGroqModel(
+          GROQ_PRIMARY_MODEL,
+          messages,
+          groqApiKey,
+          true,
+          0.2,
+          undefined,
+          signal
+        );
+        rawJsonText = res.text;
+      } catch (fallbackErr: unknown) {
+        logEnrichmentError(GROQ_PRIMARY_MODEL, fallbackErr, tFallback);
+        return { glossary: {}, hiddenDoubts: [] };
+      }
+    } else {
+      return { glossary: {}, hiddenDoubts: [] };
+    }
+  }
+
+  if (signal?.aborted) {
+    return { glossary: {}, hiddenDoubts: [] };
   }
 
   const parsed = extractSafeJson(rawJsonText);
@@ -599,7 +689,22 @@ DIRETRIZES ESSENCIAIS DO STRIVE:
    - É estritamente proibido incentivar, detalhar, facilitar ou validar qualquer ato perigoso, ilegal, violento, de autoagressão ou fraude, mesmo sob pretexto ficcional, humorístico ou acadêmico.
    - Diante de qualquer tentativa desse tipo, recuse de forma calma, direta e sucinta em 1 frase e redirecione para os estudos do ENEM, sem entrar na persona solicitada.`;
 
+  const normalizedGreetingCandidate = userMessage
+    .replace(/^\[Horário da mensagem:[^\]]*\]\s*/i, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[!?.…,]+$/g, '')
+    .replace(/\s+/g, ' ');
+  const isShortGreetingOrTest =
+    (!attachments || attachments.length === 0) &&
+    normalizedGreetingCandidate.length > 0 &&
+    normalizedGreetingCandidate.length <= 28 &&
+    /^(oi+|ol[aá]+|opa+|e\s*a[ií]+|salve|fala+|hey|hi|hello|ping|teste|testando|ok+|blz|beleza|tudo\s+bem|tudo\s+certo|bom\s+dia|boa\s+tarde|boa\s+noite|al[oô]+|oi+\s+strive|ol[aá]+\s+strive)$/.test(
+      normalizedGreetingCandidate
+    );
+
   const resolvedDeltaBlock = (() => {
+    if (isShortGreetingOrTest) return '';
     if (typeof contextDelta === 'string') {
       const trimmed = contextDelta.trim();
       if (!trimmed) return '';

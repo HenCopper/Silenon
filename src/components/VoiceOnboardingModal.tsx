@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { Mic, X, AlertCircle } from 'lucide-react';
 import { setVoiceOnboardingDone } from '../lib/aiOrchestrator';
 
@@ -15,6 +15,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
   onClose,
   onAuthorized,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [isRequesting, setIsRequesting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -31,7 +32,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleRequestPermissions = async () => {
     setIsRequesting(true);
@@ -49,7 +50,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         stream.getTracks().forEach(track => track.stop());
       }
 
-      // 3. Mark onboarding as completed and start listening immediately
+      // Mark onboarding as completed and start listening immediately
       setVoiceOnboardingDone(true);
       onAuthorized();
     } catch (err: any) {
@@ -69,34 +70,34 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto theme-backdrop-vignette"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-4 overflow-y-auto theme-backdrop-vignette"
       onClick={onClose}
     >
       <motion.div
         role="dialog"
         aria-modal="true"
         aria-labelledby="voice-onboarding-modal-title"
-        initial={{ opacity: 0, scale: 0.94, y: 14 }}
+        initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.94, y: 14 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 330, damping: 26 }}
+        transition={prefersReducedMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 330, damping: 26 }}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-lg theme-card bg-surface border border-border rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 my-auto"
+        className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto theme-modal rounded-modal p-6 sm:p-7 shadow-2xl space-y-5 my-auto"
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 p-2 rounded-lg text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+          className="absolute top-4 right-4 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
           aria-label="Fechar"
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
 
         {/* Header */}
-        <div className="flex items-center gap-3.5 pr-6">
-          <div className="w-12 h-12 rounded-xl bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-            <Mic className="w-6 h-6" />
+        <div className="flex items-center gap-3.5 pr-8">
+          <div className="w-12 h-12 rounded-card bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
+            <Mic className="w-6 h-6" aria-hidden="true" />
           </div>
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 min-w-0">
             <h3
               id="voice-onboarding-modal-title"
               className="text-lg sm:text-xl font-bold text-primary theme-text-primary leading-snug"
@@ -108,7 +109,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         </div>
 
         {/* Explanation Body */}
-        <div className="p-4 rounded-xl bg-surface-subtle border border-border">
+        <div className="p-4 rounded-card bg-surface-subtle border border-border">
           <p className="text-sm text-primary theme-text-primary leading-relaxed font-medium">
             É simples: você lê e comenta sobre qualquer questão em voz alta, transcrevemos sua fala e analisamos seus principais pontos fracos em evidência para te guiar no caminho certo!
           </p>
@@ -123,8 +124,8 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
         </div>
 
         {errorMessage && (
-          <div className="p-3 rounded-xl bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+          <div role="alert" className="p-3 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{errorMessage}</span>
           </div>
         )}
@@ -134,7 +135,7 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
           <button
             type="button"
             onClick={errorMessage ? handleContinueTextOnly : onClose}
-            className="px-4 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
+            className="min-h-[36px] px-4 py-2 rounded-control bg-surface-subtle hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
           >
             {errorMessage ? 'Continuar por texto' : 'Agora não'}
           </button>
@@ -143,9 +144,9 @@ export const VoiceOnboardingModal: React.FC<VoiceOnboardingModalProps> = ({
             type="button"
             onClick={handleRequestPermissions}
             disabled={isRequesting}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-50"
+            className="min-h-[36px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-control theme-btn-accent font-semibold text-xs sm:text-sm transition-all cursor-pointer shadow-sm disabled:opacity-50"
           >
-            <Mic className="w-4 h-4" />
+            <Mic className="w-4 h-4" aria-hidden="true" />
             <span>
               {isRequesting
                 ? 'Solicitando acesso...'

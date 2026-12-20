@@ -259,7 +259,7 @@ export function sanitizeGeneratedSvg(rawOutput: string): string | null {
 
   const { svgRoot } = parsed;
 
-  // Remove retângulos de fundo opaco que cobrem todo o canvas (ex: width="100%" ou width="600")
+  // Remove apenas retângulos de fundo opaco que cobrem todo o canvas (preserva molduras transparentes)
   const rects = Array.from(svgRoot.getElementsByTagName('rect'));
   for (const rect of rects) {
     const w = (rect.getAttribute('width') || '').trim().toLowerCase();
@@ -267,7 +267,19 @@ export function sanitizeGeneratedSvg(rawOutput: string): string | null {
     const isFullWidth = w === '100%' || w === '600' || w === '600px';
     const isFullHeight = h === '100%' || h === '360' || h === '360px';
     if (isFullWidth && isFullHeight && rect.parentNode) {
-      rect.parentNode.removeChild(rect);
+      const fillAttr = (rect.getAttribute('fill') || '').trim().toLowerCase();
+      const fillOpacityAttr = (rect.getAttribute('fill-opacity') || '').trim();
+      const fillOpacityNum = fillOpacityAttr !== '' ? Number(fillOpacityAttr) : 1;
+      const styleAttr = (rect.getAttribute('style') || '').toLowerCase();
+      const isTransparentFill =
+        fillAttr === 'none' ||
+        fillAttr === 'transparent' ||
+        (Number.isFinite(fillOpacityNum) && fillOpacityNum <= 0) ||
+        /\bfill\s*:\s*(?:none|transparent)\b/.test(styleAttr) ||
+        /\bfill-opacity\s*:\s*0(?:\.0+)?\b/.test(styleAttr);
+      if (!isTransparentFill) {
+        rect.parentNode.removeChild(rect);
+      }
     }
   }
 
@@ -332,30 +344,35 @@ export async function renderSvgToPngBase64(
   }
 
   try {
+    const safeWidth = Number.isFinite(width) && width > 0 ? Math.round(width) : 600;
+    const safeHeight = Number.isFinite(height) && height > 0 ? Math.round(height) : 360;
     const computedStyle = window.getComputedStyle(document.body || document.documentElement);
     const bgColor =
+      computedStyle.getPropertyValue('--theme-surface').trim() ||
       computedStyle.getPropertyValue('--theme-card-bg').trim() ||
-      computedStyle.getPropertyValue('--theme-bg').trim() ||
+      computedStyle.getPropertyValue('--theme-app-bg').trim() ||
       'rgb(255, 255, 255)';
     const inkColor =
       computedStyle.getPropertyValue('--theme-text-primary').trim() ||
       'rgb(15, 23, 42)';
     const accentColor =
       computedStyle.getPropertyValue('--theme-accent').trim() ||
-      'rgb(47, 117, 150)';
+      'rgb(37, 72, 120)';
 
     let rasterSvg = svgCode
-      .replace(/var\(\s*--theme-accent\s*\)/gi, accentColor)
+      .replace(/var\(\s*(--theme-[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)/gi, (_m, varName: string, fallback?: string) => {
+        const resolved = computedStyle.getPropertyValue(varName).trim();
+        if (resolved) return resolved;
+        if (fallback && fallback.trim()) return fallback.trim();
+        return varName.toLowerCase() === '--theme-accent' ? accentColor : inkColor;
+      })
       .replace(/currentColor/gi, inkColor);
 
     rasterSvg = rasterSvg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
-      let nextAttrs = attrs;
-      if (!/\bwidth\s*=/i.test(nextAttrs)) {
-        nextAttrs += ` width="${width}"`;
-      }
-      if (!/\bheight\s*=/i.test(nextAttrs)) {
-        nextAttrs += ` height="${height}"`;
-      }
+      let nextAttrs = attrs
+        .replace(/\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+      nextAttrs += ` width="${safeWidth}" height="${safeHeight}"`;
       return `<svg${nextAttrs}>`;
     });
 
@@ -381,14 +398,14 @@ export async function renderSvgToPngBase64(
       });
 
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = safeWidth;
+      canvas.height = safeHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
 
       ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
+      ctx.fillRect(0, 0, safeWidth, safeHeight);
+      ctx.drawImage(img, 0, 0, safeWidth, safeHeight);
 
       const dataUrl = canvas.toDataURL('image/png');
       const base64 = dataUrl.replace(/^data:image\/png;base64,/i, '').trim();
@@ -476,6 +493,14 @@ export function applyDeterministicSvgPatches(
     if (!patched.includes(patch.find)) continue;
     patched = patched.replace(patch.find, patch.replace);
     appliedCount += 1;
+  }
+
+  if (appliedCount > 0) {
+    const sanitized = sanitizeGeneratedSvg(patched) || sanitizeSvgMarkup(patched);
+    if (!sanitized) {
+      return { svg: originalSvg, appliedCount: 0 };
+    }
+    return { svg: sanitized, appliedCount };
   }
 
   return { svg: patched, appliedCount };

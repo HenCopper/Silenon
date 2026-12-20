@@ -152,7 +152,10 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.getElementById('database-manager-card')) {
+        if (
+          document.getElementById('database-manager-card') ||
+          document.getElementById('user-account-modal-title')
+        ) {
           return;
         }
         e.preventDefault();
@@ -183,7 +186,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
         aria-modal="true"
         aria-labelledby="welcome-onboarding-title"
         onClick={(e) => e.stopPropagation()}
-        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90dvh] rounded-card shadow-2xl flex flex-col overflow-hidden"
+        className="theme-modal theme-modal-enter w-full max-w-lg max-h-[90dvh] rounded-modal shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-3 shrink-0">
@@ -194,21 +197,21 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleSkipOrDismiss}
-              className="px-2.5 py-1 rounded-control text-xs font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="min-h-[36px] px-2.5 py-1 rounded-control text-xs font-medium text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
             >
               Pular
             </button>
             <button
               type="button"
               onClick={handleSkipOrDismiss}
-              className="p-1.5 rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-control text-muted hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label="Fechar guia de boas-vindas"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -236,7 +239,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <div className="space-y-2">
                 <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
                   <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <Layers className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                    <Layers className="w-[18px] h-[18px]" strokeWidth={1.9} aria-hidden="true" />
                   </div>
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-xs font-semibold text-primary">
@@ -250,7 +253,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
 
                 <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
                   <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <HardDrive className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                    <HardDrive className="w-[18px] h-[18px]" strokeWidth={1.9} aria-hidden="true" />
                   </div>
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-xs font-semibold text-primary">
@@ -264,7 +267,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
 
                 <div className="flex items-start gap-3 p-3 rounded-card bg-surface-subtle border border-border">
                   <div className="w-9 h-9 rounded-control bg-accent-subtle border border-accent-subtle-border text-accent flex items-center justify-center shrink-0">
-                    <AudioLines className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                    <AudioLines className="w-[18px] h-[18px]" strokeWidth={1.9} aria-hidden="true" />
                   </div>
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-xs font-semibold text-primary">
@@ -283,7 +286,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
-                  <Palette className="w-3.5 h-3.5" />
+                  <Palette className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Aparência</span>
                 </div>
                 <h2
@@ -297,7 +300,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
                 {THEME_OPTIONS.map((opt) => {
                   const tokens = THEME_DESIGN_TOKENS[opt.id];
                   const isActive = theme === opt.id;
@@ -305,6 +308,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                     <button
                       key={opt.id}
                       type="button"
+                      aria-pressed={isActive}
                       onClick={() => onSelectTheme(opt.id)}
                       className={`text-left p-3 rounded-card border transition-all cursor-pointer flex flex-col gap-2.5 ${
                         isActive
@@ -367,7 +371,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
-                  <Target className="w-3.5 h-3.5" />
+                  <Target className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Ritmo e banco inicial</span>
                 </div>
                 <h2
@@ -383,22 +387,23 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
 
               {/* Daily XP Goal Picker */}
               <div className="p-3.5 rounded-card bg-surface-subtle border border-border space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-primary">Meta diária de XP</span>
                   <span className="text-xs font-mono font-bold text-accent px-2 py-0.5 rounded-pill bg-accent-subtle border border-accent-subtle-border">
                     {dailyGoalXP} XP/dia
                   </span>
                 </div>
 
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-5 gap-2">
                   {DAILY_XP_PRESETS.map((preset) => {
                     const selected = dailyGoalXP === preset.xp;
                     return (
                       <button
                         key={preset.xp}
                         type="button"
+                        aria-pressed={selected}
                         onClick={() => onUpdateDailyGoalXP(preset.xp)}
-                        className={`px-2 py-2 rounded-control border text-center transition-colors cursor-pointer ${
+                        className={`min-h-[44px] px-2 py-2 rounded-control border text-center transition-colors cursor-pointer ${
                           selected
                             ? 'bg-accent text-accent-contrast border-transparent font-bold shadow-xs'
                             : 'bg-surface hover:bg-surface-hover text-primary border-border font-medium'
@@ -419,19 +424,20 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               </div>
 
               {/* Foreign Language Picker */}
-              <div className="p-3.5 rounded-card bg-surface-subtle border border-border flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-card bg-surface-subtle border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <span className="text-xs font-semibold text-primary shrink-0">
                   Língua Estrangeira
                 </span>
-                <div className="grid grid-cols-2 gap-1.5 w-44 sm:w-48 shrink-0">
+                <div className="grid grid-cols-2 gap-1.5 w-full sm:w-48 shrink-0">
                   {(['Inglês', 'Espanhol'] as ForeignLanguageOption[]).map((lang) => {
                     const selected = foreignLanguage === lang;
                     return (
                       <button
                         key={lang}
                         type="button"
+                        aria-pressed={selected}
                         onClick={() => onSelectForeignLanguage(lang)}
-                        className={`px-2.5 py-1.5 rounded-control border text-xs text-center transition-colors cursor-pointer ${
+                        className={`min-h-[36px] px-2.5 py-1.5 rounded-control border text-xs text-center transition-colors cursor-pointer ${
                           selected
                             ? 'bg-accent text-accent-contrast border-transparent font-bold shadow-xs'
                             : 'bg-surface hover:bg-surface-hover text-primary border-border font-medium'
@@ -448,7 +454,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <div className="p-3.5 rounded-card bg-surface-subtle border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-control bg-surface border border-border text-accent flex items-center justify-center shrink-0">
-                    <Database className="w-4 h-4" />
+                    <Database className="w-4 h-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-primary">
@@ -465,7 +471,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDatabaseManager}
-                  className="px-3.5 py-2 rounded-control theme-btn-secondary text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3.5 py-2 rounded-control theme-btn-secondary text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
                 >
                   Abrir Biblioteca
                 </button>
@@ -492,9 +498,9 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                 <div className="flex items-start gap-3">
                   <div className="w-9 h-9 rounded-control bg-surface border border-border text-accent flex items-center justify-center shrink-0">
                     {isGoogleConnected ? (
-                      <CheckCircle2 className="w-4 h-4 text-success" />
+                      <CheckCircle2 className="w-4 h-4 text-success" aria-hidden="true" />
                     ) : (
-                      <Cloud className="w-4 h-4" />
+                      <Cloud className="w-4 h-4" aria-hidden="true" />
                     )}
                   </div>
                   <div className="min-w-0 space-y-0.5">
@@ -520,7 +526,7 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                       onClose();
                       onOpenAccountModal();
                     }}
-                    className="w-full py-2 px-3.5 rounded-control theme-btn-secondary text-xs font-semibold cursor-pointer transition-colors"
+                    className="w-full min-h-[36px] py-2 px-3.5 rounded-control theme-btn-secondary text-xs font-semibold cursor-pointer transition-colors"
                   >
                     Conectar conta Google
                   </button>
@@ -553,9 +559,9 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-control bg-surface hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-2 rounded-control bg-surface hover:bg-surface-hover text-secondary border border-border text-xs font-medium transition-colors cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Voltar</span>
               </button>
             )}
@@ -564,18 +570,18 @@ export const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
               >
                 <span>Avançar</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleComplete}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold transition-opacity hover:opacity-95 cursor-pointer shadow-xs"
               >
-                <Check className="w-3.5 h-3.5" />
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Começar a estudar</span>
               </button>
             )}

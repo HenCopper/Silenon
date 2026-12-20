@@ -49,44 +49,44 @@ export function analyzeQuestionBankForNaming(
     };
   }
 
-  // 1. Collect frequency maps for candidate dimensions
-  const roleFreq: Record<string, number> = {};
-  const yearFreq: Record<string, number> = {};
-  const boardFreq: Record<string, number> = {};
-  const examFreq: Record<string, number> = {};
+  // 1. Collect frequency maps for candidate dimensions (Map prevents Object.prototype key collisions)
+  const roleFreq = new Map<string, number>();
+  const yearFreq = new Map<string, number>();
+  const boardFreq = new Map<string, number>();
+  const examFreq = new Map<string, number>();
 
   for (const q of rawQuestions) {
-    const meta = q.metadata || {};
+    const meta = q?.metadata || {};
 
     // Role candidate
-    const role = cleanFieldValue(meta.role || q.role || q.cargo || meta.cargo);
-    if (role) roleFreq[role] = (roleFreq[role] || 0) + 1;
+    const role = cleanFieldValue(meta.role || q?.role || q?.cargo || meta.cargo);
+    if (role) roleFreq.set(role, (roleFreq.get(role) ?? 0) + 1);
 
     // Year candidate
-    const year = cleanFieldValue(meta.year || q.year || q.ano || meta.ano);
-    if (year) yearFreq[year] = (yearFreq[year] || 0) + 1;
+    const year = cleanFieldValue(meta.year || q?.year || q?.ano || meta.ano);
+    if (year) yearFreq.set(year, (yearFreq.get(year) ?? 0) + 1);
 
     // Exam Board candidate
-    const board = cleanFieldValue(meta.exam_board || meta.board || meta.banca || q.exam_board || q.banca);
-    if (board) boardFreq[board] = (boardFreq[board] || 0) + 1;
+    const board = cleanFieldValue(meta.exam_board || meta.board || meta.banca || q?.exam_board || q?.banca);
+    if (board) boardFreq.set(board, (boardFreq.get(board) ?? 0) + 1);
 
     // Exam Name candidate
     const exam = cleanFieldValue(
-      meta.exam_name || meta.exam || meta.concurso || meta.institution || meta.orgao || meta.cidade || q.exam_name || q.concurso
+      meta.exam_name || meta.exam || meta.concurso || meta.institution || meta.orgao || meta.cidade || q?.exam_name || q?.concurso
     );
-    if (exam) examFreq[exam] = (examFreq[exam] || 0) + 1;
+    if (exam) examFreq.set(exam, (examFreq.get(exam) ?? 0) + 1);
   }
 
   // 2. Helper to find top value and test >= 95% threshold
   const analyzeField = (
     field: 'role' | 'year' | 'exam_board' | 'exam_name',
     label: string,
-    freq: Record<string, number>
+    freq: Map<string, number>
   ): FieldAnalysis => {
     let topValue = '';
     let topCount = 0;
 
-    for (const [val, count] of Object.entries(freq)) {
+    for (const [val, count] of freq.entries()) {
       if (count > topCount) {
         topCount = count;
         topValue = val;
@@ -96,6 +96,11 @@ export function analyzeQuestionBankForNaming(
     const percentage = total > 0 ? Math.round((topCount / total) * 1000) / 10 : 0;
     const passed = percentage >= 95 && !!topValue;
 
+    const distribution: Record<string, number> = Object.create(null);
+    for (const [val, count] of freq.entries()) {
+      distribution[val] = count;
+    }
+
     return {
       field,
       label,
@@ -104,7 +109,7 @@ export function analyzeQuestionBankForNaming(
       total,
       percentage,
       passed,
-      distribution: freq,
+      distribution,
     };
   };
 
@@ -134,13 +139,14 @@ export function analyzeQuestionBankForNaming(
   }
 
   // 4. Check for duplicate collision against existing database names
-  const normalizedExisting = existingDatabaseNames.map(n => n.toLowerCase().trim());
-  const isDuplicate = normalizedExisting.includes(compoundName.toLowerCase().trim());
+  const normalizedExisting = new Set(existingDatabaseNames.map(n => n.toLowerCase().trim()));
+  const normalizedCompound = compoundName.toLowerCase().trim();
+  const isDuplicate = normalizedExisting.has(normalizedCompound);
 
   let duplicateResolvedName = compoundName;
   if (isDuplicate) {
     let counter = 2;
-    while (normalizedExisting.includes(`${compoundName.toLowerCase().trim()} (${counter})`)) {
+    while (normalizedExisting.has(`${normalizedCompound} (${counter})`)) {
       counter++;
     }
     duplicateResolvedName = `${compoundName} (${counter})`;

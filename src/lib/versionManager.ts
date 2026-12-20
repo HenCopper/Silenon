@@ -4,8 +4,8 @@
  */
 
 // Injected dynamically at build-time via vite.config.ts define
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.7.87';
-export const APP_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : new Date().toISOString();
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.7.92';
+export const APP_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : APP_VERSION;
 
 const BUILD_STORAGE_KEY = 'memoriz_app_build_sig';
 
@@ -16,14 +16,16 @@ export async function enforceLatestVersion(): Promise<boolean> {
     const currentStored = localStorage.getItem(BUILD_STORAGE_KEY);
 
     if (currentStored !== APP_BUILD_ID) {
-      // 1. Purge legacy Workbox/browser CacheStorage entries (preserving incoming PWA shared zip payload and permanent Google Fonts cache)
+      // 1. Purge legacy Workbox/browser CacheStorage entries while preserving active SW static precaches, shared ZIP payloads, and Google Fonts
       if ('caches' in window) {
         const cacheKeys = await window.caches.keys();
         await Promise.all(
           cacheKeys
             .filter(
               (key) =>
-                key !== 'silenon-shared-zip-v1' && key !== 'silenon-fonts-v1'
+                key !== 'silenon-shared-zip-v1' &&
+                key !== 'silenon-fonts-v1' &&
+                !key.startsWith('silenon-static-')
             )
             .map(async (key) => {
               await window.caches.delete(key);

@@ -23,7 +23,12 @@ import {
 import { LocalStorageManager, defaultStatistics } from '../lib/storage';
 import { FastSearchEngine } from '../lib/searchEngine';
 import { calculateNextSRS, isItemDueForReview } from '../lib/srsEngine';
-import { buildTwinMap, getQuestionContentHash, countUniqueQuestions } from '../lib/duplicateEngine';
+import {
+  buildTwinMap,
+  getQuestionContentHash,
+  getLegacyQuestionContentHash,
+  countUniqueQuestions,
+} from '../lib/duplicateEngine';
 import { resolveQuestionLanguageOption } from '../lib/questionLanguage';
 import { deleteDatabaseMedia } from '../lib/mediaBlobStorage';
 import { hydrateQuestionThreads } from '../lib/questionChatStorage';
@@ -384,13 +389,14 @@ export function useStudyData({
     const verifiedMap: Record<number, UserAnswerRecord> = {};
     for (const q of questions) {
       const qHash = getQuestionContentHash(q);
-      const answerByHash = hashToAnswerMap.get(qHash);
+      const legacyHash = getLegacyQuestionContentHash(q);
+      const answerByHash = hashToAnswerMap.get(qHash) || hashToAnswerMap.get(legacyHash);
       if (answerByHash) {
         verifiedMap[q.sequence_id] = { ...answerByHash, question_id: q.sequence_id };
       } else if (rawMap[q.sequence_id]) {
         const directAns = rawMap[q.sequence_id];
         if (directAns.content_hash) {
-          if (directAns.content_hash === qHash) {
+          if (directAns.content_hash === qHash || directAns.content_hash === legacyHash) {
             verifiedMap[q.sequence_id] = directAns;
           }
         } else {
@@ -676,14 +682,21 @@ export function useStudyData({
     }, 
     activateImmediately: boolean
   ) => {
-    const { updatedDatabases, newDatabaseId } = LocalStorageManager.addDatabase(newDb, databases);
-    setDatabases(updatedDatabases);
+    const resolvedDatabaseId =
+      newDb.databaseId || `db_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setDatabases((prevDatabases) => {
+      const { updatedDatabases } = LocalStorageManager.addDatabase(
+        { ...newDb, databaseId: resolvedDatabaseId },
+        prevDatabases
+      );
+      return updatedDatabases;
+    });
     if (activateImmediately) {
-      LocalStorageManager.saveActiveDatabaseId(newDatabaseId);
-      setFilters(prev => ({ ...prev, database_id: newDatabaseId }));
+      LocalStorageManager.saveActiveDatabaseId(resolvedDatabaseId);
+      setFilters(prev => ({ ...prev, database_id: resolvedDatabaseId }));
     }
     setCurrentIndex(0);
-  }, [databases]);
+  }, []);
 
   const handleUpdateDatabaseFromCatalog = useCallback((
     dbId: string,
@@ -700,21 +713,23 @@ export function useStudyData({
   }, []);
 
   const handleRenameDatabase = useCallback((id: string, newName: string) => {
-    const updated = LocalStorageManager.renameDatabase(id, newName, databases);
-    setDatabases(updated);
-  }, [databases]);
+    setDatabases((prevDatabases) =>
+      LocalStorageManager.renameDatabase(id, newName, prevDatabases)
+    );
+  }, []);
 
   const handleDeleteDatabase = useCallback((id: string) => {
     clearDatabaseWindowCache(id);
     deleteDatabaseMedia(id).catch(() => {});
-    const updated = LocalStorageManager.deleteDatabase(id, databases);
-    setDatabases(updated);
+    setDatabases((prevDatabases) =>
+      LocalStorageManager.deleteDatabase(id, prevDatabases)
+    );
     if (filters.database_id === id) {
       LocalStorageManager.saveActiveDatabaseId('all');
       setFilters(prev => ({ ...prev, database_id: 'all' }));
     }
     setCurrentIndex(0);
-  }, [databases, filters.database_id]);
+  }, [filters.database_id]);
 
   const handleRestoreDefaultDatabases = useCallback(async () => {
     setIsLoadingDefaultBanks(true);

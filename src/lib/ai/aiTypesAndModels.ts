@@ -11,19 +11,27 @@ export const AI_HIGH_THINKING_TIMEOUT_MS = 25000;
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const EXTREME_FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+export const LOADING_TIPS_FALLBACK_GEMINI_MODEL = 'gemma-4-31b-it';
 export const HIGH_GEMINI_MODEL_4_HYDROGEN = 'gemini-4-hydrogen';
 export const HIGH_GEMINI_MODEL_38 = 'gemini-3.8-flash';
 export const HIGH_GEMINI_MODEL_36 = 'gemini-3.6-flash';
 export const BOOST_GEMINI_MODEL = HIGH_GEMINI_MODEL_4_HYDROGEN;
 export const QUAT_LIVE_TRANSCRIBE_MODEL = 'gemini-3.8-live';
 export const QUAT_LIVE_AUDIO_MODEL = 'gemini-3.8-live';
+export const GEMINI_LIVE_AUDIO_MODEL_RESOURCE = `models/${QUAT_LIVE_AUDIO_MODEL}`;
+export const GEMINI_LIVE_TRANSCRIBE_MODEL_RESOURCE = `models/${QUAT_LIVE_TRANSCRIBE_MODEL}`;
 
 export const GROQ_PRIMARY_MODEL = 'openai/gpt-oss-120b';
+export const GROQ_MINI_MODEL = 'openai/gpt-oss-20b';
+export const GROQ_QWEN_MODEL = 'qwen/qwen3.8-27b';
+export const GROQ_LLAMA_MODEL = 'llama-3.3-70b-versatile';
 export const GROQ_FALLBACK_MODELS = [
-  'openai/gpt-oss-20b',
-  'qwen/qwen3.8-27b',
-  'llama-3.3-70b-versatile',
+  GROQ_MINI_MODEL,
+  GROQ_QWEN_MODEL,
+  GROQ_LLAMA_MODEL,
 ];
+export const GROQ_SUGGESTIONS_MODELS = [GROQ_QWEN_MODEL, GROQ_LLAMA_MODEL] as const;
+export const GROQ_SVG_MODELS = [GROQ_PRIMARY_MODEL, GROQ_LLAMA_MODEL, GROQ_QWEN_MODEL] as const;
 
 export interface AIMessage {
   role: 'system' | 'user' | 'assistant';

@@ -73,8 +73,15 @@ export function getHardwareProfile(): HardwareMediaProfile {
 const cacheMap = new Map<string, string>();
 // Deduplicate concurrent loads for the same idb-media:// URL
 const inFlightMap = new Map<string, Promise<string | null>>();
+// Epoch counter per databaseId so clearDatabaseWindowCache invalidates in-flight loads safely
+const dbEpochMap = new Map<string, number>();
+
+export function getDatabaseCacheEpoch(databaseId: string): number {
+  return dbEpochMap.get(databaseId) ?? 0;
+}
 
 let currentGeneration = 0;
+let currentConcurrency = 2;
 let pendingQueue: string[] = [];
 let activeWorkers = 0;
 let idleHandle: number | null = null;
@@ -201,7 +208,10 @@ export function getCachedMediaUrlSync(url: string): string | null {
  * Loads an idb-media:// URL asynchronously on demand (or shares the in-flight request),
  * stores its ObjectURL in the central window cache, and pre-decodes images.
  */
-export async function acquireMediaUrl(url: string): Promise<string | null> {
+export async function acquireMediaUrl(
+  url: string,
+  options?: { onlyIfInWindow?: boolean }
+): Promise<string | null> {
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
   if (!trimmed) return null;
@@ -225,10 +235,23 @@ export async function acquireMediaUrl(url: string): Promise<string | null> {
   const parsed = parseIdbMediaUrl(trimmed);
   if (!parsed) return null;
 
+  const onlyIfInWindow = Boolean(options?.onlyIfInWindow);
+  const startEpoch = dbEpochMap.get(parsed.databaseId) ?? 0;
+
   const loadPromise = (async () => {
     try {
       const blob = await getMediaBlob(parsed.databaseId, parsed.path);
       if (!blob) return null;
+
+      // Discard if this database's cache was cleared while the read was in-flight
+      if ((dbEpochMap.get(parsed.databaseId) ?? 0) !== startEpoch) {
+        return null;
+      }
+
+      // Discard stale preload results if the sliding window already moved past this URL
+      if (onlyIfInWindow && !currentWindowSet.has(trimmed)) {
+        return null;
+      }
 
       // Re-check if another call populated cacheMap in the meantime
       const raceExisting = cacheMap.get(trimmed);
@@ -237,6 +260,20 @@ export async function acquireMediaUrl(url: string): Promise<string | null> {
       }
 
       const objUrl = URL.createObjectURL(blob);
+
+      // Final window & invalidation-epoch check before storing so no stale ObjectURL leaks
+      if (
+        (dbEpochMap.get(parsed.databaseId) ?? 0) !== startEpoch ||
+        (onlyIfInWindow && !currentWindowSet.has(trimmed))
+      ) {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+
       cacheMap.set(trimmed, objUrl);
       preDecodeImageUrl(objUrl, trimmed);
 
@@ -260,24 +297,31 @@ export async function acquireMediaUrl(url: string): Promise<string | null> {
   return loadPromise;
 }
 
+function schedulePreloadPump(): void {
+  if (pendingQueue.length === 0 || idleHandle !== null) return;
+  const scheduledGeneration = currentGeneration;
+  idleHandle = scheduleIdleTask(() => {
+    idleHandle = null;
+    pumpPreloadQueue(scheduledGeneration, currentConcurrency);
+  });
+}
+
 function pumpPreloadQueue(generation: number, concurrency: number): void {
   if (generation !== currentGeneration) return;
   if (pendingQueue.length === 0) return;
 
   while (activeWorkers < concurrency && pendingQueue.length > 0) {
     const nextUrl = pendingQueue.shift()!;
-    if (cacheMap.has(nextUrl) || inFlightMap.has(nextUrl)) {
+    if (!currentWindowSet.has(nextUrl) || cacheMap.has(nextUrl) || inFlightMap.has(nextUrl)) {
       continue;
     }
 
     activeWorkers++;
-    acquireMediaUrl(nextUrl).finally(() => {
+    acquireMediaUrl(nextUrl, { onlyIfInWindow: true }).finally(() => {
       activeWorkers = Math.max(0, activeWorkers - 1);
-      if (generation === currentGeneration && pendingQueue.length > 0) {
-        idleHandle = scheduleIdleTask(() => {
-          idleHandle = null;
-          pumpPreloadQueue(generation, concurrency);
-        });
+      // Always re-pump the latest generation's pendingQueue when a worker slot frees up
+      if (pendingQueue.length > 0 && activeWorkers < currentConcurrency) {
+        schedulePreloadPump();
       }
     });
   }
@@ -326,10 +370,10 @@ export function syncWindow(questions: Question[], currentIndex: number): void {
   }
 
   currentWindowSet = windowSet;
+  currentConcurrency = profile.concurrency;
 
   // Cancel any stale pending queue from previous index without touching cached items in the new window
   currentGeneration++;
-  const generation = currentGeneration;
   cancelScheduledIdleTask(idleHandle);
   idleHandle = null;
 
@@ -340,16 +384,14 @@ export function syncWindow(questions: Question[], currentIndex: number): void {
   pendingQueue = windowUrls.filter((u) => !cacheMap.has(u));
 
   if (pendingQueue.length > 0) {
-    // Load the current question's media immediately on microtask/idle, then pump the rest on idle
-    idleHandle = scheduleIdleTask(() => {
-      idleHandle = null;
-      pumpPreloadQueue(generation, profile.concurrency);
-    });
+    // Load the current question's media on idle, or automatically resume as active workers free up
+    schedulePreloadPump();
   }
 }
 
 export function clearDatabaseWindowCache(databaseId: string): void {
   if (!databaseId) return;
+  dbEpochMap.set(databaseId, (dbEpochMap.get(databaseId) ?? 0) + 1);
   const prefix = `idb-media://${databaseId}/`;
   for (const [idbUrl, objUrl] of cacheMap.entries()) {
     if (idbUrl.startsWith(prefix)) {

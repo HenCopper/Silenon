@@ -17,7 +17,10 @@ import {
   AI_REQUEST_TIMEOUT_MS,
   DEFAULT_GEMINI_MODEL,
   GROQ_PRIMARY_MODEL,
+  GROQ_SUGGESTIONS_MODELS,
+  GROQ_SVG_MODELS,
   GeneratedMicroTip,
+  LOADING_TIPS_FALLBACK_GEMINI_MODEL,
   MicroTipErrorContext,
   STRIVE_SUGGESTIONS_CACHE_KEY,
   resolveAIStorageProfileId,
@@ -132,7 +135,12 @@ export async function generateDynamicStriveSuggestions(
   );
 
   const cached = readStriveSuggestionsCache(profileId);
-  if (cached && cached.totalAnswered === totalAnswered && cached.suggestions.length === 3) {
+  if (
+    cached &&
+    cached.totalAnswered === totalAnswered &&
+    cached.lastAnswerTimestamp === lastAnswerTimestamp &&
+    cached.suggestions.length === 3
+  ) {
     return cached.suggestions;
   }
 
@@ -185,7 +193,7 @@ REGRAS OBRIGATÓRIAS:
     },
   ];
 
-  const modelsToTry = ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'];
+  const modelsToTry = GROQ_SUGGESTIONS_MODELS;
 
   for (const model of modelsToTry) {
     const t0 = Date.now();
@@ -285,7 +293,7 @@ export async function generateAndValidateStriveGraphSVG(params: {
   let candidateSvg: string | null = null;
 
   if (cleanGroqKey) {
-    const groqModels = [GROQ_PRIMARY_MODEL, 'llama-3.3-70b-versatile', 'qwen/qwen3.8-27b'];
+    const groqModels = GROQ_SVG_MODELS;
     for (const model of groqModels) {
       const t0 = Date.now();
       try {
@@ -614,7 +622,7 @@ export async function generateAndValidateStriveGraphSVG(params: {
         return finalPass.svg;
       }
 
-      return candidateSvg;
+      return buildFallbackGraphSvg(shortTitle, description);
     }
 
     return firstPass.svg;
@@ -622,8 +630,6 @@ export async function generateAndValidateStriveGraphSVG(params: {
 
   return candidateSvg || buildFallbackGraphSvg(shortTitle, description);
 }
-
-const LOADING_TIPS_FALLBACK_GEMINI_MODEL = 'gemma-4-31b-it';
 
 export async function generateMicroTipsBatch(params: {
   focusTags: string[];

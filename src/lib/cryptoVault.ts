@@ -9,6 +9,8 @@ export interface EncryptedVaultBlob {
   saltB64: string;
   ivB64: string;
   cipherB64: string;
+  kdfVersion?: number;
+  iterations?: number;
 }
 
 export interface VaultAIKeys {
@@ -16,9 +18,22 @@ export interface VaultAIKeys {
   groqApiKey: string;
 }
 
+const KDF_VERSION = 1;
 const PBKDF2_ITERATIONS = 100_000;
+const MIN_PBKDF2_ITERATIONS = 10_000;
+const MAX_PBKDF2_ITERATIONS = 2_000_000;
 const SALT_BYTE_LENGTH = 16;
 const IV_BYTE_LENGTH = 12;
+
+function getWebCrypto(): Crypto {
+  const webCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (!webCrypto || !webCrypto.subtle || typeof webCrypto.getRandomValues !== 'function') {
+    throw new Error(
+      'Web Crypto API indisponível neste ambiente. Abra o app via HTTPS ou localhost para usar o cofre criptografado.'
+    );
+  }
+  return webCrypto;
+}
 
 export function isValidFourDigitPin(pin: string): boolean {
   return /^\d{4}$/.test((pin || '').trim());
@@ -50,9 +65,21 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-async function deriveAesGcmKeyFromPin(pin: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveAesGcmKeyFromPin(
+  pin: string,
+  salt: Uint8Array,
+  iterations: number = PBKDF2_ITERATIONS
+): Promise<CryptoKey> {
+  const webCrypto = getWebCrypto();
+  const safeIterations =
+    Number.isInteger(iterations) &&
+    iterations >= MIN_PBKDF2_ITERATIONS &&
+    iterations <= MAX_PBKDF2_ITERATIONS
+      ? iterations
+      : PBKDF2_ITERATIONS;
+
   const encoder = new TextEncoder();
-  const keyMaterial = await window.crypto.subtle.importKey(
+  const keyMaterial = await webCrypto.subtle.importKey(
     'raw',
     encoder.encode(pin.trim()),
     { name: 'PBKDF2' },
@@ -60,11 +87,11 @@ async function deriveAesGcmKeyFromPin(pin: string, salt: Uint8Array): Promise<Cr
     ['deriveKey']
   );
 
-  return window.crypto.subtle.deriveKey(
+  return webCrypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
       salt: salt as unknown as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations: safeIterations,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -89,9 +116,10 @@ export async function encryptKeysWithPin(
     throw new Error('As duas chaves (Gemini e Groq) são necessárias para criptografar o cofre.');
   }
 
-  const salt = window.crypto.getRandomValues(new Uint8Array(SALT_BYTE_LENGTH));
-  const iv = window.crypto.getRandomValues(new Uint8Array(IV_BYTE_LENGTH));
-  const aesKey = await deriveAesGcmKeyFromPin(cleanPin, salt);
+  const webCrypto = getWebCrypto();
+  const salt = webCrypto.getRandomValues(new Uint8Array(SALT_BYTE_LENGTH));
+  const iv = webCrypto.getRandomValues(new Uint8Array(IV_BYTE_LENGTH));
+  const aesKey = await deriveAesGcmKeyFromPin(cleanPin, salt, PBKDF2_ITERATIONS);
 
   const encoder = new TextEncoder();
   const plaintextBytes = encoder.encode(
@@ -101,7 +129,7 @@ export async function encryptKeysWithPin(
     })
   );
 
-  const cipherBuffer = await window.crypto.subtle.encrypt(
+  const cipherBuffer = await webCrypto.subtle.encrypt(
     {
       name: 'AES-GCM',
       iv: iv as unknown as BufferSource,
@@ -114,6 +142,8 @@ export async function encryptKeysWithPin(
     saltB64: bytesToBase64(salt),
     ivB64: bytesToBase64(iv),
     cipherB64: bytesToBase64(new Uint8Array(cipherBuffer)),
+    kdfVersion: KDF_VERSION,
+    iterations: PBKDF2_ITERATIONS,
   };
 }
 
@@ -130,13 +160,28 @@ export async function decryptKeysWithPin(
     throw new Error('Cofre criptografado inválido ou incompleto.');
   }
 
-  try {
-    const salt = base64ToBytes(vault.saltB64);
-    const iv = base64ToBytes(vault.ivB64);
-    const cipherBytes = base64ToBytes(vault.cipherB64);
-    const aesKey = await deriveAesGcmKeyFromPin(cleanPin, salt);
+  const webCrypto = getWebCrypto();
 
-    const decryptedBuffer = await window.crypto.subtle.decrypt(
+  let salt: Uint8Array;
+  let iv: Uint8Array;
+  let cipherBytes: Uint8Array;
+  try {
+    salt = base64ToBytes(vault.saltB64);
+    iv = base64ToBytes(vault.ivB64);
+    cipherBytes = base64ToBytes(vault.cipherB64);
+  } catch {
+    throw new Error('Cofre criptografado está corrompido (codificação base64 inválida).');
+  }
+
+  const iterations =
+    typeof vault.iterations === 'number' && Number.isInteger(vault.iterations)
+      ? vault.iterations
+      : PBKDF2_ITERATIONS;
+
+  let decryptedBuffer: ArrayBuffer;
+  try {
+    const aesKey = await deriveAesGcmKeyFromPin(cleanPin, salt, iterations);
+    decryptedBuffer = await webCrypto.subtle.decrypt(
       {
         name: 'AES-GCM',
         iv: iv as unknown as BufferSource,
@@ -144,21 +189,31 @@ export async function decryptKeysWithPin(
       aesKey,
       cipherBytes as unknown as BufferSource
     );
-
-    const decoder = new TextDecoder();
-    const parsed = JSON.parse(decoder.decode(decryptedBuffer));
-    const geminiApiKey = typeof parsed?.geminiApiKey === 'string' ? parsed.geminiApiKey.trim() : '';
-    const groqApiKey = typeof parsed?.groqApiKey === 'string' ? parsed.groqApiKey.trim() : '';
-
-    if (!geminiApiKey || !groqApiKey) {
-      throw new Error('Chaves descriptografadas estão vazias ou corrompidas.');
-    }
-
-    return { geminiApiKey, groqApiKey };
   } catch (err: unknown) {
-    if (err instanceof Error && err.message.includes('corrompidas')) {
-      throw err;
+    const errName =
+      err && typeof err === 'object' && 'name' in err
+        ? String((err as { name?: unknown }).name)
+        : '';
+    if (errName === 'OperationError') {
+      throw new Error('Senha do cofre incorreta. Verifique e tente novamente.');
     }
-    throw new Error('Senha do cofre incorreta. Verifique e tente novamente.');
+    throw new Error('Não foi possível descriptografar o cofre neste ambiente.');
   }
+
+  let parsed: { geminiApiKey?: unknown; groqApiKey?: unknown };
+  try {
+    const decoder = new TextDecoder();
+    parsed = JSON.parse(decoder.decode(decryptedBuffer));
+  } catch {
+    throw new Error('Dados do cofre descriptografado estão corrompidos.');
+  }
+
+  const geminiApiKey = typeof parsed?.geminiApiKey === 'string' ? parsed.geminiApiKey.trim() : '';
+  const groqApiKey = typeof parsed?.groqApiKey === 'string' ? parsed.groqApiKey.trim() : '';
+
+  if (!geminiApiKey || !groqApiKey) {
+    throw new Error('Chaves descriptografadas estão vazias ou corrompidas.');
+  }
+
+  return { geminiApiKey, groqApiKey };
 }

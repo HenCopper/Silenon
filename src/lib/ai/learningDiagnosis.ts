@@ -163,32 +163,52 @@ Retorne EXCLUSIVAMENTE um JSON válido com esta estrutura exata:
   );
 
   const parsed = extractSafeJson(text);
+  const summary = typeof parsed?.summary === 'string' ? parsed.summary.trim() : '';
   const rawPriority = Array.isArray(parsed?.priorityList) ? parsed.priorityList : [];
   const rawReinforcement = Array.isArray(parsed?.reinforcementList) ? parsed.reinforcementList : [];
 
+  const priorityList = rawPriority
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((p) => ({
+      topic: typeof p.topic === 'string' ? p.topic.trim() : '',
+      subject: typeof p.subject === 'string' && p.subject.trim() ? p.subject.trim() : 'Matemática',
+      reason:
+        typeof p.reason === 'string' && p.reason.trim()
+          ? p.reason.trim()
+          : 'Alta recorrência nas questões fundamentais do 2º Dia.',
+      action:
+        typeof p.action === 'string' && p.action.trim()
+          ? p.action.trim()
+          : 'Revisar interpretação de comando e relações diretas/inversas.',
+    }))
+    .filter((p) => p.topic.length > 0);
+
+  const reinforcementList = rawReinforcement
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((r) => ({
+      topic: typeof r.topic === 'string' ? r.topic.trim() : '',
+      subject:
+        typeof r.subject === 'string' && r.subject.trim()
+          ? r.subject.trim()
+          : 'Ciências da Natureza',
+      tip:
+        typeof r.tip === 'string' && r.tip.trim()
+          ? r.tip.trim()
+          : 'Sublinhe grandezas nos eixos antes de aplicar qualquer fórmula.',
+    }))
+    .filter((r) => r.topic.length > 0);
+
+  if (!parsed || !summary || (priorityList.length === 0 && reinforcementList.length === 0)) {
+    throw new Error(
+      'Diagnóstico retornado pela IA está incompleto ou malformado. O diagnóstico anterior foi mantido.'
+    );
+  }
+
   const result: LearningDiagnosisResult = {
     generatedAt: Date.now(),
-    summary:
-      typeof parsed?.summary === 'string' && parsed.summary.trim()
-        ? parsed.summary.trim()
-        : 'Diagnóstico concluído com foco nas questões fundamentais de Matemática e Ciências da Natureza.',
-    priorityList: rawPriority.map((entry) => {
-      const p = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
-      return {
-        topic: String(p.topic || 'Matemática Básica & Proporcionalidade'),
-        subject: String(p.subject || 'Matemática'),
-        reason: String(p.reason || 'Alta recorrência nas questões fundamentais do 2º Dia.'),
-        action: String(p.action || 'Revisar interpretação de comando e relações diretas/inversas.'),
-      };
-    }),
-    reinforcementList: rawReinforcement.map((entry) => {
-      const r = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
-      return {
-        topic: String(r.topic || 'Interpretação de Gráficos e Tabelas'),
-        subject: String(r.subject || 'Ciências da Natureza'),
-        tip: String(r.tip || 'Sublinhe grandezas nos eixos antes de aplicar qualquer fórmula.'),
-      };
-    }),
+    summary,
+    priorityList,
+    reinforcementList,
   };
 
   saveLearningDiagnosis(result, profileId);

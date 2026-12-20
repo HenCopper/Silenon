@@ -27,13 +27,16 @@ import {
   getOrchestratorDebugSnapshot,
 } from '../lib/aiOrchestrator';
 import {
+  buildUnifiedTelemetrySummary,
   getTodayDateKey,
   isTelemetryAdminUser,
   subscribeTelemetryDaily,
   subscribeTelemetryEvents,
+  subscribeTelemetryIdentityLinks,
   subscribeTelemetrySessions,
   TelemetryDailyDoc,
   TelemetryEventDoc,
+  TelemetryIdentityLinkDoc,
   TelemetrySessionDoc,
 } from '../lib/telemetry';
 import { AvatarDebugLab } from './debug/AvatarDebugLab';
@@ -95,6 +98,7 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
   const [sessions, setSessions] = useState<TelemetrySessionDoc[]>([]);
   const [dailyStats, setDailyStats] = useState<TelemetryDailyDoc | null>(null);
   const [events, setEvents] = useState<TelemetryEventDoc[]>([]);
+  const [identityLinks, setIdentityLinks] = useState<TelemetryIdentityLinkDoc[]>([]);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [monitorFpsInBackground, setMonitorFpsInBackground] = useState<boolean>(
@@ -168,11 +172,18 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
       (list) => setEvents(list),
       (err) => setTelemetryError(err.message)
     );
+    const unsubIdentityLinks = subscribeTelemetryIdentityLinks(
+      (list) => setIdentityLinks(list),
+      () => {
+        // Non-fatal if telemetry_identity_links rules are not yet deployed; links still resolve via sessions/events
+      }
+    );
 
     return () => {
       unsubSessions();
       unsubDaily();
       unsubEvents();
+      unsubIdentityLinks();
     };
   }, [isOpen, isTelemetryAdmin]);
 
@@ -185,88 +196,14 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
   );
 
   const liveTelemetrySummary = useMemo<LiveTelemetrySummary>(() => {
-    const onlineDeviceIds = new Set<string>();
-    const onlinePersonKeys = new Set<string>();
-    const hashToOnlineDevices = new Map<string, Set<string>>();
-    const hashToAllDevices = new Map<string, Set<string>>();
-
-    for (const s of sessions) {
-      const devId = s.visitorId || s.sessionId;
-      const uHash = s.userHash && s.userHash !== 'anon' ? s.userHash : null;
-      if (uHash) {
-        if (!hashToAllDevices.has(uHash)) {
-          hashToAllDevices.set(uHash, new Set());
-        }
-        hashToAllDevices.get(uHash)!.add(devId);
-      }
-    }
-
-    for (const s of activeOnlineSessions) {
-      const devId = s.visitorId || s.sessionId;
-      onlineDeviceIds.add(devId);
-      const uHash = s.userHash && s.userHash !== 'anon' ? s.userHash : null;
-      if (uHash) {
-        onlinePersonKeys.add(`hash:${uHash}`);
-        if (!hashToOnlineDevices.has(uHash)) {
-          hashToOnlineDevices.set(uHash, new Set());
-        }
-        hashToOnlineDevices.get(uHash)!.add(devId);
-      } else {
-        onlinePersonKeys.add(`vis:${devId}`);
-      }
-    }
-
-    const multiDeviceHashes = new Map<string, number>();
-    hashToAllDevices.forEach((devSet, hash) => {
-      if (devSet.size >= 2) {
-        multiDeviceHashes.set(hash, devSet.size);
-      }
+    return buildUnifiedTelemetrySummary({
+      sessions,
+      events,
+      identityLinks,
+      nowTick,
+      onlineThresholdMs: ONLINE_THRESHOLD_MS,
     });
-
-    const modeCounts: Record<string, number> = {
-      practice: 0,
-      srs: 0,
-      error_notebook: 0,
-      simulado: 0,
-      metrics: 0,
-    };
-    let totalModeViews = 0;
-
-    const aiErrorCounts = new Map<string, number>();
-    let totalAiErrors = 0;
-
-    const crashEvents: TelemetryEventDoc[] = [];
-
-    for (const ev of events) {
-      if (ev.type === 'mode_view') {
-        const key = String(ev.detail || '').trim();
-        if (key) {
-          modeCounts[key] = (modeCounts[key] || 0) + 1;
-          totalModeViews += 1;
-        }
-      } else if (ev.type === 'ai_model_error') {
-        const key = String(ev.detail || 'unknown:error').trim();
-        aiErrorCounts.set(key, (aiErrorCounts.get(key) || 0) + 1);
-        totalAiErrors += 1;
-      } else if (ev.type === 'app_crash') {
-        crashEvents.push(ev);
-      }
-    }
-
-    const aiErrorEntries = Array.from(aiErrorCounts.entries()).sort((a, b) => b[1] - a[1]);
-
-    return {
-      onlineDevicesCount: onlineDeviceIds.size,
-      estimatedUniquePeopleCount: onlinePersonKeys.size,
-      multiDeviceHashes,
-      hashToOnlineDevices,
-      modeCounts,
-      totalModeViews,
-      aiErrorEntries,
-      totalAiErrors,
-      crashEvents,
-    };
-  }, [sessions, activeOnlineSessions, events]);
+  }, [sessions, events, identityLinks, nowTick]);
 
   if (!isOpen || !isAuthorizedAdmin) {
     return null;
@@ -312,7 +249,12 @@ export const AdminDebugModal: React.FC<AdminDebugModalProps> = ({
       orchestrator: orchestratorSnap,
       telemetry: {
         onlineCount: activeOnlineSessions.length,
+        totalUniqueUsersCount: liveTelemetrySummary.totalUniqueUsersCount,
+        googleUsersCount: liveTelemetrySummary.googleUsersCount,
+        anonymousOnlyUsersCount: liveTelemetrySummary.anonymousOnlyUsersCount,
+        googleLoginConversionRate: Number(liveTelemetrySummary.googleLoginConversionRate.toFixed(1)),
         dailyStats,
+        identityLinksCount: identityLinks.length,
         recentSessions: sessions.slice(0, 20),
         recentEvents: events.slice(0, 30),
       },

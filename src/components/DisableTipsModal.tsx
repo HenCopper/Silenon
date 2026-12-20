@@ -91,7 +91,7 @@ export const DisableTipsModal: React.FC<DisableTipsModalProps> = ({ isOpen, onCl
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-surface theme-bg-surface border border-border theme-border shadow-2xl p-6 space-y-5 theme-modal-enter"
+        className="w-full max-w-md theme-modal theme-modal-enter rounded-modal shadow-2xl p-6 space-y-5"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -104,18 +104,18 @@ export const DisableTipsModal: React.FC<DisableTipsModalProps> = ({ isOpen, onCl
           As dicas do Silenon ficaram chatas? Você pode desativar isso!
         </h3>
 
-        <div className="grid grid-cols-2 gap-3 w-full pt-1">
+        <div className="flex flex-col sm:flex-row gap-2.5 w-full pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="w-full py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold text-secondary theme-text-secondary bg-surface-subtle hover:bg-surface-hover border border-border theme-border transition-colors cursor-pointer"
+            className="w-full sm:flex-1 min-h-[36px] py-2.5 px-4 rounded-control text-xs sm:text-sm font-semibold text-secondary theme-text-secondary bg-surface-subtle hover:bg-surface-hover border border-border theme-border transition-colors cursor-pointer"
           >
             Manter por enquanto
           </button>
           <button
             type="button"
             onClick={handleDisable}
-            className="w-full py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold theme-btn-accent transition-all shadow-sm cursor-pointer"
+            className="w-full sm:flex-1 min-h-[36px] py-2.5 px-4 rounded-control text-xs sm:text-sm font-bold theme-btn-accent transition-all shadow-sm cursor-pointer"
           >
             Desativar
           </button>

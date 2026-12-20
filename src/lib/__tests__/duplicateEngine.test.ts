@@ -4,6 +4,7 @@ import {
   buildTwinMap,
   countUniqueQuestions,
   deduplicateQuestions,
+  getLegacyQuestionContentHash,
   getQuestionContentHash,
   normalizeContentString,
 } from '../duplicateEngine';
@@ -51,7 +52,7 @@ describe('duplicateEngine', () => {
     expect(normalizeContentString('')).toBe('');
   });
 
-  it('produces identical hashes for equivalent questions across databases and option order', () => {
+  it('produces compact h2_* hashes identical for equivalent questions across databases and option order', () => {
     const q1 = createSampleQuestion({ sequence_id: 10, database_id: 'db_1' });
     const q2 = createSampleQuestion({
       sequence_id: 25,
@@ -69,7 +70,32 @@ describe('duplicateEngine', () => {
       },
     });
 
-    expect(getQuestionContentHash(q1)).toBe(getQuestionContentHash(q2));
+    const hash1 = getQuestionContentHash(q1);
+    const hash2 = getQuestionContentHash(q2);
+    expect(hash1).toMatch(/^h2_[0-9a-f]{16}$/);
+    expect(hash1).toBe(hash2);
+    expect(getLegacyQuestionContentHash(q1)).toBe(getLegacyQuestionContentHash(q2));
+    expect(getLegacyQuestionContentHash(q1)).toContain('§§§');
+  });
+
+  it('differentiates questions with identical stem when media differs while matching identical idb media across imports', () => {
+    const qMediaA = createSampleQuestion({
+      sequence_id: 1,
+      media: [{ type: 'image', url: 'idb://media/zip_111/questoes/001/fig_a.png', alt_text: 'Figura A' }],
+    });
+    const qMediaASameFromOtherImport = createSampleQuestion({
+      sequence_id: 2,
+      media: [{ type: 'image', url: 'idb://media/zip_999/questoes/001/fig_a.png', alt_text: 'Figura A' }],
+    });
+    const qMediaB = createSampleQuestion({
+      sequence_id: 3,
+      media: [{ type: 'image', url: 'idb://media/zip_111/questoes/001/fig_b.png', alt_text: 'Figura B' }],
+    });
+
+    expect(getQuestionContentHash(qMediaA)).toBe(getQuestionContentHash(qMediaASameFromOtherImport));
+    expect(getQuestionContentHash(qMediaA)).not.toBe(getQuestionContentHash(qMediaB));
+    // Legacy hash ignores media for backward-compatible matching of older stored records
+    expect(getLegacyQuestionContentHash(qMediaA)).toBe(getLegacyQuestionContentHash(qMediaB));
   });
 
   it('produces distinct hashes when context, stem, options, or answer differ', () => {

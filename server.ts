@@ -109,6 +109,10 @@ type FirestoreRestWrite = FirestoreRestUpdateWrite | FirestoreRestTransformWrite
 interface IncomingTelemetrySession {
   sessionId?: unknown;
   visitorId?: unknown;
+  uid?: unknown;
+  email?: unknown;
+  displayName?: unknown;
+  provider?: unknown;
   userHash?: unknown;
   appVersion?: unknown;
   deviceType?: unknown;
@@ -126,9 +130,23 @@ interface IncomingTelemetryEvent {
   type?: unknown;
   sessionId?: unknown;
   visitorId?: unknown;
+  uid?: unknown;
+  email?: unknown;
+  provider?: unknown;
   userHash?: unknown;
   detail?: unknown;
   createdAt?: unknown;
+  dateKey?: unknown;
+}
+
+interface IncomingTelemetryIdentityLink {
+  linkId?: unknown;
+  visitorId?: unknown;
+  googleUid?: unknown;
+  uid?: unknown;
+  previousAnonymousUid?: unknown;
+  userHash?: unknown;
+  linkedAt?: unknown;
   dateKey?: unknown;
 }
 
@@ -136,6 +154,7 @@ interface IncomingTelemetryPayload {
   session?: IncomingTelemetrySession;
   events?: unknown;
   event?: unknown;
+  identityLink?: IncomingTelemetryIdentityLink;
 }
 
 type FlushableResponse = express.Response & {
@@ -520,6 +539,74 @@ async function startServer() {
     return fields;
   };
 
+  const formatSaoPauloDateKey = (timestampMs: number = Date.now()): string => {
+    const safeTs = Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : Date.now();
+    try {
+      const formatted = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Sao_Paulo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(safeTs));
+      if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+        return formatted;
+      }
+    } catch {
+      // Fallback to fixed UTC-3 offset (America/Sao_Paulo)
+    }
+    return new Date(safeTs - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  };
+
+  const resolveTelemetryDateKey = (rawDateKey: unknown, fallbackTimestampMs: number): string => {
+    if (typeof rawDateKey === 'string') {
+      const trimmed = rawDateKey.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        return trimmed;
+      }
+    }
+    return formatSaoPauloDateKey(fallbackTimestampMs);
+  };
+
+  const sanitizeTelemetryUid = (raw: unknown): string => {
+    if (typeof raw === 'string') {
+      const cleaned = raw.trim().replace(/[\r\n\t\0]/g, '').slice(0, 128);
+      if (cleaned.length > 0) return cleaned;
+    }
+    return 'anon';
+  };
+
+  const sanitizeTelemetryProvider = (raw: unknown): 'google' | 'anonymous' | 'local' => {
+    if (raw === 'google' || raw === 'anonymous' || raw === 'local') {
+      return raw;
+    }
+    return 'local';
+  };
+
+  const sanitizeTelemetryEmail = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.trim().replace(/[\r\n\t\0]/g, '').slice(0, 150);
+    if (!cleaned) return '';
+    return cleaned.includes('@') ? cleaned : '';
+  };
+
+  const sanitizeTelemetryDisplayName = (raw: unknown): string => {
+    if (typeof raw === 'string') {
+      const cleaned = raw.trim().replace(/[\r\n\t\0]/g, '').slice(0, 100);
+      if (cleaned.length > 0) return cleaned;
+    }
+    return 'Anônimo';
+  };
+
+  const sanitizeTelemetryUserHash = (raw: unknown): string => {
+    if (typeof raw === 'string') {
+      const cleaned = raw.trim().slice(0, 32);
+      if (cleaned.length > 0 && /^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+        return cleaned;
+      }
+    }
+    return 'anon';
+  };
+
   // First-party telemetry ingestion fallback & sendBeacon receiver (forwards to Firestore REST API)
   app.post('/api/telemetry/ingest', async (req, res) => {
     try {
@@ -562,27 +649,36 @@ async function startServer() {
 
       // 1. Optional session upsert
       const s = isRecord(payload.session) ? (payload.session as IncomingTelemetrySession) : null;
+      const sessionUid = s ? sanitizeTelemetryUid(s.uid) : 'anon';
+      const sessionProvider = s ? sanitizeTelemetryProvider(s.provider) : 'local';
+      const sessionEmail = s ? sanitizeTelemetryEmail(s.email) : '';
+      const sessionDisplayName = s ? sanitizeTelemetryDisplayName(s.displayName) : 'Anônimo';
+      const sessionUserHash = s ? sanitizeTelemetryUserHash(s.userHash) : 'anon';
+
       if (s && typeof s.sessionId === 'string' && s.sessionId.trim()) {
+        const startedAt =
+          typeof s.startedAt === 'number' && Number.isFinite(s.startedAt) && s.startedAt > 0
+            ? Math.floor(s.startedAt)
+            : Date.now();
+        const lastSeenAt =
+          typeof s.lastSeenAt === 'number' && Number.isFinite(s.lastSeenAt) && s.lastSeenAt > 0
+            ? Math.floor(s.lastSeenAt)
+            : Date.now();
         const cleanSession = {
-          sessionId: String(s.sessionId).slice(0, 128),
-          visitorId: String(s.visitorId || 'vis_anon').slice(0, 128),
-          uid: 'anon',
-          email: '',
-          displayName: 'Anônimo',
-          provider: 'local',
-          userHash: String(s.userHash || 'anon').slice(0, 32),
-          appVersion: String(s.appVersion || '1.7.8').slice(0, 32),
+          sessionId: String(s.sessionId).trim().slice(0, 128),
+          visitorId: String(s.visitorId || 'vis_anon').trim().slice(0, 128) || 'vis_anon',
+          uid: sessionUid,
+          email: sessionEmail,
+          displayName: sessionDisplayName,
+          provider: sessionProvider,
+          userHash: sessionUserHash,
+          appVersion: String(s.appVersion || '1.7.92').slice(0, 32),
           deviceType: s.deviceType === 'mobile' ? 'mobile' : 'desktop',
           isPwa: Boolean(s.isPwa),
           online: Boolean(s.online),
-          startedAt:
-            typeof s.startedAt === 'number' && s.startedAt > 0 ? Math.floor(s.startedAt) : Date.now(),
-          lastSeenAt:
-            typeof s.lastSeenAt === 'number' && s.lastSeenAt > 0 ? Math.floor(s.lastSeenAt) : Date.now(),
-          dateKey:
-            typeof s.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.dateKey)
-              ? s.dateKey
-              : new Date().toISOString().slice(0, 10),
+          startedAt,
+          lastSeenAt,
+          dateKey: resolveTelemetryDateKey(s.dateKey, lastSeenAt),
           userAgent: String(s.userAgent || req.headers['user-agent'] || '').slice(0, 300),
           path: String(s.path || '/').slice(0, 120),
         };
@@ -592,6 +688,51 @@ async function startServer() {
             fields: toFirestoreRestFields(cleanSession),
           },
         });
+      }
+
+      // 1b. Optional explicit visitorId -> googleUid identity link
+      const linkRaw = isRecord(payload.identityLink)
+        ? (payload.identityLink as IncomingTelemetryIdentityLink)
+        : null;
+      if (
+        linkRaw &&
+        typeof linkRaw.linkId === 'string' &&
+        linkRaw.linkId.trim() &&
+        typeof linkRaw.visitorId === 'string' &&
+        linkRaw.visitorId.trim() &&
+        typeof linkRaw.googleUid === 'string' &&
+        linkRaw.googleUid.trim()
+      ) {
+        const linkedAt =
+          typeof linkRaw.linkedAt === 'number' && Number.isFinite(linkRaw.linkedAt) && linkRaw.linkedAt > 0
+            ? Math.floor(linkRaw.linkedAt)
+            : Date.now();
+        const cleanLinkId = linkRaw.linkId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+        const cleanGoogleUid = sanitizeTelemetryUid(linkRaw.googleUid);
+        const cleanPrevAnon =
+          typeof linkRaw.previousAnonymousUid === 'string' && linkRaw.previousAnonymousUid.trim()
+            ? sanitizeTelemetryUid(linkRaw.previousAnonymousUid)
+            : undefined;
+        if (cleanLinkId && cleanGoogleUid !== 'anon') {
+          const cleanLink: Record<string, unknown> = {
+            linkId: cleanLinkId,
+            visitorId: linkRaw.visitorId.trim().slice(0, 128),
+            googleUid: cleanGoogleUid,
+            uid: sanitizeTelemetryUid(linkRaw.uid ?? cleanGoogleUid),
+            userHash: sanitizeTelemetryUserHash(linkRaw.userHash),
+            linkedAt,
+            dateKey: resolveTelemetryDateKey(linkRaw.dateKey, linkedAt),
+          };
+          if (cleanPrevAnon && cleanPrevAnon !== 'anon') {
+            cleanLink.previousAnonymousUid = cleanPrevAnon;
+          }
+          writes.push({
+            update: {
+              name: `${baseDocPath}/telemetry_identity_links/${encodeURIComponent(cleanLinkId)}`,
+              fields: toFirestoreRestFields(cleanLink),
+            },
+          });
+        }
       }
 
       // 2. Queued events + daily increments
@@ -612,6 +753,7 @@ async function startServer() {
       const allowedTypes = new Set([
         'app_open',
         'google_login',
+        'identity_link',
         'question_answered',
         'simulado_completed',
         'quat_used',
@@ -630,21 +772,27 @@ async function startServer() {
         if (!eventId || !allowedTypes.has(type)) continue;
 
         const createdAt =
-          typeof ev.createdAt === 'number' && ev.createdAt > 0 ? Math.floor(ev.createdAt) : Date.now();
-        const dateKey =
-          typeof ev.dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ev.dateKey)
-            ? ev.dateKey
-            : new Date(createdAt).toISOString().slice(0, 10);
+          typeof ev.createdAt === 'number' && Number.isFinite(ev.createdAt) && ev.createdAt > 0
+            ? Math.floor(ev.createdAt)
+            : Date.now();
+        const dateKey = resolveTelemetryDateKey(ev.dateKey, createdAt);
+
+        const evUid = ev.uid !== undefined ? sanitizeTelemetryUid(ev.uid) : sessionUid;
+        const evProvider =
+          ev.provider !== undefined ? sanitizeTelemetryProvider(ev.provider) : sessionProvider;
+        const evEmail = ev.email !== undefined ? sanitizeTelemetryEmail(ev.email) : sessionEmail;
+        const evUserHash =
+          ev.userHash !== undefined ? sanitizeTelemetryUserHash(ev.userHash) : sessionUserHash;
 
         const cleanEvent = {
           eventId,
           type,
           sessionId: String(ev.sessionId || s?.sessionId || 'ses_anon').slice(0, 128),
           visitorId: String(ev.visitorId || s?.visitorId || 'vis_anon').slice(0, 128),
-          uid: 'anon',
-          email: '',
-          provider: 'local',
-          userHash: String(ev.userHash || s?.userHash || 'anon').slice(0, 32),
+          uid: evUid,
+          email: evEmail,
+          provider: evProvider,
+          userHash: evUserHash,
           detail: String(ev.detail || '').slice(0, 240),
           createdAt,
           dateKey,
@@ -711,9 +859,18 @@ async function startServer() {
       }
 
       if (writes.length > 0) {
+        const commitHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        const rawAuthHeader = req.headers['authorization'];
+        if (
+          typeof rawAuthHeader === 'string' &&
+          /^Bearer\s+[A-Za-z0-9\-_.]+$/.test(rawAuthHeader.trim())
+        ) {
+          commitHeaders['Authorization'] = rawAuthHeader.trim();
+        }
+
         const commitResp = await fetch(commitUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: commitHeaders,
           body: JSON.stringify({ writes }),
         });
         if (!commitResp.ok) {

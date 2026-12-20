@@ -71,11 +71,31 @@ export const SelectionAskPopover: React.FC<SelectionAskPopoverProps> = ({ onAskS
     }
 
     const viewportW = window.innerWidth || 360;
+    const viewportH = window.innerHeight || 640;
+    const isTouchOrCompact =
+      viewportW < 640 ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+
     const halfBtnW = 92;
     const centerX = rect.left + rect.width / 2;
     const clampedLeft = Math.max(12 + halfBtnW, Math.min(viewportW - 12 - halfBtnW, centerX));
-    const placeBelow = rect.top < 56;
-    const top = placeBelow ? rect.bottom + 8 : rect.top - 8;
+
+    // On mobile/touch devices, native Copy/Share bar opens right above the selection;
+    // prefer placing our button below the selection with clearance for selection handles.
+    let placeBelow: boolean;
+    let rawTop: number;
+    if (isTouchOrCompact) {
+      const hasRoomBelow = viewportH - rect.bottom >= 72;
+      placeBelow = hasRoomBelow || rect.top < 104;
+      rawTop = placeBelow ? rect.bottom + 24 : rect.top - 64;
+    } else {
+      placeBelow = rect.top < 64;
+      rawTop = placeBelow ? rect.bottom + 10 : rect.top - 10;
+    }
+
+    const top = placeBelow
+      ? Math.max(12, Math.min(viewportH - 52, rawTop))
+      : Math.max(52, Math.min(viewportH - 12, rawTop));
 
     setSelectionState({
       top,
@@ -158,9 +178,9 @@ export const SelectionAskPopover: React.FC<SelectionAskPopoverProps> = ({ onAskS
           ? 'translate(-50%, 0)'
           : 'translate(-50%, -100%)',
       }}
-      className="fixed z-70 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-hover text-primary border border-border shadow-xl text-xs font-semibold transition-colors cursor-pointer animate-in fade-in zoom-in-95 duration-150"
+      className="fixed z-70 min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-control bg-surface hover:bg-surface-hover text-primary border border-border shadow-xl text-xs font-semibold transition-colors cursor-pointer animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none"
     >
-      <MessageSquareQuote className="w-3.5 h-3.5 text-accent shrink-0" />
+      <MessageSquareQuote className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
       <span>Perguntar ao Strive</span>
     </button>,
     document.body

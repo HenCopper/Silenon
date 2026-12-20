@@ -91,7 +91,6 @@ export const Header: React.FC<HeaderProps> = ({
   isAIAssistantOpen = false,
   isAnyModalOpen = false,
 }) => {
-  const [, setIsFullscreen] = useState(false);
   const [hintPhase, setHintPhase] = useState<MenuHintPhase>('hidden');
   const [isDiscoveryLearned, setIsDiscoveryLearned] = useState<boolean>(
     () => readMenuDiscoveryOpens() >= MENU_DISCOVERY_TARGET_OPENS
@@ -116,14 +115,6 @@ export const Header: React.FC<HeaderProps> = ({
     hintTimersRef.current = [];
     isAnimatingRef.current = false;
   };
-
-  useEffect(() => {
-    const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
-    };
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, []);
 
   // Track menu opens (false -> true) and permanently disable hint after 2 opens
   useEffect(() => {
@@ -152,23 +143,15 @@ export const Header: React.FC<HeaderProps> = ({
       return;
     }
 
-    const prefersReducedMotion = () => {
-      try {
-        return Boolean(
-          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        );
-      } catch {
-        return false;
-      }
-    };
+    const motionQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let isReducedMotion = Boolean(motionQuery?.matches);
 
-    const hasOpenModalDialog = () => {
-      if (isAnyModalOpenRef.current) return true;
-      if (typeof document === 'undefined') return false;
-      return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
-    };
+    const hasOpenModalDialog = () => isAnyModalOpenRef.current;
 
-    if (prefersReducedMotion() || hasOpenModalDialog()) {
+    if (isReducedMotion || hasOpenModalDialog()) {
       clearHintTimers();
       setHintPhase('hidden');
       return;
@@ -184,12 +167,20 @@ export const Header: React.FC<HeaderProps> = ({
       }
     };
 
+    const handleMotionPreferenceChange = (event: MediaQueryListEvent) => {
+      isReducedMotion = event.matches;
+      if (isReducedMotion) {
+        stopActiveCycle();
+      }
+    };
+    motionQuery?.addEventListener?.('change', handleMotionPreferenceChange);
+
     const runThreeRepCycle = () => {
       if (
         isAnimatingRef.current ||
         isSidebarOpenRef.current ||
         hasOpenModalDialog() ||
-        prefersReducedMotion()
+        isReducedMotion
       ) {
         return;
       }
@@ -197,7 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       const schedule = (delayMs: number, fn: () => void) => {
         const id = window.setTimeout(() => {
-          if (isSidebarOpenRef.current || hasOpenModalDialog()) {
+          if (isSidebarOpenRef.current || hasOpenModalDialog() || isReducedMotion) {
             clearHintTimers();
             setHintPhase('hidden');
             return;
@@ -264,7 +255,7 @@ export const Header: React.FC<HeaderProps> = ({
         stopActiveCycle();
         return;
       }
-      if (isAnimatingRef.current || isSidebarOpenRef.current || prefersReducedMotion()) return;
+      if (isAnimatingRef.current || isSidebarOpenRef.current || isReducedMotion) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
       const now = Date.now();
@@ -285,6 +276,7 @@ export const Header: React.FC<HeaderProps> = ({
 
     return () => {
       window.clearInterval(intervalId);
+      motionQuery?.removeEventListener?.('change', handleMotionPreferenceChange);
       window.removeEventListener('scroll', handleScrollActivity, { capture: true });
       window.removeEventListener('pointerdown', handlePointerOrContextActivity, { capture: true });
       window.removeEventListener('contextmenu', handlePointerOrContextActivity, { capture: true });
@@ -332,11 +324,18 @@ export const Header: React.FC<HeaderProps> = ({
         }
         handleToggleFullscreen();
       }}
-      className="sticky top-0 z-40 shrink-0 w-full min-w-full pt-[env(safe-area-inset-top)] bg-canvas select-none"
+      className="sticky top-0 z-40 shrink-0 w-full min-w-full pt-[env(safe-area-inset-top)] bg-transparent select-none"
       style={{ boxSizing: 'border-box' }}
-      title="Dê dois cliques em qualquer espaço livre da barra superior para alternar tela cheia"
     >
-      <div className="w-full px-2.5 sm:px-4">
+      <div
+        aria-hidden="true"
+        className="absolute inset-x-0 top-0 -bottom-10 pointer-events-none z-0"
+        style={{
+          background:
+            'linear-gradient(to bottom, color-mix(in srgb, var(--theme-canvas) 100%, transparent) 0%, color-mix(in srgb, var(--theme-canvas) 92%, transparent) 35%, color-mix(in srgb, var(--theme-canvas) 72%, transparent) 58%, color-mix(in srgb, var(--theme-canvas) 40%, transparent) 78%, color-mix(in srgb, var(--theme-canvas) 12%, transparent) 92%, transparent 100%)',
+        }}
+      />
+      <div className="relative z-10 w-full px-2.5 sm:px-4">
         <div className="flex items-center justify-between gap-1.5 sm:gap-2 h-14">
           
           {/* Left: Unified Logo Menu Trigger with Subtle Spring Hint (| -> >) */}
@@ -428,22 +427,22 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Right Controls: Streak & XP Badge, AI Assistant, Draggable Theme, Pause */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 z-10 ml-auto">
-            {/* Streak & XP Indicator (Optional: only shown when there's abundant horizontal space >= 2xl / 1400px) */}
+            {/* Streak & XP Indicator (aligned to h-9 starting at xl / 1280px) */}
             <button
               id="header-xp-panel-btn"
               type="button"
               onClick={onOpenXPPerformance}
-              className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-pill font-medium shrink-0 xp-header-pill border hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-2xs"
-              title="Clique para ver seu Painel de Desempenho e Metas"
+              className="hidden xl:flex items-center gap-1.5 h-9 px-3 text-xs rounded-pill font-medium shrink-0 xp-header-pill border hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-2xs"
+              title="Painel de Desempenho e Metas"
             >
               <div className="flex items-center gap-1 font-semibold">
-                <Flame className="w-3.5 h-3.5 xp-flame-icon shrink-0" />
+                <Flame aria-hidden="true" className="w-3.5 h-3.5 xp-flame-icon shrink-0" />
                 <span className="xp-streak-text">{stats.streak_days}d</span>
               </div>
-              <span className="opacity-25 xp-streak-text">|</span>
+              <span aria-hidden="true" className="opacity-25 xp-streak-text">|</span>
               <div className="flex items-center gap-1 font-semibold">
-                <Award className="w-3.5 h-3.5 xp-badge-icon shrink-0" />
-                <span className="xp-badge-text">{stats.xp_points > 0 ? `${stats.xp_points} XP` : `${stats.today_xp} XP`}</span>
+                <Award aria-hidden="true" className="w-3.5 h-3.5 xp-badge-icon shrink-0" />
+                <span className="xp-badge-text">{stats.xp_points} XP</span>
               </div>
             </button>
 
@@ -466,7 +465,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* 2. Draggable Theme Toggle (Light -> Dark -> Reading -> Night; 3x click opens Dev mode) */}
+            {/* 2. Draggable Theme Toggle */}
             <DraggableThemeSwitcher
               theme={theme}
               onToggleTheme={onToggleTheme}
@@ -488,20 +487,16 @@ export const Header: React.FC<HeaderProps> = ({
                 title={isPaused ? "Retomar estudo (Espaço)" : "Pausar estudo (Espaço)"}
                 aria-label={isPaused ? "Retomar estudo" : "Pausar estudo"}
               >
-                {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
+                {isPaused ? (
+                  <Play aria-hidden="true" className="w-4 h-4 fill-current" />
+                ) : (
+                  <Pause aria-hidden="true" className="w-4 h-4" />
+                )}
               </button>
             )}
           </div>
         </div>
       </div>
-      <div
-        aria-hidden="true"
-        className="absolute top-full inset-x-0 h-8 pointer-events-none"
-        style={{
-          background:
-            'linear-gradient(to bottom, var(--theme-canvas) 0%, transparent 100%)',
-        }}
-      />
     </header>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, Copy, Check, Compass } from 'lucide-react';
 import { SilenonLogo } from './SilenonLogo';
@@ -21,9 +21,11 @@ export function detectInAppBrowser(customUA?: string): InAppBrowserDetection {
   const isIOS = /iPhone|iPad|iPod/i.test(ua);
 
   const inAppRegex =
-    /Instagram|FBAN|FBAV|FB_IAB|BytedanceWebview|musical_ly|TikTok|Line\/|Snapchat|LinkedInApp|; wv\)|\bwv\b/i;
+    /Instagram|FBAN|FBAV|FB_IAB|BytedanceWebview|musical_ly|TikTok|Line\/|Snapchat|LinkedInApp|; wv\)/i;
+  const isAndroidGenericWebView =
+    isAndroid && /Version\/[0-9.]+.*Chrome\//i.test(ua) && !/SamsungBrowser|EdgA|OPR|Firefox/i.test(ua);
 
-  const isInApp = inAppRegex.test(ua);
+  const isInApp = inAppRegex.test(ua) || isAndroidGenericWebView;
 
   return {
     isInApp,
@@ -58,6 +60,17 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
     }
   });
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showManualUrlFallback, setShowManualUrlFallback] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!detection.isInApp) return;
@@ -92,9 +105,17 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
     try {
       await navigator.clipboard.writeText(currentUrl);
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2500);
+      setShowManualUrlFallback(false);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedLink(false);
+      }, 2500);
     } catch {
       setCopiedLink(false);
+      setShowManualUrlFallback(true);
     }
   };
 
@@ -110,12 +131,14 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
 
   return createPortal(
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="inapp-browser-guard-title"
       className="fixed inset-0 z-[110] flex items-center justify-center p-4 theme-backdrop-vignette overflow-y-auto"
     >
-      <div className="theme-modal-enter w-full max-w-md rounded-2xl bg-surface border border-border p-6 sm:p-7 shadow-2xl text-center space-y-5 my-auto">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inapp-browser-guard-title"
+        className="theme-modal theme-modal-enter w-full max-w-md rounded-modal p-6 sm:p-7 shadow-2xl text-center space-y-5 my-auto"
+      >
         <div className="flex flex-col items-center gap-3">
           <SilenonLogo size={56} />
 
@@ -136,25 +159,25 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
           <div className="space-y-3 pt-1">
             <a
               href={androidBrowserIntentUrl}
-              className="w-full py-3 px-4 rounded-xl theme-btn-accent text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+              className="w-full min-h-[36px] py-3 px-4 rounded-control theme-btn-accent text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
             >
-              <ExternalLink className="w-4 h-4 shrink-0" />
+              <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Abrir no navegador</span>
             </a>
 
             <button
               type="button"
               onClick={() => void handleCopyLink()}
-              className="w-full py-2.5 px-4 rounded-xl theme-btn-secondary border border-border text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full min-h-[36px] py-2.5 px-4 rounded-control theme-btn-secondary border border-border text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               {copiedLink ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-success shrink-0" />
+                  <Check className="w-3.5 h-3.5 text-success shrink-0" aria-hidden="true" />
                   <span className="text-success font-semibold">Link copiado!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Copiar link</span>
                 </>
               )}
@@ -162,8 +185,8 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
           </div>
         ) : (
           <div className="space-y-3.5 pt-1">
-            <div className="p-3.5 rounded-xl bg-surface-subtle border border-border text-left flex items-start gap-2.5">
-              <Compass className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+            <div className="p-3.5 rounded-card bg-surface-subtle border border-border text-left flex items-start gap-2.5">
+              <Compass className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
               <p className="text-xs text-primary leading-relaxed font-medium">
                 Toque nos três pontinhos (⋯) ou no ícone de compartilhar e escolha{' '}
                 <strong className="font-bold text-accent">
@@ -176,16 +199,16 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyLink()}
-              className="w-full py-3 px-4 rounded-xl theme-btn-accent text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+              className="w-full min-h-[36px] py-3 px-4 rounded-control theme-btn-accent text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
             >
               {copiedLink ? (
                 <>
-                  <Check className="w-4 h-4 shrink-0" />
+                  <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Link copiado!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-4 h-4 shrink-0" />
+                  <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Copiar link</span>
                 </>
               )}
@@ -193,11 +216,27 @@ export const InAppBrowserGuard: React.FC<InAppBrowserGuardProps> = ({
           </div>
         )}
 
+        {showManualUrlFallback && (
+          <div className="space-y-1 text-left">
+            <label htmlFor="inapp-manual-url" className="block text-[11px] font-medium text-secondary">
+              Copie o endereço abaixo manualmente:
+            </label>
+            <input
+              id="inapp-manual-url"
+              type="text"
+              readOnly
+              value={currentUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full px-3 py-2 rounded-control theme-input bg-surface-subtle border border-border text-xs font-mono text-primary select-all"
+            />
+          </div>
+        )}
+
         <div className="pt-2 border-t border-border">
           <button
             type="button"
             onClick={handleContinueAnyway}
-            className="text-xs text-muted hover:text-secondary transition-colors underline underline-offset-4 cursor-pointer py-1"
+            className="min-h-[36px] px-2 text-xs text-muted hover:text-secondary transition-colors underline underline-offset-4 cursor-pointer py-1"
           >
             Continuar mesmo assim (sem login Google)
           </button>

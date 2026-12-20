@@ -23,7 +23,16 @@ import {
 import { callGeminiModel, callGroqModel, toAIErrorMeta } from './aiTransport';
 
 const inFlightAutoResolutions = new Map<string, Promise<AutoResolutionPayload | null>>();
-let activeAutoResolutionAbort: { key: string; controller: AbortController } | null = null;
+const activeAutoResolutionControllers = new Map<string, AbortController>();
+
+function shouldShortCircuitGroqFallback(errMeta: { status?: number; message: string }): boolean {
+  if (errMeta.status === 401 || errMeta.status === 403 || errMeta.status === 429) {
+    return true;
+  }
+  return /\b(401|403|429)\b|rate.?limit|resource_exhausted|invalid.?api.?key/i.test(
+    errMeta.message || ''
+  );
+}
 
 /**
  * Gera silenciosamente em segundo plano o "Destrinchando" (explicação conceitual da pergunta sem spoiler de gabarito)
@@ -49,18 +58,13 @@ export async function autoGenerateAndPersistQuestionResolution(
   }
 
   const dedupKey = `${question.content_hash || question.sequence_id}`;
-  if (activeAutoResolutionAbort && activeAutoResolutionAbort.key !== dedupKey) {
-    activeAutoResolutionAbort.controller.abort();
-    activeAutoResolutionAbort = null;
-  }
-
   const existingPromise = inFlightAutoResolutions.get(dedupKey);
   if (existingPromise) {
     return existingPromise;
   }
 
   const taskController = new AbortController();
-  activeAutoResolutionAbort = { key: dedupKey, controller: taskController };
+  activeAutoResolutionControllers.set(dedupKey, taskController);
   const handleCallerAbort = () => {
     taskController.abort();
   };
@@ -156,6 +160,9 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato exato:
             const errMeta = toAIErrorMeta(err);
             if (errMeta.isExternalAbort || errMeta.name === 'AbortError' || taskController.signal.aborted) {
               return null;
+            }
+            if (shouldShortCircuitGroqFallback(errMeta)) {
+              break;
             }
           }
         }
@@ -272,8 +279,8 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato exato:
     } finally {
       signal?.removeEventListener('abort', handleCallerAbort);
       inFlightAutoResolutions.delete(dedupKey);
-      if (activeAutoResolutionAbort?.controller === taskController) {
-        activeAutoResolutionAbort = null;
+      if (activeAutoResolutionControllers.get(dedupKey) === taskController) {
+        activeAutoResolutionControllers.delete(dedupKey);
       }
     }
   })();
@@ -283,7 +290,7 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato exato:
 }
 
 const inFlightBackgroundThinking = new Map<string, Promise<ThinkingCacheEntry | null>>();
-let activeBgThinkingAbort: { key: string; controller: AbortController } | null = null;
+const activeBgThinkingControllers = new Map<string, AbortController>();
 
 export async function runOttoBackgroundThinking(params: {
   profileId: string;
@@ -325,18 +332,17 @@ export async function runOttoBackgroundThinking(params: {
   }
 
   const dedupKey = `${cleanProfileId}::${questionId}`;
-  if (activeBgThinkingAbort && activeBgThinkingAbort.key !== dedupKey) {
-    activeBgThinkingAbort.controller.abort();
-    activeBgThinkingAbort = null;
-  }
-
   const existingTask = inFlightBackgroundThinking.get(dedupKey);
   if (existingTask && !forceRefresh) {
     return existingTask;
   }
 
+  if (forceRefresh) {
+    activeBgThinkingControllers.get(dedupKey)?.abort();
+  }
+
   const taskController = new AbortController();
-  activeBgThinkingAbort = { key: dedupKey, controller: taskController };
+  activeBgThinkingControllers.set(dedupKey, taskController);
   const handleCallerAbort = () => {
     taskController.abort();
   };
@@ -482,6 +488,9 @@ REGRAS INVIOLÁVEIS:
               jsonMode: true,
             },
           });
+          if (shouldShortCircuitGroqFallback(errMeta)) {
+            break;
+          }
         }
       }
 
@@ -543,8 +552,8 @@ REGRAS INVIOLÁVEIS:
     } finally {
       signal?.removeEventListener('abort', handleCallerAbort);
       inFlightBackgroundThinking.delete(dedupKey);
-      if (activeBgThinkingAbort?.controller === taskController) {
-        activeBgThinkingAbort = null;
+      if (activeBgThinkingControllers.get(dedupKey) === taskController) {
+        activeBgThinkingControllers.delete(dedupKey);
       }
     }
   })();

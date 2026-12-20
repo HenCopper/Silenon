@@ -16,6 +16,7 @@ function collectAssetFiles(dirPath: string, baseUrlPrefix: string): string[] {
     const fullPath = path.join(dirPath, entry.name);
     const urlPath = `${baseUrlPrefix}/${entry.name}`;
     if (entry.isDirectory()) {
+      if (entry.name.toLowerCase() === 'aistudio') continue;
       collected.push(...collectAssetFiles(fullPath, urlPath));
     } else if (entry.isFile() && /\.(js|css)$/i.test(entry.name)) {
       collected.push(urlPath);
@@ -59,11 +60,16 @@ function silenonSwPrecachePlugin(appVersion: string): Plugin {
           url !== '/banks'
       );
 
-      const manifestHash = crypto
+      const hashBuilder = crypto
         .createHash('sha256')
-        .update(JSON.stringify(precacheManifest))
-        .digest('hex')
-        .slice(0, 8);
+        .update(JSON.stringify(precacheManifest));
+      for (const relUrl of shellUrls) {
+        const filePath = path.join(outDir, relUrl.slice(1));
+        if (fs.existsSync(filePath)) {
+          hashBuilder.update(relUrl).update(fs.readFileSync(filePath));
+        }
+      }
+      const manifestHash = hashBuilder.digest('hex').slice(0, 8);
       const cacheVersion = `${appVersion}-${manifestHash}`;
 
       const swContent = fs.readFileSync(swPath, 'utf-8');

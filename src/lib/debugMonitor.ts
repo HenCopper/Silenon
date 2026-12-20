@@ -89,7 +89,10 @@ const monitorState: {
   listeners: new Set(),
 };
 
-function notifyListeners() {
+let notifyListenersRafId: number | null = null;
+
+function flushListeners() {
+  notifyListenersRafId = null;
   for (const listener of monitorState.listeners) {
     try {
       listener();
@@ -97,6 +100,16 @@ function notifyListeners() {
       // Ignore subscriber errors
     }
   }
+}
+
+function notifyListeners() {
+  if (monitorState.listeners.size === 0) return;
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    if (notifyListenersRafId !== null) return;
+    notifyListenersRafId = window.requestAnimationFrame(flushListeners);
+    return;
+  }
+  flushListeners();
 }
 
 export function beginDebugOperation(id: string, label: string): void {
@@ -278,10 +291,22 @@ export function sanitizeHeaders(headersInit?: HeadersInit): Record<string, strin
 
 function sanitizeJsonTextPayload(raw: string, maxChars: number = 12000): string {
   if (!raw) return '';
+  const maxJsonParseChars = Math.max(maxChars * 4, 65536);
+  if (raw.length > maxJsonParseChars) {
+    const truncatedPrefix = raw
+      .slice(0, maxChars)
+      .replace(
+        /("(?:apiKey|api_key|token|geminiApiKey|groqApiKey|saltB64|cipherB64|ivB64|email)"\s*:\s*")([^"]*)(")/gi,
+        '$1[REDACTED]$3'
+      );
+    return `${truncatedPrefix}\n... [truncado antes de parsear JSON: total ${raw.length} chars]`;
+  }
+
   let formatted = raw;
   try {
-    if (formatted.trim().startsWith('{') || formatted.trim().startsWith('[')) {
-      const parsed = JSON.parse(formatted);
+    const trimmed = formatted.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed);
       const redactDeep = (obj: any): any => {
         if (!obj || typeof obj !== 'object') return obj;
         if (Array.isArray(obj)) return obj.map(redactDeep);
@@ -549,31 +574,55 @@ export function initDebugMonitor(): void {
     recordAppHealthIssue(category, msg, reason instanceof Error ? reason.stack : undefined);
   });
 
-  // 4. Intercept console.error for Storage / Cache / IndexedDB / SW / ZIP failures
-  const originalConsoleError = console.error.bind(console);
-  console.error = (...args: any[]) => {
-    originalConsoleError(...args);
-    try {
-      const text = args
-        .map((a) => (a instanceof Error ? `${a.message} ${a.stack || ''}` : String(a ?? '')))
-        .join(' ');
-      const lower = text.toLowerCase();
-      if (
-        lower.includes('indexeddb') ||
-        lower.includes('cache') ||
-        lower.includes('quotaexceeded') ||
-        lower.includes('localstorage')
-      ) {
-        recordAppHealthIssue('storage', text.slice(0, 220), text);
-      } else if (lower.includes('serviceworker') || lower.includes('sw.js')) {
-        recordAppHealthIssue('sw', text.slice(0, 220), text);
-      } else if (lower.includes('.zip') || lower.includes('jszip') || lower.includes('zipbank')) {
-        recordAppHealthIssue('zip', text.slice(0, 220), text);
-      }
-    } catch {
-      // Ignore
+  // 4. Intercept console.error for Storage / Cache / IndexedDB / SW / ZIP failures via shared single wrapper
+  try {
+    const winAny = window as unknown as {
+      __silenonConsoleErrorSubscribers?: Map<string, (args: unknown[]) => void>;
+      __silenonConsoleErrorWrapped?: boolean;
+    };
+    if (!winAny.__silenonConsoleErrorSubscribers) {
+      winAny.__silenonConsoleErrorSubscribers = new Map();
     }
-  };
+    winAny.__silenonConsoleErrorSubscribers.set('debugMonitor', (args: unknown[]) => {
+      try {
+        const text = args
+          .map((a) => (a instanceof Error ? `${a.message} ${a.stack || ''}` : String(a ?? '')))
+          .join(' ');
+        const lower = text.toLowerCase();
+        if (
+          lower.includes('indexeddb') ||
+          lower.includes('cache') ||
+          lower.includes('quotaexceeded') ||
+          lower.includes('localstorage')
+        ) {
+          recordAppHealthIssue('storage', text.slice(0, 220), text);
+        } else if (lower.includes('serviceworker') || lower.includes('sw.js')) {
+          recordAppHealthIssue('sw', text.slice(0, 220), text);
+        } else if (lower.includes('.zip') || lower.includes('jszip') || lower.includes('zipbank')) {
+          recordAppHealthIssue('zip', text.slice(0, 220), text);
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    if (!winAny.__silenonConsoleErrorWrapped) {
+      winAny.__silenonConsoleErrorWrapped = true;
+      const originalConsoleError = console.error.bind(console);
+      console.error = (...args: unknown[]) => {
+        originalConsoleError(...args);
+        winAny.__silenonConsoleErrorSubscribers?.forEach((cb) => {
+          try {
+            cb(args);
+          } catch {
+            // Ignore subscriber errors
+          }
+        });
+      };
+    }
+  } catch {
+    // Ignore read-only console environments
+  }
 
   if (import.meta.env.DEV) {
     enableNetworkDebugInterception();

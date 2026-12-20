@@ -40,14 +40,14 @@ export const OFFICIAL_INSTAGRAM_URL =
 type ReportActionType = 'rating' | 'bug' | 'contact' | null;
 
 const WATERMARK_WRAPPER =
-  'absolute right-0 bottom-0 w-1/2 h-1/2 flex items-center justify-center pointer-events-none select-none z-0 text-accent opacity-20';
+  'absolute right-0 bottom-0 w-1/2 h-1/2 flex items-center justify-center pointer-events-none select-none z-0 text-accent opacity-[0.09]';
 const WATERMARK_ICON = 'w-[90%] h-[90%] stroke-[1.5]';
 
 const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; icon: React.ReactNode }> = [
-  { id: 'light', label: 'Claro', icon: <Sun className="w-3.5 h-3.5" /> },
-  { id: 'dark', label: 'Escuro', icon: <Moon className="w-3.5 h-3.5" /> },
-  { id: 'reading', label: 'Leitura', icon: <BookOpenText className="w-3.5 h-3.5" /> },
-  { id: 'night', label: 'Noturno', icon: <Flame className="w-3.5 h-3.5" /> },
+  { id: 'light', label: 'Claro', icon: <Sun className="w-3.5 h-3.5" aria-hidden="true" /> },
+  { id: 'dark', label: 'Escuro', icon: <Moon className="w-3.5 h-3.5" aria-hidden="true" /> },
+  { id: 'reading', label: 'Leitura', icon: <BookOpenText className="w-3.5 h-3.5" aria-hidden="true" /> },
+  { id: 'night', label: 'Noturno', icon: <Flame className="w-3.5 h-3.5" aria-hidden="true" /> },
 ];
 
 function readSavedTheme(): ThemeMode {
@@ -167,8 +167,18 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
         setIsThemeMenuOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsThemeMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isThemeMenuOpen]);
 
   const handleSelectAction = (action: ReportActionType) => {
@@ -204,7 +214,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
       subject: cleanSubject,
       contactInfo: cleanContact,
       theme,
-      url: typeof window !== 'undefined' ? window.location.href : '',
+      pathname: typeof window !== 'undefined' ? window.location.pathname : '',
     }).slice(0, 10000);
 
     const reportFirestoreDoc = {
@@ -219,14 +229,12 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
 
     try {
       let savedToFirestore = false;
+      let firestoreErr: unknown = null;
       try {
         await addDoc(collection(db, 'reports'), reportFirestoreDoc);
         savedToFirestore = true;
       } catch (fsErr: unknown) {
-        const fsMsg = fsErr instanceof Error ? fsErr.message : String(fsErr);
-        if (fsMsg.toLowerCase().includes('Missing or insufficient permissions'.toLowerCase())) {
-          handleFirestoreError(fsErr, OperationType.CREATE, 'reports');
-        }
+        firestoreErr = fsErr;
         console.warn('Firestore report write warning (falling back to /api/report):', fsErr);
       }
 
@@ -245,6 +253,12 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
         }).catch(() => null);
 
         if (!response || !response.ok) {
+          if (firestoreErr) {
+            const fsMsg = firestoreErr instanceof Error ? firestoreErr.message : String(firestoreErr);
+            if (fsMsg.toLowerCase().includes('missing or insufficient permissions')) {
+              handleFirestoreError(firestoreErr, OperationType.CREATE, 'reports');
+            }
+          }
           const errData = response ? await response.json().catch(() => null) : null;
           throw new Error(
             errData?.error || `Falha no envio${response ? ` (HTTP ${response.status})` : ''}.`
@@ -263,7 +277,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 h-[100dvh] w-full overflow-y-auto overflow-x-hidden bg-canvas theme-bg-canvas text-primary theme-text-primary flex flex-col p-4 sm:p-6 select-none">
+    <div className="fixed inset-0 h-[100dvh] w-full overflow-y-auto overflow-x-hidden bg-canvas theme-bg-canvas text-primary theme-text-primary flex flex-col p-4 sm:p-6">
       {/* Top Bar with Brand, Voltar ao Silenon & Top-Right Gear Theme Switcher */}
       <header className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl mx-auto flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5">
@@ -280,10 +294,10 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
           <a
             href={returnHref}
             onClick={handleBackToApp}
-            className="px-3 py-2 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-semibold"
+            className="min-h-[36px] px-3 py-2 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-semibold"
             title="Retornar exatamente para onde você estava no Silenon"
           >
-            <ArrowLeft className="w-3.5 h-3.5 text-accent" />
+            <ArrowLeft className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
             <span>Voltar ao Silenon</span>
           </a>
 
@@ -292,24 +306,34 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
             <button
               type="button"
               onClick={() => setIsThemeMenuOpen((prev) => !prev)}
-              className="p-2.5 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center gap-1.5 text-xs font-medium"
+              aria-haspopup="menu"
+              aria-expanded={isThemeMenuOpen}
+              aria-controls="support-theme-menu"
+              className="min-w-[36px] min-h-[36px] px-2.5 py-2 rounded-control bg-surface hover:bg-surface-hover border border-border text-secondary hover:text-primary transition-colors cursor-pointer shadow-2xs flex items-center justify-center gap-1.5 text-xs font-medium"
               title="Alternar tema visual"
               aria-label="Configurações de tema"
             >
-              <Settings className="w-4 h-4 text-accent" />
+              <Settings className="w-4 h-4 text-accent" aria-hidden="true" />
               <span className="hidden sm:inline">Tema</span>
             </button>
 
             {isThemeMenuOpen && (
-              <div className="absolute right-0 mt-2 w-44 rounded-card bg-surface border border-border shadow-xl p-1.5 z-50 space-y-1">
+              <div
+                id="support-theme-menu"
+                role="menu"
+                aria-label="Selecionar tema visual"
+                className="absolute right-0 mt-2 w-44 rounded-card bg-surface border border-border shadow-xl p-1.5 z-50 space-y-1"
+              >
                 {THEME_OPTIONS.map((opt) => {
                   const isActive = theme === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
                       onClick={() => handleSelectTheme(opt.id)}
-                      className={`w-full px-3 py-2 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      className={`w-full min-h-[36px] px-3 py-2 rounded-control text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-accent text-accent-contrast font-semibold'
                           : 'text-secondary hover:text-primary hover:bg-surface-hover'
@@ -319,7 +343,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                         {opt.icon}
                         <span>{opt.label}</span>
                       </span>
-                      {isActive && <span className="text-[10px]">●</span>}
+                      {isActive && <span className="text-[10px]" aria-hidden="true">●</span>}
                     </button>
                   );
                 })}
@@ -351,7 +375,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   onClick={() => handleSelectAction('rating')}
                   className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className={WATERMARK_WRAPPER}>
+                  <div className={WATERMARK_WRAPPER} aria-hidden="true">
                     <Star className={WATERMARK_ICON} />
                   </div>
                   <div className="relative z-10 min-w-0 space-y-1.5">
@@ -369,7 +393,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   onClick={() => handleSelectAction('bug')}
                   className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className={WATERMARK_WRAPPER}>
+                  <div className={WATERMARK_WRAPPER} aria-hidden="true">
                     <Bug className={WATERMARK_ICON} />
                   </div>
                   <div className="relative z-10 min-w-0 space-y-1.5">
@@ -387,7 +411,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   onClick={() => handleSelectAction('contact')}
                   className="relative overflow-hidden w-full p-4 md:p-5 rounded-card border border-border bg-surface-subtle hover:bg-surface-hover hover:border-accent transition-all flex flex-col items-start justify-between gap-3.5 min-h-[120px] md:min-h-[172px] text-left cursor-pointer group"
                 >
-                  <div className={WATERMARK_WRAPPER}>
+                  <div className={WATERMARK_WRAPPER} aria-hidden="true">
                     <MessageSquare className={WATERMARK_ICON} />
                   </div>
                   <div className="relative z-10 min-w-0 space-y-1.5">
@@ -407,22 +431,22 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   href={OFFICIAL_INSTAGRAM_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="py-2.5 px-5 rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="min-h-[36px] py-2.5 px-5 rounded-control border border-border bg-surface hover:bg-surface-hover text-secondary hover:text-primary text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <span>Rede Social Oficial (@silenon.app)</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-accent" />
+                  <ExternalLink className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
                 </a>
               </div>
             </>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                 <button
                   type="button"
                   onClick={() => handleSelectAction(null)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-secondary hover:text-primary cursor-pointer"
+                  className="min-h-[36px] px-2.5 -ml-2.5 rounded-control inline-flex items-center gap-1.5 text-xs font-semibold text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
                 >
-                  <ArrowLeft className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                   <span>Voltar</span>
                 </button>
                 <span className="text-xs font-bold text-accent uppercase tracking-wider">
@@ -436,7 +460,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
 
               {submitSuccess ? (
                 <div className="py-6 text-center space-y-3">
-                  <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
+                  <CheckCircle2 className="w-10 h-10 text-success mx-auto" aria-hidden="true" />
                   <h3 className="text-base font-bold text-primary">
                     Mensagem enviada com sucesso!
                   </h3>
@@ -446,7 +470,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSelectAction(null)}
-                    className="mt-2 px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold cursor-pointer"
+                    className="mt-2 min-h-[36px] px-4 py-2 rounded-control theme-btn-accent text-xs font-semibold cursor-pointer"
                   >
                     Voltar ao início
                   </button>
@@ -455,24 +479,26 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                 <>
                   {activeAction === 'rating' && (
                     <div className="space-y-2 text-center">
-                      <label className="block text-xs font-semibold text-secondary">
+                      <span className="block text-xs font-semibold text-secondary">
                         Qual a sua nota para o Silenon?
-                      </label>
+                      </span>
                       <div className="flex items-center justify-center gap-2">
                         {[1, 2, 3, 4, 5].map((star) => (
                           <button
                             key={star}
                             type="button"
+                            aria-pressed={star <= rating}
                             onClick={() => setRating(star)}
-                            className={`p-2 rounded-control border transition-all cursor-pointer ${
+                            className={`min-w-[36px] min-h-[36px] p-2 inline-flex items-center justify-center rounded-control border transition-all cursor-pointer ${
                               star <= rating
                                 ? 'bg-accent-subtle border-accent text-accent scale-105'
                                 : 'bg-surface-subtle border-border text-muted hover:text-secondary'
                             }`}
-                            aria-label={`${star} estrelas`}
+                            aria-label={star === 1 ? '1 estrela' : `${star} estrelas`}
                           >
                             <Star
                               className={`w-5 h-5 ${star <= rating ? 'fill-current' : ''}`}
+                              aria-hidden="true"
                             />
                           </button>
                         ))}
@@ -482,10 +508,11 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
 
                   {activeAction !== 'rating' && (
                     <div>
-                      <label className="block text-xs font-semibold text-secondary mb-1">
+                      <label htmlFor="support-subject-input" className="block text-xs font-semibold text-secondary mb-1">
                         {activeAction === 'bug' ? 'Onde ocorreu o erro?' : 'Assunto'}
                       </label>
                       <input
+                        id="support-subject-input"
                         type="text"
                         value={subject}
                         onChange={(e) => setSubject(e.target.value)}
@@ -500,7 +527,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   )}
 
                   <div>
-                    <label className="block text-xs font-semibold text-secondary mb-1">
+                    <label htmlFor="support-message-input" className="block text-xs font-semibold text-secondary mb-1">
                       {activeAction === 'rating'
                         ? 'Comentário (opcional)'
                         : activeAction === 'bug'
@@ -508,6 +535,7 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                         : 'Sua mensagem *'}
                     </label>
                     <textarea
+                      id="support-message-input"
                       rows={4}
                       value={message}
                       onChange={(e) => setMessage(e.target.value)}
@@ -523,10 +551,11 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-secondary mb-1">
+                    <label htmlFor="support-contact-input" className="block text-xs font-semibold text-secondary mb-1">
                       E-mail ou WhatsApp (com DDD — opcional)
                     </label>
                     <input
+                      id="support-contact-input"
                       type="text"
                       value={contactInfo}
                       onChange={(e) => setContactInfo(e.target.value)}
@@ -536,8 +565,8 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   </div>
 
                   {submitError && (
-                    <div className="p-3 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    <div role="alert" className="p-3 rounded-card bg-danger-bg border border-danger-border text-danger text-xs flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>{submitError}</span>
                     </div>
                   )}
@@ -545,16 +574,16 @@ export const SupportPortalPage: React.FC<SupportPortalPageProps> = ({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full py-2.5 px-4 rounded-control theme-btn-accent text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    className="w-full min-h-[36px] py-2.5 px-4 rounded-control theme-btn-accent text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     {isSubmitting ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
                         <span>Enviando...</span>
                       </>
                     ) : (
                       <>
-                        <Send className="w-4 h-4" />
+                        <Send className="w-4 h-4" aria-hidden="true" />
                         <span>Enviar</span>
                       </>
                     )}

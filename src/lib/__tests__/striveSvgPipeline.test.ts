@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import {
+  applyDeterministicSvgPatches,
   normalizeGraphShortTitle,
   sanitizeGeneratedSvg,
   sanitizeSvgMarkup,
@@ -96,6 +97,40 @@ describe('striveSvgPipeline SVG sanitization', () => {
     expect(out).toContain('viewBox="0 0 600 360"');
     expect(out).toContain('xmlns="http://www.w3.org/2000/svg"');
     expect(out).toContain('class="w-full h-auto max-h-[65vh]"');
+  });
+
+  it('preserves full-canvas transparent frame rects with fill="none" and stroke="currentColor"', () => {
+    const svgWithFrame = `
+      <svg viewBox="0 0 600 360" xmlns="http://www.w3.org/2000/svg">
+        <rect width="100%" height="100%" fill="none" stroke="currentColor" />
+        <line x1="60" y1="300" x2="540" y2="300" stroke="currentColor" />
+      </svg>
+    `;
+
+    const sanitized = sanitizeGeneratedSvg(svgWithFrame);
+    expect(sanitized).not.toBeNull();
+    const out = sanitized!;
+    expect(out).toContain('<rect');
+    expect(out).toContain('fill="none"');
+    expect(out).toContain('stroke="currentColor"');
+  });
+
+  it('re-sanitizes patched SVG in applyDeterministicSvgPatches to block injected tags and event handlers', () => {
+    const originalSvg = `<svg viewBox="0 0 600 360" xmlns="http://www.w3.org/2000/svg"><text x="100" y="100" fill="currentColor">Curva</text></svg>`;
+    const { svg, appliedCount } = applyDeterministicSvgPatches(originalSvg, [
+      {
+        find: '<text x="100" y="100" fill="currentColor">Curva</text>',
+        replace:
+          '<text x="120" y="100" onclick="alert(1)" fill="currentColor">Curva Corrigida</text><script>evil()</script><foreignObject width="10" height="10"><div>x</div></foreignObject>',
+      },
+    ]);
+
+    expect(appliedCount).toBe(1);
+    expect(svg).toContain('Curva Corrigida');
+    expect(svg).toContain('x="120"');
+    expect(svg.toLowerCase()).not.toContain('onclick');
+    expect(svg.toLowerCase()).not.toContain('<script');
+    expect(svg.toLowerCase()).not.toContain('<foreignobject');
   });
 
   it('returns null for non-SVG input and normalizes graph short titles', () => {

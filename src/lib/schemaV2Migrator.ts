@@ -98,7 +98,10 @@ export function normalizeQuestionToSchemaV2(raw: Partial<Question>, fallbackSeqI
     subject: raw.metadata?.subject || 'Conhecimentos Gerais',
     topics: Array.isArray(raw.metadata?.topics) ? raw.metadata.topics : [],
     tags: Array.isArray(raw.metadata?.tags) ? raw.metadata.tags : [],
-    year: raw.metadata?.year || new Date().getFullYear(),
+    year: (() => {
+      const parsedYear = Number(raw.metadata?.year);
+      return Number.isInteger(parsedYear) && parsedYear > 0 ? parsedYear : 0;
+    })(),
     exam_board: raw.metadata?.exam_board || 'Geral',
     institution: raw.metadata?.institution || 'Fonte / Origem',
     exam_name: raw.metadata?.exam_name || 'Estudo Geral',
@@ -155,9 +158,9 @@ export function normalizeQuestionToSchemaV2(raw: Partial<Question>, fallbackSeqI
   };
 
   const normalizedMedia = Array.isArray(raw.media)
-    ? raw.media.map((m: any, idx: number, arr: any[]) => {
+    ? raw.media.map((m: any, _idx: number, arr: any[]) => {
         const itemSource = String(
-          m?.source || m?.fonte || (idx === arr.length - 1 ? associatedContext.source : '') || ''
+          m?.source || m?.fonte || (arr.length === 1 ? associatedContext.source : '') || ''
         ).trim();
         return {
           type: m?.type || 'image',

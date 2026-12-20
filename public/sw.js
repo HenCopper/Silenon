@@ -13,6 +13,8 @@ const STATIC_ASSET_PATHS = new Set([
   '/manifest.json',
 ]);
 
+const SHARED_ZIP_TTL_MS = 15 * 60 * 1000;
+
 function isExcludedPath(pathname) {
   return (
     pathname.startsWith('/api/') ||
@@ -23,11 +25,12 @@ function isExcludedPath(pathname) {
   );
 }
 
-function isCacheFirstSameOriginAsset(pathname) {
-  if (pathname.startsWith('/assets/') || pathname.startsWith('/icon-')) {
-    return true;
-  }
-  return STATIC_ASSET_PATHS.has(pathname);
+function isHashedViteAsset(pathname) {
+  return pathname.startsWith('/assets/');
+}
+
+function isStaleWhileRevalidateAsset(pathname) {
+  return pathname.startsWith('/icon-') || STATIC_ASSET_PATHS.has(pathname);
 }
 
 self.addEventListener('install', (event) => {
@@ -39,24 +42,36 @@ self.addEventListener('install', (event) => {
           )
         : [];
 
+      let criticalShellOk = true;
+
       if (assetsToCache.length > 0) {
         const cache = await caches.open(STATIC_CACHE);
         await Promise.all(
           assetsToCache.map(async (assetPath) => {
+            const isCritical =
+              assetPath === '/index.html' ||
+              assetPath === '/manifest.json' ||
+              assetPath.startsWith('/assets/');
             try {
               const req = new Request(assetPath, { cache: 'reload' });
               const res = await fetch(req);
               if (res && res.ok) {
                 await cache.put(assetPath, res);
+              } else if (isCritical) {
+                criticalShellOk = false;
               }
             } catch {
-              // Ignore individual fetch failure so SW install remains resilient
+              if (isCritical) {
+                criticalShellOk = false;
+              }
             }
           })
         );
       }
 
-      await self.skipWaiting();
+      if (criticalShellOk) {
+        await self.skipWaiting();
+      }
     })()
   );
 });
@@ -70,6 +85,27 @@ self.addEventListener('activate', (event) => {
           .filter((key) => !PRESERVED_CACHES.has(key))
           .map((key) => caches.delete(key))
       );
+
+      // Expire stale shared ZIP payloads (> 15 min) left over from abandoned share intents
+      try {
+        const sharedCache = await caches.open(SHARED_ZIP_CACHE);
+        const sharedRequests = await sharedCache.keys();
+        const now = Date.now();
+        await Promise.all(
+          sharedRequests.map(async (req) => {
+            const res = await sharedCache.match(req);
+            if (!res) return;
+            const tsHeader = res.headers.get('X-Shared-Timestamp');
+            const parsedTs = tsHeader ? Number(tsHeader) : NaN;
+            if (!Number.isFinite(parsedTs) || now - parsedTs > SHARED_ZIP_TTL_MS) {
+              await sharedCache.delete(req);
+            }
+          })
+        );
+      } catch {
+        // Ignore shared cache cleanup failure
+      }
+
       await self.clients.claim();
     })()
   );
@@ -129,6 +165,7 @@ self.addEventListener('fetch', (event) => {
               headers: {
                 'Content-Type': sharedFile.type || 'application/zip',
                 'X-Shared-Filename': encodeURIComponent(rawFilename),
+                'X-Shared-Timestamp': String(Date.now()),
               },
             })
           );
@@ -157,8 +194,8 @@ self.addEventListener('fetch', (event) => {
       return;
     }
 
-    // 3a. Cache-First for hashed Vite assets (/assets/*) and local icons/manifest
-    if (isCacheFirstSameOriginAsset(pathname)) {
+    // 3a. Cache-First for immutable content-hashed Vite assets (/assets/*)
+    if (isHashedViteAsset(pathname)) {
       event.respondWith(
         (async () => {
           const cache = await caches.open(STATIC_CACHE);
@@ -176,6 +213,36 @@ self.addEventListener('fetch', (event) => {
             if (cached) return cached;
             throw err;
           }
+        })()
+      );
+      return;
+    }
+
+    // 3b. Stale-While-Revalidate for unversioned shell assets (/manifest.json, /icon-*, /silenon-logo.svg, etc.)
+    if (isStaleWhileRevalidateAsset(pathname)) {
+      event.respondWith(
+        (async () => {
+          const cache = await caches.open(STATIC_CACHE);
+          const cached = await cache.match(req);
+          const networkPromise = fetch(req)
+            .then(async (networkResponse) => {
+              if (networkResponse && networkResponse.ok) {
+                await cache.put(req, networkResponse.clone());
+              }
+              return networkResponse;
+            })
+            .catch(() => null);
+
+          if (cached) {
+            event.waitUntil(networkPromise);
+            return cached;
+          }
+
+          const fresh = await networkPromise;
+          if (fresh) {
+            return fresh;
+          }
+          return fetch(req);
         })()
       );
       return;

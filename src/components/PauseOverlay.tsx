@@ -14,18 +14,21 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
   const { showTips } = useTipsPreference();
   const [isDisableTipsOpen, setIsDisableTipsOpen] = useState(false);
 
-  // Prevent background scrolling while paused
+  // Reset tips modal when pause closes and allow Escape to resume
   useEffect(() => {
-    if (isOpen) {
-      const originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      return () => {
-        document.body.style.overflow = originalOverflow;
-      };
-    } else {
+    if (!isOpen) {
       setIsDisableTipsOpen(false);
+      return;
     }
-  }, [isOpen]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isDisableTipsOpen) {
+        e.preventDefault();
+        onResume();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isDisableTipsOpen, onResume]);
 
   if (!isOpen) return null;
 
@@ -34,24 +37,27 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
       id="pause-screen-overlay"
       onClick={onResume}
       className="fixed inset-0 z-50 flex items-center justify-center p-6 theme-backdrop-vignette cursor-pointer select-none"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Tela de Pausa"
     >
       <div 
-        className="flex flex-col items-center text-center space-y-4 max-w-xs theme-modal theme-modal-enter p-6 rounded-card shadow-xl border border-border"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pause-overlay-title"
+        className="flex flex-col items-center text-center space-y-4 max-w-xs w-full theme-modal theme-modal-enter motion-reduce:animate-none p-6 rounded-modal shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-xl font-medium tracking-tight text-primary theme-text-primary">
+        <h2
+          id="pause-overlay-title"
+          className="text-xl font-medium tracking-tight text-primary theme-text-primary"
+        >
           Pausado
         </h2>
 
         <button
           type="button"
           onClick={onResume}
-          className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-control theme-btn-accent font-medium text-sm transition-colors cursor-pointer"
+          className="min-h-[36px] flex items-center justify-center gap-2 px-6 py-2.5 rounded-control theme-btn-accent font-medium text-sm transition-colors cursor-pointer"
         >
-          <Play className="w-4 h-4 fill-current" />
+          <Play className="w-4 h-4 fill-current" aria-hidden="true" />
           <span>Continuar</span>
         </button>
 
@@ -62,7 +68,7 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
               e.stopPropagation();
               setIsDisableTipsOpen(true);
             }}
-            className="text-xs text-secondary hover:text-primary theme-text-secondary transition-colors cursor-pointer"
+            className="min-h-[36px] text-xs text-secondary hover:text-primary theme-text-secondary transition-colors cursor-pointer"
             title="Clique para configurar a exibição de dicas"
           >
             Pressione <kbd className="font-mono text-primary bg-surface-subtle px-1.5 py-0.5 rounded-control text-[11px]">Espaço</kbd> ou clique para retomar

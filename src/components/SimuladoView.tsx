@@ -5,6 +5,7 @@ import { deduplicateQuestions } from '../lib/duplicateEngine';
 import { useTrackSnapDrag } from '../hooks/usePointerDrag';
 import { syncWindow } from '../lib/mediaWindowCache';
 import { QuestionMediaRenderer } from './QuestionMediaRenderer';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { ConfirmModal } from './ConfirmModal';
 import { 
   Timer, 
@@ -926,8 +927,8 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
     return (
       <div className="max-w-4xl mx-auto space-y-4 py-2" id="simulado-active-view">
         {/* Header with Timer */}
-        <div className="theme-card rounded-card p-4 flex items-center justify-between shadow-xs">
-          <div className="flex items-center gap-3">
+        <div className="theme-card rounded-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+          <div className="flex items-center gap-2 sm:gap-3">
             <span className="font-semibold text-xs sm:text-sm text-primary">
               Questão {currentIndex + 1} de {simuladoQuestions.length}
             </span>
@@ -936,8 +937,8 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-control font-mono tabular-nums text-xs font-semibold ${
+          <div className="flex items-center gap-2">
+            <div className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 rounded-control font-mono tabular-nums text-xs font-semibold ${
               secondsRemaining < 180 
                 ? 'bg-danger-bg text-danger border border-danger-border' 
                 : 'bg-surface-subtle text-primary'
@@ -950,7 +951,7 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
               type="button"
               id="btn-finish-simulado"
               onClick={() => setShowFinishConfirm(true)}
-              className="px-3 py-1 bg-danger hover:opacity-90 text-danger-contrast font-medium rounded-control text-xs transition-colors cursor-pointer"
+              className="min-h-[36px] px-3 py-1 bg-danger hover:opacity-90 text-danger-contrast font-medium rounded-control text-xs transition-colors cursor-pointer"
             >
               Finalizar Prova
             </button>
@@ -983,7 +984,11 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
         />
 
         {/* Quick Question Grid Navigator */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-2 bg-surface-subtle rounded-card scrollbar-none">
+        <div
+          role="navigation"
+          aria-label="Navegação rápida das questões do simulado"
+          className="flex items-center gap-1.5 overflow-x-auto p-2 bg-surface-subtle rounded-card scrollbar-none"
+        >
           {simuladoQuestions.map((q, idx) => {
             const hasAns = !!userAnswers[q.sequence_id];
             const isFlg = flaggedQuestions.has(q.sequence_id);
@@ -995,7 +1000,9 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                 key={q.sequence_id}
                 id={`grid-btn-q-${idx + 1}`}
                 onClick={() => setCurrentIndex(idx)}
-                className={`w-7 h-7 rounded-control text-xs font-semibold shrink-0 transition-colors relative border cursor-pointer ${
+                aria-current={isCur ? 'step' : undefined}
+                aria-label={`Ir para questão ${idx + 1}${hasAns ? ', respondida' : ', não respondida'}${isFlg ? ', marcada para rever' : ''}`}
+                className={`min-w-[36px] min-h-[36px] w-9 h-9 inline-flex items-center justify-center rounded-control text-xs font-semibold shrink-0 transition-colors relative border cursor-pointer ${
                   isCur
                     ? 'border-accent bg-accent text-accent-contrast'
                     : hasAns
@@ -1005,7 +1012,10 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
               >
                 {idx + 1}
                 {isFlg && (
-                  <span className="w-2 h-2 bg-warning rounded-pill absolute -top-0.5 -right-0.5" />
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 bg-warning rounded-pill absolute top-0.5 right-0.5"
+                  />
                 )}
               </button>
             );
@@ -1254,13 +1264,27 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
               (q.resolution as any)?.comentario ||
               'Gabarito oficial confirmado.';
 
+            const stemMedia = Array.isArray(q.media)
+              ? q.media.filter((item) => {
+                  if (!item?.url) return false;
+                  for (const opt of q.options || []) {
+                    if (opt.media_url === item.url) return false;
+                    if (opt.media?.some((m) => m.url === item.url)) return false;
+                  }
+                  return true;
+                })
+              : [];
+            const resolutionMedia = Array.isArray(q.resolution?.media)
+              ? q.resolution.media.filter((item) => Boolean(item?.url))
+              : [];
+
             return (
               <div
                 key={seqId}
-                className="theme-card rounded-card p-5 space-y-3 shadow-xs"
+                className="theme-card rounded-card p-4 sm:p-5 space-y-3 shadow-xs"
               >
                 <div className="flex flex-wrap items-center justify-between text-xs gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="font-semibold text-primary">Item #{idx + 1}</span>
                     <span className="text-muted">• {subjectText}</span>
                     {examBoardText && <span className="text-muted">• {examBoardText}</span>}
@@ -1269,31 +1293,66 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                     {wasAnswered ? (
                       isCorrect ? (
                         <span className="text-success flex items-center gap-1 font-semibold">
-                          <CheckCircle className="w-3.5 h-3.5" /> Acertou (Alternativa {ans?.selected || '?'})
+                          <CheckCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> Acertou (Alternativa {ans?.selected || '?'})
                         </span>
                       ) : (
                         <span className="text-danger flex items-center gap-1 font-semibold">
-                          <XCircle className="w-3.5 h-3.5" /> Errou (Você marcou {ans?.selected || '?'} → Gabarito {deducedAnswer})
+                          <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> Errou (Você marcou {ans?.selected || '?'} → Gabarito {deducedAnswer})
                         </span>
                       )
                     ) : (
                       <span className="text-muted bg-surface-subtle px-2 py-0.5 rounded-control text-xs font-medium flex items-center gap-1">
-                        <HelpCircle className="w-3.5 h-3.5" /> Em Branco (Não respondida)
+                        <HelpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> Em Branco (Não respondida)
                       </span>
                     )}
                   </div>
                 </div>
 
-                <p
+                {q.associated_context?.has_associated_context && q.associated_context?.content && (
+                  <div
+                    data-question-selectable="true"
+                    className="p-3 bg-surface-subtle rounded-control border border-border/60 text-xs text-secondary leading-relaxed space-y-1"
+                  >
+                    <span className="font-semibold text-primary block">
+                      {q.associated_context.title || 'Texto de Apoio'}
+                    </span>
+                    <div className="whitespace-pre-line">{q.associated_context.content}</div>
+                  </div>
+                )}
+
+                <div
                   data-question-selectable="true"
                   className="text-xs sm:text-sm text-primary leading-relaxed"
                 >
-                  {stemText}
-                </p>
+                  <MarkdownRenderer content={stemText} />
+                </div>
+
+                {stemMedia.length > 0 && (
+                  <div className="space-y-2.5 pt-1">
+                    {stemMedia.map((item, mIdx) => (
+                      <div
+                        key={mIdx}
+                        className="rounded-control overflow-hidden bg-surface-subtle p-2 max-w-2xl mx-auto"
+                      >
+                        <QuestionMediaRenderer
+                          url={item.url}
+                          alt={item.alt_text}
+                          type={item.type}
+                          lazy={true}
+                        />
+                        {item.alt_text && (
+                          <p className="text-center text-xs text-muted mt-1.5 italic">
+                            {item.alt_text}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Commentary & Solution display */}
                 {wasAnswered || isRevealed ? (
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-2.5 pt-1">
                     {!wasAnswered && (
                       <div className="text-xs font-semibold text-accent">
                         Gabarito Oficial: Alternativa {deducedAnswer}
@@ -1301,19 +1360,45 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
                     )}
                     <div
                       data-question-selectable="true"
-                      className="p-3 bg-surface-subtle rounded-control text-xs text-secondary leading-relaxed"
+                      className="p-3 bg-surface-subtle rounded-control text-xs sm:text-sm text-secondary leading-relaxed space-y-1.5"
                     >
-                      <strong className="font-semibold text-primary">Comentário pedagógico:</strong>{' '}
-                      {pedagogicalExplanation}
+                      <strong className="font-semibold text-primary block">
+                        Comentário pedagógico:
+                      </strong>
+                      <MarkdownRenderer content={pedagogicalExplanation} />
                     </div>
+                    {resolutionMedia.length > 0 && (
+                      <div className="space-y-2">
+                        {resolutionMedia.map((item, rIdx) => (
+                          <div
+                            key={rIdx}
+                            className="rounded-control overflow-hidden bg-surface-subtle p-2 max-w-2xl mx-auto"
+                          >
+                            <QuestionMediaRenderer
+                              url={item.url}
+                              alt={item.alt_text}
+                              type={item.type}
+                              lazy={true}
+                            />
+                            {item.alt_text && (
+                              <p className="text-center text-xs text-muted mt-1.5 italic">
+                                {item.alt_text}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="pt-1">
                     <button
+                      type="button"
                       onClick={() => setRevealedUnanswered(prev => ({ ...prev, [seqId]: true }))}
-                      className="flex items-center gap-1.5 text-xs text-accent hover:opacity-90 font-medium py-1 px-2.5 rounded-control bg-accent-subtle border border-accent/30 transition-colors cursor-pointer"
+                      aria-label={`Ver gabarito e comentário da questão ${idx + 1}`}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 text-xs text-accent hover:opacity-90 font-medium py-1.5 px-3 rounded-control bg-accent-subtle border border-accent/30 transition-colors cursor-pointer"
                     >
-                      <Eye className="w-3.5 h-3.5" />
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Ver Gabarito e Comentário desta questão</span>
                     </button>
                   </div>
@@ -1323,16 +1408,18 @@ export const SimuladoView: React.FC<SimuladoViewProps> = ({
           })}
         </div>
 
-        <div className="flex justify-center gap-3 pt-2">
+        <div className="flex flex-wrap justify-center gap-3 pt-2">
           <button
+            type="button"
             onClick={() => setStep('setup')}
-            className="bg-surface-subtle hover:bg-surface-hover text-primary px-4 py-2 font-medium rounded-control text-xs transition-colors cursor-pointer"
+            className="min-h-[36px] bg-surface-subtle hover:bg-surface-hover text-primary px-4 py-2 font-medium rounded-control text-xs transition-colors cursor-pointer"
           >
             Fazer Outro Simulado
           </button>
           <button
+            type="button"
             onClick={onExit}
-            className="theme-btn-accent px-4 py-2 font-medium rounded-control text-xs transition-colors cursor-pointer"
+            className="min-h-[36px] theme-btn-accent px-4 py-2 font-medium rounded-control text-xs transition-colors cursor-pointer"
           >
             Voltar para o Menu Geral
           </button>
